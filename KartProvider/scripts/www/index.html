@@ -3,32 +3,6 @@
 <head>
   <meta charset="utf-8"/>
   <meta name="viewport" content="width=device-width, initial-scale=1"/>
-  <!--
-    THE PAGE STARTS AT 150%. Zoomed in, the canvas is put on fewer of the
-    screen's pixels, which is cheaper, and at 100% a wide window gives it more
-    than it needs. This is the browser's own zoom stated by the page: the
-    browser's still works on top of it, and `?zoom=1` (or any number) says
-    otherwise. Not in a frame -- the shell inside another page is zoomed with
-    that page -- and not on a narrow screen, where it would crowd the page.
-  -->
-  <script>
-    (function () {
-      if (window !== window.top) return;
-      const asked = parseFloat(new URLSearchParams(location.search).get('zoom'));
-      const zoom = asked > 0 ? asked : (window.innerWidth >= 1000 ? 1.5 : 1);
-      if (zoom === 1) return;
-      // Off while something is fullscreen: the zoom scales the viewport's own
-      // units too, so a stage sized to the screen came out half as big again
-      // and ran off it.
-      const apply = function () {
-        const full = document.fullscreenElement || document.webkitFullscreenElement;
-        document.documentElement.style.zoom = full ? '' : String(zoom);
-      };
-      apply();
-      document.addEventListener('fullscreenchange', apply);
-      document.addEventListener('webkitfullscreenchange', apply);
-    })();
-  </script>
   <title>ETCS Kart</title>
   <link rel="icon" type="image/svg+xml" href="/favicon/favicon.svg">
   <link rel="icon" type="image/png" sizes="32x32" href="/favicon/favicon-32x32.png">
@@ -134,6 +108,12 @@
     #look button { width: 18px; height: 18px; padding: 0; }
     #look button.on { outline: 2px solid var(--light); outline-offset: 1px; }
     #shown-as { font: inherit; font-size: 12px; width: 9em; background: var(--bg); color: var(--light); border: 1px solid var(--line); }
+    /* The hall's search and the host's listing: a line of words each. */
+    #hall-q, #tags { font: inherit; font-size: 12px; background: var(--bg); color: var(--light); border: 1px solid var(--line); padding: 1px 6px; }
+    #hall-q { flex: 1; min-width: 12em; }
+    #tags { width: 14em; }
+    #hall-count { min-width: 8em; text-align: center; }
+    td.tags { color: var(--dim); font-size: 11px; }
     .keys b { color: var(--light); font-weight: normal; border: 1px solid var(--line); padding: 0 5px; }
     #link { max-width: 100%; overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
             font-size: 12px; color: var(--sel); cursor: pointer; }
@@ -144,24 +124,32 @@
        typing in it) slides it up, and the tab's arrow keeps it up or down --
        remembered for this page. */
     #layout { padding-bottom: 24px; }
-    #dock { position: fixed; left: 0; right: 0; bottom: 0; z-index: 20; transform: translateY(180px);
+    #dock { --shell-h: 180px; position: fixed; left: 0; right: 0; bottom: 0; z-index: 20; transform: translateY(var(--shell-h));
             transition: transform .18s ease; }
     #dock.open, #dock:hover, #dock:focus-within { transform: none; }
     #dock-tab { display: block; margin: 0 16px 0 auto; height: 24px; padding: 0 12px; font-size: 12px;
                 color: var(--dim); background: var(--panel); border: 1px solid var(--line); border-bottom: 0; }
     #dock-tab:hover { color: var(--sel); }
-    iframe#shell { display: block; width: 100%; height: 180px; border: 0; border-top: 1px solid var(--line); background: var(--bg); }
+    iframe#shell { display: block; width: 100%; height: var(--shell-h); border: 0; border-top: 1px solid var(--line); background: var(--bg); }
+    /* The terminal's own expand: more of the screen, up from the bottom. */
+    #dock.expanded { --shell-h: 60vh; }
     @media (max-width: 760px) { #main { grid-template-columns: 1fr; } }
+    /* THE ARENA FILLS ITS ROOM: the column beside the panel, as tall as the
+       page leaves, whatever shape that makes. The window follows the box
+       (session_page.js) and the eye the window (the boot's layout), so another
+       shape shows more of the arena, never a stretched one. Stacked, on a narrow
+       page, it keeps 4:3 and the page scrolls. */
+    @media (min-width: 761px) {
+      #layout { height: 100%; }
+      #main { min-height: 0; grid-template-rows: minmax(0, 1fr); align-items: stretch; }
+      #stage { aspect-ratio: auto; min-height: 0; }
+      #main > aside { min-height: 0; overflow-y: auto; }
+    }
     /* FULLSCREEN THE STAGE (the header's button, as Paint's): the arena, and
-       what lies over it, has the whole screen. The picture is the window's
-       4:3 and stays it -- as big as the screen holds, bars either side -- for
-       the camera draws 4:3 whatever box it is shown in. Esc leaves. */
+       what lies over it, has the whole screen -- a bigger view, by the same
+       rule as above. Esc leaves. */
     #stage:fullscreen, #stage:-webkit-full-screen {
       width: 100%; height: 100%; aspect-ratio: auto; background: #000; box-shadow: none;
-      display: flex; align-items: center; justify-content: center;
-    }
-    #stage:fullscreen canvas#canvas, #stage:-webkit-full-screen canvas#canvas {
-      width: min(100vw, 133.333vh) !important; height: min(75vw, 100vh) !important;
     }
   </style>
 </head>
@@ -198,6 +186,10 @@
           <button id="leave" class="hidden" title="leave this battle">leave</button>
         </div>
         <div id="link" class="hidden" title="click to copy the link to this battle"></div>
+        <div class="row keys" style="margin-top:6px">
+          <label title="listed in the hall for anyone to find and join; unticked, only someone with its link gets in"><input id="public" type="checkbox" checked> listed in the hall</label>
+          <input id="tags" spellcheck="false" placeholder="#casual #en" title="up to six words the hall shows with your battle (a-z, 0-9, -), to be searched by">
+        </div>
       </section>
 
       <section>
@@ -234,8 +226,41 @@
 
       <section>
         <h3>The hall</h3>
+        <div class="row">
+          <input id="hall-q" spellcheck="false" placeholder="search: map=desert #casual players<4"
+                 title="words every battle shown must match: a word anywhere, field=value (!= < <= > >= ~ holds, ^ starts with, a|b either), #tag, -term for not, sort:field (-field down)">
+        </div>
+        <div class="row" style="margin-top:4px">
+          <select id="hall-sort" title="which first">
+            <option value="players,phase">fewest drivers</option>
+            <option value="-players,phase">most drivers</option>
+            <option value="-free,phase">most places free</option>
+            <option value="map,players">by map</option>
+            <option value="loc,players">by place</option>
+            <option value="-secs,players">longest rounds</option>
+            <option value="name">by host</option>
+          </select>
+          <select id="hall-map" title="on that map only"><option value="">any map</option></select>
+          <select id="hall-region" title="hosted from there">
+            <option value="">anywhere</option><option value="near">near me</option><option value="America/">the Americas</option>
+            <option value="Europe/">Europe</option><option value="Asia/">Asia</option><option value="Africa/">Africa</option>
+            <option value="Australia/">Australia</option><option value="Pacific/">the Pacific</option>
+          </select>
+          <label class="keys" title="only battles with a kart free to drive"><input id="hall-free" type="checkbox"> a place free</label>
+        </div>
         <table><tbody id="hall"></tbody></table>
         <div id="no-hall" class="empty">nobody is battling yet — host one</div>
+        <div class="row" style="margin-top:4px">
+          <button id="hall-prev" type="button" title="the page before">&#x2039;</button>
+          <span id="hall-count" class="keys"></span>
+          <button id="hall-next" type="button" title="the next page">&#x203A;</button>
+        </div>
+      </section>
+
+      <section>
+        <h3>Careers: this battle's rounds</h3>
+        <table><tbody id="careers"></tbody></table>
+        <div id="no-careers" class="empty">no round of two or more over yet</div>
       </section>
 
       <section>
@@ -294,14 +319,15 @@
              : phase === 'results' ? 'round over on ' + p[7] : 'lobby -- next: ' + p[7] + ', ' + clock(parseInt(p[8], 10))
       };
     },
-    // "<slot> <driver> <elims> <deaths> <hp> <weapon> <ammo> <alive|out>" per
-    // driver, already ranked by the battle (most eliminations, then fewest deaths).
+    // "<slot> <driver> <elims> <deaths> <hp> <weapon> <ammo> <alive|out> <assists>"
+    // per driver, already ranked by the battle (most eliminations, then fewest
+    // deaths) -- a page of them at a time (poll, below), as many as there are.
     scores: function (text, api) {
       const scoresEl = api.$('scores');
       scoresEl.innerHTML = '';
       const rows = text.split('\n').map(function (l) { return l.trim().split(/\s+/); }).filter(function (p) { return p.length >= 8; });
       const head = document.createElement('tr');
-      head.innerHTML = '<td class="key">kart</td><td>elims</td><td>deaths</td><td>hp</td><td>weapon</td>';
+      head.innerHTML = '<td class="key">kart</td><td>elims</td><td>deaths</td><td>assists</td><td>hp</td><td>weapon</td>';
       if (rows.length) scoresEl.appendChild(head);
       for (const p of rows) {
         const tr = document.createElement('tr');
@@ -310,14 +336,56 @@
         const hp = p[7] === 'out' ? 'out' : (parseInt(p[4], 10) / 10).toFixed(1);
         const arm = p[5] === '-' ? '' : p[5] + ' x' + p[6];
         tr.innerHTML = '<td class="key">' + api.esc((parseInt(p[0], 10) + 1) + ' ' + p[1] + (you ? ' (you)' : '')) + '</td><td>' + api.esc(p[2])
-                     + '</td><td>' + api.esc(p[3]) + '</td><td' + (p[7] === 'out' ? ' class="out"' : '') + '>' + api.esc(hp)
+                     + '</td><td>' + api.esc(p[3]) + '</td><td>' + api.esc(p[8] || '0') + '</td><td' + (p[7] === 'out' ? ' class="out"' : '') + '>' + api.esc(hp)
                      + '</td><td>' + api.esc(arm) + '</td>';
         scoresEl.appendChild(tr);
       }
       api.$('no-scores').classList.toggle('hidden', rows.length > 0);
     },
-    ready: function () { tellInvert(); tellSettings(); }
+    ready: function () { tellInvert(); tellSettings(); },
+    // Every few polls, the careers: each seat's record over this battle's
+    // rounds (KartBattle.Careers), a page at a time.
+    poll: function (api) { return careers(api); }
   });
+  /*
+   * THE CAREERS: "<label> <rounds> <wins> <losses> <draws> <elims> <deaths>
+   * <assists>" a seat, most wins first -- the trace's, so the same on every
+   * runtime in the battle. Asked every two seconds, not every poll.
+   */
+  let careersAt = 0, shownCareers = '';
+  async function careers(api) {
+    if (Date.now() - careersAt < 2000) return;
+    careersAt = Date.now();
+    let rows = [], from = 0;
+    for (let n = 0; n < 20; ++n) {
+      const a = await api.ask('Careers', String(from));
+      const head = a && /^(\d+) (\d+)\n/.exec(a);
+      if (!head) return;
+      rows = rows.concat(a.split('\n').slice(1).filter(Boolean));
+      if (+head[2] >= +head[1]) break;
+      from = +head[2];
+    }
+    const text = rows.join('\n');
+    if (text === shownCareers) return;
+    shownCareers = text;
+    const el = api.$('careers');
+    el.innerHTML = '';
+    if (rows.length) {
+      const head = document.createElement('tr');
+      head.innerHTML = '<td class="key">driver</td><td title="wins-losses-draws">W-L-D</td><td>rounds</td><td title="eliminations / deaths / assists">K/D/A</td>';
+      el.appendChild(head);
+    }
+    for (const r of rows) {
+      const p = r.trim().split(/\s+/);
+      if (p.length < 8) continue;
+      const tr = document.createElement('tr');
+      if (p[0] === api.myName()) tr.className = 'you';
+      tr.innerHTML = '<td class="key">' + api.esc(p[0]) + '</td><td>' + api.esc(p[2] + '-' + p[3] + '-' + p[4]) + '</td><td>' + api.esc(p[1])
+                   + '</td><td>' + api.esc(p[5] + '/' + p[6] + '/' + p[7]) + '</td>';
+      el.appendChild(tr);
+    }
+    api.$('no-careers').classList.toggle('hidden', rows.length > 0);
+  }
   /*
    * THE WHEEL'S KEYS, SWAPPED: this tab's own setting, kept with the name,
    * and no line of the trace -- the battle reads the keys the other way
@@ -448,7 +516,7 @@
         let dx = (f.x - (r.left + rad)) / rad, dy = (f.y - (r.top + rad)) / rad;
         const d = Math.hypot(dx, dy);
         if (d > 1) { dx /= d; dy /= d; }
-        const travel = stickEl.offsetWidth / 2 - 34;   // in the page's own pixels: a zoomed page's box is bigger
+        const travel = stickEl.offsetWidth / 2 - 34;   // in the page's own pixels
         kx = dx * travel; ky = dy * travel;
         wheel = level(dx); pedal = level(-dy);
         continue;
@@ -484,34 +552,15 @@
   window.addEventListener('lostpointercapture', lift, true);
 })();
 </script>
+<script src="stage_fullscreen.js"></script>
 <script>
   /*
-   * FULLSCREEN THE STAGE, as Paint's page does: the button asks the browser
-   * for the stage; the same button, or Esc, gives it back.
+   * FULLSCREEN THE STAGE (WindowProvider's stage_fullscreen.js, every app
+   * page's): the browser's own where it has it; on an iPhone, which has none
+   * for anything but a video, the stage laid over the page, with a button of
+   * its own to leave by.
    */
-  (function () {
-    const stageEl = document.getElementById('stage'), fsBtn = document.getElementById('fsbtn');
-    if (!stageEl || !fsBtn) return;
-    const fsEl = function () { return document.fullscreenElement || document.webkitFullscreenElement || null; };
-    function syncFs() {
-      const on = fsEl() === stageEl;
-      fsBtn.textContent = on ? 'exit full' : 'fullscreen';
-      fsBtn.setAttribute('aria-pressed', on ? 'true' : 'false');
-    }
-    fsBtn.addEventListener('click', function () {
-      if (fsEl() === stageEl) {
-        const exit = document.exitFullscreen || document.webkitExitFullscreen;
-        if (exit) exit.call(document);
-        return;
-      }
-      const req = stageEl.requestFullscreen || stageEl.webkitRequestFullscreen;
-      if (!req) { console.warn('[etcs] fullscreen is not available in this browser'); return; }
-      Promise.resolve(req.call(stageEl)).catch(function (e) { console.warn('[etcs] fullscreen: ' + e); });
-    });
-    document.addEventListener('fullscreenchange', syncFs);
-    document.addEventListener('webkitfullscreenchange', syncFs);
-    syncFs();
-  })();
+  EtcsStageFullscreen({ stage: document.getElementById('stage'), button: document.getElementById('fsbtn') });
 </script>
 </body>
 </html>

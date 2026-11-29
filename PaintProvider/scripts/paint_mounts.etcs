@@ -67,3 +67,5 @@ tree.MountFile(PaintProvider/fonts/RedHatMono-Regular.ttf ACE_ROOT/modules/Paint
 tree.MountFile(PaintProvider/fonts/NothingYouCouldDo-Regular.ttf ACE_ROOT/modules/PaintProvider/fonts/NothingYouCouldDo-Regular.ttf)
 tree.MountFile(RenderProvider/scripts/render_frames.etcs ACE_ROOT/modules/RenderProvider/scripts/render_frames.etcs)
 tree.MountFile(shell ACE_ROOT/modules/ShellProvider/scripts/www/index.html)
+# The fullscreen button's helper (an iPhone has no Fullscreen API for a canvas).
+tree.MountFile(stage_fullscreen.js ACE_ROOT/modules/WindowProvider/scripts/www/stage_fullscreen.js)

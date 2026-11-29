@@ -873,6 +873,31 @@ DEFINE_WORK_FUNC(Lobby, List)
     data.reset();
     data.write(all.c_str());
 }
+// Find [<from>] <query...> -- the entries the query picks (HallQuery.h), in its
+// order, as many from the <from>-th (0 if not said) as one answer holds:
+// "<total> <next> <version>\n<row>\n...", <next> == <total> once there is no
+// more; "refused: <why>" for a query that is not one. E.g.
+//     hall0.Find(0 kind=kart free>0 -#ranked sort:players,-secs show:name,id,players,map)
+DEFINE_WORK_FUNC(Lobby, Find)
+{
+    (void)ctx;
+    std::string text = data.toString();
+    size_t from = 0;
+    {
+        // A script's `Find(0, kind=kart)` and a page's "0 kind=kart" alike.
+        const size_t sp = text.find_first_of(" \t,");
+        long long n = 0;
+        if (hall_query::count(text.substr(0, sp), n))
+        {
+            from = static_cast<size_t>(n);
+            const size_t rest = sp == std::string::npos ? std::string::npos : text.find_first_not_of(" \t,", sp);
+            text = rest == std::string::npos ? std::string() : text.substr(rest);
+        }
+    }
+    const std::string answer = self.Find(from, text, ETCS::Buffer::bufsize - 1);
+    data.reset();
+    data.writeString(answer.substr(0, ETCS::Buffer::bufsize - 1).c_str());
+}
 DEFINE_WORK_FUNC(Lobby, Delete) { (void)ctx; (void)data; self.Delete(); }
 // Watch() -> x.Consume -- the whole listing as one message, now and on every change.
 DEFINE_STREAM_FUNC_PRODUCE_STANDING(Lobby, Watch)
@@ -909,6 +934,86 @@ DEFINE_STREAM_FUNC_PRODUCE(Lobby, Entries)
         if (!stream.writeRaw(f)) break;
     }
 }
+
+// ── Session: a page's template words, kept by the runtime (Session.h) ───────
+// SetHub <ws[s]://site/link> [insecure] -- the one scope (Session.h: as made,
+// this machine's local sites, then the site's own).
+DEFINE_WORK_FUNC(Session, SetHub)
+{
+    (void)ctx;
+    std::string url, flag;
+    data >> url >> flag;
+    const std::string r = self.SetHub(url, flag == "insecure");
+    data.reset(); data.writeString(r.c_str());
+}
+// AddHub <ws[s]://site/link> [insecure] -- another scope, tried after the rest
+// (a hub on the local network). Hubs -- the scopes, "* " the one in use.
+DEFINE_WORK_FUNC(Session, AddHub)
+{
+    (void)ctx;
+    std::string url, flag;
+    data >> url >> flag;
+    const std::string r = self.AddHub(url, flag == "insecure");
+    data.reset(); data.writeString(r.c_str());
+}
+DEFINE_WORK_FUNC(Session, Hubs) { (void)ctx; const std::string h = self.Hubs(); data.reset(); data.writeString(h.substr(0, ETCS::Buffer::bufsize - 1).c_str()); }
+// SetName <name|auto> -- this runtime's name in the hall and in a session.
+DEFINE_WORK_FUNC(Session, SetName)
+{
+    (void)ctx;
+    std::string n;
+    data >> n;
+    const std::string r = self.SetName(n);
+    data.reset(); data.writeString(r.c_str());
+}
+DEFINE_WORK_FUNC(Session, Name) { (void)ctx; const std::string n = self.Name(); data.reset(); data.writeString(n.c_str()); }
+// Hall <peer> -- that peer named and linked to <hub>/hall.
+DEFINE_WORK_FUNC(Session, Hall)
+{
+    (void)ctx;
+    ETCS::RID peer = 0;
+    data >> peer;
+    const std::string r = self.Hall(peer);
+    data.reset(); data.writeString(r.c_str());
+}
+// Host <game> <room> <hall> -- "ok <id>": hosting through <hub>/<id>, listed in the hall.
+DEFINE_WORK_FUNC(Session, Host)
+{
+    ETCS::RID game = 0, room = 0, hall = 0;
+    data >> game >> room >> hall;
+    const std::string r = self.Host(game, room, hall, ctx);
+    data.reset(); data.writeString(r.c_str());
+}
+// Pick <lobby> <query...> -- "ok <owner> <id>": the session Join goes to.
+DEFINE_WORK_FUNC(Session, Pick)
+{
+    (void)ctx;
+    ETCS::RID lobby = 0;
+    data >> lobby;
+    std::string q = data.restAsString();
+    while (!q.empty() && (q.front() == ' ' || q.front() == ',')) q.erase(0, 1);
+    const std::string r = self.Pick(lobby, q);
+    data.reset(); data.writeString(r.c_str());
+}
+// Join <game> <peer> <rfar> -- "ok <owner> <id>": in the picked session.
+DEFINE_WORK_FUNC(Session, Join)
+{
+    ETCS::RID game = 0, peer = 0, rfar = 0;
+    data >> game >> peer >> rfar;
+    const std::string r = self.Join(game, peer, rfar, ctx);
+    data.reset(); data.writeString(r.c_str());
+}
+// Invite <page> -- where a browser joins the session hosted here.
+DEFINE_WORK_FUNC(Session, Invite)
+{
+    (void)ctx;
+    std::string page;
+    data >> page;
+    const std::string r = self.Invite(page);
+    data.reset(); data.writeString(r.c_str());
+}
+DEFINE_WORK_FUNC(Session, Info)   { (void)ctx; const std::string i = self.Info(); data.reset(); data.writeString(i.c_str()); }
+DEFINE_WORK_FUNC(Session, Delete) { (void)ctx; (void)data; self.Delete(); }
 
 // Append <line...> -- answered with the line's number, or nothing if refused.
 DEFINE_WORK_FUNC(Ledger, Append)

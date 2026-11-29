@@ -32,6 +32,19 @@
  * abandon who-sets hall no-hall bootthrob, and if the game has a look (its
  * Livery, Rename, Recolour) look shown-as look-note. The canvas is the runtime's (a
  * Window's surface); what is HTML is what a window has no DOM for.
+ *
+ * THE HALL IS SEARCHED (NetworkProvider's Lobby.Find on this runtime's copy
+ * of it -- HallQuery.h's words), a page at a time, if the page has any of
+ * hall-q (words of a query: map=bowl #casual players<4 sort:-free ...),
+ * hall-sort, hall-free (a place free), hall-region (loc^<zone prefix>, or
+ * "near": this browser's own continent), hall-map, hall-prev, hall-next and
+ * hall-count; with none it lists every session of its kind, as before. A
+ * runtime whose Lobby has no Find is listed from List.
+ *
+ * THE HOST'S LISTING (the game's SetListing), if the page has `public` (a
+ * checkbox: listed in the hall, or reached by its link alone) or `tags`
+ * (words the hall shows, #casual #en): said before hosting and on every
+ * change, with this browser's zone (Intl) as where it is played from.
  */
 window.EtcsSessionPage = function (cfg) {
   const $ = function (id) { return document.getElementById(id); };
@@ -56,9 +69,14 @@ window.EtcsSessionPage = function (cfg) {
   let shellReady = false;
   const pending = [];
   function toShell(msg) { if (shellFrame.contentWindow) shellFrame.contentWindow.postMessage(msg, ORIGIN); }
+  // One message per turn of the event loop, however many writes it saw: the
+  // frame lays out once per message.
+  let outBuf = '', outTimer = 0;
+  function flushOut() { outTimer = 0; const t = outBuf; outBuf = ''; if (t) toShell({ etcs: 'out', text: t }); }
   function termWrite(text) {
     if (!shellReady) { pending.push(text); if (pending.length > 2000) pending.shift(); return; }
-    toShell({ etcs: 'out', text: text });
+    outBuf += text;
+    if (!outTimer) outTimer = setTimeout(flushOut, 0);
   }
   window.etcsTermWrite = function (t) { if (t != null) termWrite(String(t)); };
   // Where the pictures are drawn, and why when it is the CPU (RenderProvider's
@@ -124,9 +142,10 @@ window.EtcsSessionPage = function (cfg) {
     if (ev.origin !== ORIGIN || ev.source !== shellFrame.contentWindow) return;
     const m = ev.data;
     if (!m || typeof m !== 'object') return;
+    if (m.etcs === 'term-expand') { const d = $('dock'); if (d) d.classList.toggle('expanded', !!m.expanded); return; }
     if (m.etcs === 'view-ready') {
       shellReady = true;
-      for (const t of pending) toShell({ etcs: 'out', text: t });
+      if (pending.length) toShell({ etcs: 'out', text: pending.join('') });
       pending.length = 0;
       toShell({ etcs: 'enable', enabled: !!(window.Module && window.Module.calledRun) });
       if (lastMenuJson) toShell({ etcs: 'menu', json: lastMenuJson });
@@ -134,6 +153,9 @@ window.EtcsSessionPage = function (cfg) {
     }
     if (m.etcs === 'line') { pushLine(String(m.line == null ? '' : m.line)); return; }
   });
+  // The frame announces itself once, at its own load, and that can land before
+  // this script is listening (it is the frame's, loaded first): ask again.
+  toShell({ etcs: 'hello' });
 
   // ── the runtime ─────────────────────────────────────────────────────────
   function etcsFS() { return (typeof FS !== 'undefined') ? FS : (window.Module && window.Module.FS); }
@@ -163,6 +185,57 @@ window.EtcsSessionPage = function (cfg) {
     try { return !!window.Module.ccall('etcs_web_has', 'number', ['string'], [name]); } catch (e) { return false; }
   }
   canvas.addEventListener('contextmenu', function (ev) { ev.preventDefault(); });
+
+  /*
+   * ── the window follows the stage ───────────────────────────────────────
+   *
+   * The page owns the box, so the page states it: `main` (the boot's window)
+   * at the stage's size in the screen's pixels, once a drag or a fullscreen
+   * settles. The eye and its labels follow the window
+   * (the boot's layout). Synchronous, so the canvas it set is the receipt;
+   * until `main` is live and the canvas says so, it asks again.
+   *
+   * NEVER UNDER STAGE_MIN_W x STAGE_MIN_H: the canvas's menu is drawn in the
+   * window's pixels, so a smaller stage gets the window at that size, its
+   * shape kept, and the browser scales it down into the box.
+   */
+  const STAGE_RESIZE_MS = 120;
+  const STAGE_MIN_W = 800, STAGE_MIN_H = 600;
+  const stageEl = $('stage');
+  let stageObserver = null, stageTimer = 0, stageW = 0, stageH = 0;
+  function stageResize() {
+    if (!stageEl || !runtimeUp() || !nameLive('main')) return false;
+    const box = stageEl.getBoundingClientRect();
+    if (box.width < 1 || box.height < 1) return false;
+    const k = Math.max(1, STAGE_MIN_W / box.width, STAGE_MIN_H / box.height);
+    const w = Math.round(box.width * k), h = Math.round(box.height * k);
+    if (w === stageW && h === stageH) return true;
+    try { window.Module.ccall('etcs_web_call', 'number', ['string', 'string', 'string'], ['main', 'ResizeTo', w + ', ' + h]); }
+    catch (e) { return false; }
+    if (canvas.width !== w || canvas.height !== h) return false;
+    stageW = w; stageH = h;
+    return true;
+  }
+  function stageResizeWhenReady(tries) {
+    if (stageResize() || tries <= 0) return;
+    setTimeout(function () { stageResizeWhenReady(tries - 1); }, 150);
+  }
+  function startStageResize() {
+    if (typeof ResizeObserver === 'function' && !stageObserver && stageEl) {
+      stageObserver = new ResizeObserver(function () {
+        clearTimeout(stageTimer);
+        stageTimer = setTimeout(function () { stageResizeWhenReady(100); }, STAGE_RESIZE_MS);
+      });
+      stageObserver.observe(stageEl);
+    }
+    // Fullscreen and the window's own resize, too: the observer alone has
+    // missed a fullscreen settling.
+    const again = function () { clearTimeout(stageTimer); stageTimer = setTimeout(function () { stageResizeWhenReady(100); }, STAGE_RESIZE_MS); };
+    document.addEventListener('fullscreenchange', again);
+    document.addEventListener('webkitfullscreenchange', again);
+    window.addEventListener('resize', again);
+    stageResizeWhenReady(400);
+  }
 
   // ── who you are, where the hub is ───────────────────────────────────────
   function hubUrl() {
@@ -247,14 +320,65 @@ window.EtcsSessionPage = function (cfg) {
   function host() {
     if (session.mode || !session.hallUp) return;
     session.n += 1; session.mode = 'hosting'; session.id = mintId(); session.owner = myName();
-    if (!runTemplate(SESSION + 'host.etcs', { n: session.n, name: myName(), id: session.id, hub: hubUrl() },
-                     'game=' + GAME + ' hall=halllist' + session.hallN)) { session.mode = null; return; }
-    session.tick = setInterval(beat, 1000);
-    linkEl.textContent = linkFor(session.id, session.owner); linkEl.classList.remove('hidden');
-    hostBtn.classList.add('hidden'); leaveBtn.classList.remove('hidden');
-    log('[etcs] your ' + NOUN + ' is open: ' + linkFor(session.id, session.owner) + '\n', 'ok');
-    canvas.focus();
+    // The listing first, so a private one is never listed for a moment.
+    tellListing().then(function () {
+      if (!runTemplate(SESSION + 'host.etcs', { n: session.n, name: myName(), id: session.id, hub: hubUrl() },
+                       'game=' + GAME + ' hall=halllist' + session.hallN)) { session.mode = null; return; }
+      session.tick = setInterval(beat, 1000);
+      linkEl.textContent = linkFor(session.id, session.owner); linkEl.classList.remove('hidden');
+      hostBtn.classList.add('hidden'); leaveBtn.classList.remove('hidden');
+      log('[etcs] your ' + NOUN + ' is open' + (listedNow() ? '' : ' (unlisted: share the link)') + ': '
+          + linkFor(session.id, session.owner) + '\n', 'ok');
+      canvas.focus();
+    });
   }
+  /*
+   * THE LISTING: public (in the hall) or private (its link alone), where it
+   * is played from -- this browser's zone -- and the host's tags. Kept with
+   * the name; said to the game before hosting and whenever it changes.
+   */
+  const publicEl = $('public'), tagsEl = $('tags');
+  const LISTING_KEY = cfg.nameKey + '-listing';
+  function myZone() {
+    try { return String(Intl.DateTimeFormat().resolvedOptions().timeZone || '').replace(/[^A-Za-z0-9_\/+-]/g, '').slice(0, 40); }
+    catch (e) { return ''; }
+  }
+  function cleanTags(text) {
+    const out = [];
+    for (const w of String(text || '').split(/[\s,]+/)) {
+      const t = w.replace(/^#+/, '').toLowerCase().replace(/[^a-z0-9-]/g, '').slice(0, 16);
+      if (t && out.indexOf(t) < 0 && out.length < 6) out.push(t);
+    }
+    return out;
+  }
+  function listedNow() { return !publicEl || publicEl.checked; }
+  function listingWords() {
+    const zone = myZone();
+    return (listedNow() ? 'public' : 'private') + (zone ? ' loc=' + zone : '')
+         + cleanTags(tagsEl ? tagsEl.value : '').map(function (t) { return ' #' + t; }).join('');
+  }
+  function tellListing() {
+    if (!publicEl && !tagsEl) return Promise.resolve('ok');
+    return Promise.resolve(ask('SetListing', listingWords())).then(function (r) {
+      if (r && r !== 'ok') log('[etcs] the listing was refused: ' + r + '\n', 'err');
+      return r;
+    });
+  }
+  (function keepListing() {
+    let kept = {};
+    try { kept = JSON.parse(window.localStorage.getItem(LISTING_KEY) || '{}') || {}; } catch (e) {}
+    if (publicEl && kept.public !== undefined) publicEl.checked = !!kept.public;
+    if (tagsEl && kept.tags) tagsEl.value = kept.tags;
+    const changed = function () {
+      if (tagsEl) tagsEl.value = cleanTags(tagsEl.value).map(function (t) { return '#' + t; }).join(' ');
+      try { window.localStorage.setItem(LISTING_KEY, JSON.stringify({ public: listedNow(), tags: tagsEl ? tagsEl.value : '' })); } catch (e) {}
+      if (runtimeUp() && nameLive(GAME)) tellListing().then(function (r) {
+        if (r === 'ok' && session.mode === 'hosting') log('[etcs] your ' + NOUN + ' is ' + (listedNow() ? 'listed in the hall' : 'unlisted: its link is the way in') + '\n', 'ok');
+      });
+    };
+    if (publicEl) publicEl.addEventListener('change', changed);
+    if (tagsEl) tagsEl.addEventListener('change', changed);
+  })();
   function join(id, owner) {
     if (session.mode) return;
     session.n += 1; session.mode = 'joined'; session.id = id; session.owner = owner;
@@ -301,6 +425,21 @@ window.EtcsSessionPage = function (cfg) {
   const api = { $: $, log: log, setStatus: setStatus, ask: ask, callResult: callResult, nameLive: nameLive, myName: myName,
                 esc: esc, clock: clock, session: session, runtimeUp: runtimeUp, canvas: canvas };
 
+  // A game's Scores a page at a time where it pages them ("<total> <next>"
+  // first: eight drivers' lines are more than one answer), else its answer.
+  async function allScores() {
+    let a = await ask('Scores', '0');
+    const head = a && /^(\d+) (\d+)\n/.exec(a);
+    if (!head) return a;
+    let rows = a.slice(head[0].length), next = +head[2];
+    for (let n = 0; n < 8 && next < +head[1]; ++n) {
+      a = await ask('Scores', String(next));
+      const h = a && /^(\d+) (\d+)\n/.exec(a);
+      if (!h) break;
+      rows += a.slice(h[0].length); next = +h[2];
+    }
+    return rows;
+  }
   async function poll() {
     if (polling || !runtimeUp() || !nameLive(GAME)) return;
     polling = true;
@@ -323,17 +462,14 @@ window.EtcsSessionPage = function (cfg) {
       }
       const note = await ask('Note', '');
       if (note != null) noteEl.textContent = note;
-      const scores = await ask('Scores', '');
+      const scores = await allScores();
       if (scores != null && scores !== shownScores) { shownScores = scores; cfg.scores(scores, api); }
       if (lookEl) { const lv = await ask('Livery', ''); if (lv != null) renderLook(lv.trim()); }
       // Every poll, not once: a page asks before its boot has made every map.
       const maps = await ask('Maps', '');
       if (maps && maps !== shownMaps) { shownMaps = maps; renderMaps(maps); }
       if (cfg.poll) await cfg.poll(api);
-      if (session.hallUp) {
-        const list = await callResult('hall' + session.hallN, 'List', '');
-        if (list != null && list !== shownHall) { shownHall = list; renderHall(list); }
-      }
+      if (session.hallUp) await pollHall();
     } finally { polling = false; }
   }
   /*
@@ -345,10 +481,19 @@ window.EtcsSessionPage = function (cfg) {
   function renderMaps(text) {
     const keep = mapEl.value;
     mapEl.innerHTML = '';
-    for (const m of text.split('\n').map(function (l) { return l.trim(); }).filter(Boolean)) {
+    const maps = text.split('\n').map(function (l) { return l.trim(); }).filter(Boolean);
+    for (const m of maps) {
       const o = document.createElement('option'); o.value = m; o.textContent = m; mapEl.appendChild(o);
     }
     if (keep) mapEl.value = keep;
+    // The hall's search by map: the same maps, and any.
+    const hm = $('hall-map');
+    if (hm) {
+      const was = hm.value;
+      hm.innerHTML = '<option value="">any map</option>';
+      for (const m of maps) { const o = document.createElement('option'); o.value = m; o.textContent = m; hm.appendChild(o); }
+      hm.value = was;
+    }
   }
   function renderSettings(deciding, phase, next, secs, seeded) {
     authority = deciding;
@@ -454,6 +599,127 @@ window.EtcsSessionPage = function (cfg) {
     }
     if (QS.get('host') === '1') { landed = true; host(); }
   }
+  /*
+   * THE HALL, SEARCHED: the query the controls and the words make, asked of
+   * this runtime's copy of the hall a page (HALL_PAGE sessions) at a time --
+   * as many Find answers as that takes, each one Buffer -- and asked again
+   * only when the query, the page or the hall's version changed.
+   */
+  const HALL_PAGE = 8;
+  const hallQ = $('hall-q'), hallSort = $('hall-sort'), hallFree = $('hall-free'), hallRegion = $('hall-region'), hallMap = $('hall-map');
+  const hallPrev = $('hall-prev'), hallNext = $('hall-next'), hallCount = $('hall-count');
+  const SHOW = 'show:name,id,players,places,map,phase,secs,loc,tags';
+  let findWorks = true, hallFrom = 0, hallKey = '', hallTotal = 0, hallBusy = false;
+  function hallQuery() {
+    const q = ['kind=' + KIND];
+    // The person's own words, kept to the query's own characters (no show:,
+    // which is the page's).
+    for (const w of (hallQ ? hallQ.value : '').split(/\s+/)) {
+      const t = w.replace(/[^A-Za-z0-9_#=<>!~^|:,.$\/+-]/g, '');
+      if (t && !/^-?show:/i.test(t)) q.push(t);
+    }
+    if (hallFree && hallFree.checked) q.push('free>0');
+    if (hallRegion && hallRegion.value) {
+      const near = hallRegion.value === 'near' ? myZone().split('/')[0] : '';
+      if (hallRegion.value !== 'near') q.push('loc^' + hallRegion.value);
+      else if (near) q.push('loc^' + near + '/');
+    }
+    if (hallMap && hallMap.value) q.push('map=' + hallMap.value);
+    if (hallSort && hallSort.value) q.push('sort:' + hallSort.value);
+    q.push(SHOW);
+    return q.join(' ');
+  }
+  const FIND_HEAD = /^(\d+) (\d+) (\d+)\n/;
+  function rowsOf(answer) { return answer.split('\n').slice(1).map(function (l) { return l.trim(); }).filter(Boolean); }
+  async function pollHall() {
+    const lobby = 'hall' + session.hallN;
+    if (!findWorks) {
+      const list = await callResult(lobby, 'List', '');
+      if (list != null && list !== shownHall) { shownHall = list; renderHall(list); }
+      return;
+    }
+    if (hallBusy) return;
+    hallBusy = true;
+    try {
+      const query = hallQuery();
+      const first = await callResult(lobby, 'Find', hallFrom + ' ' + query);
+      if (first == null) return;
+      const head = FIND_HEAD.exec(first);
+      if (!head) {
+        if (/^refused:/.test(first)) { if (hallCount) hallCount.textContent = first.replace(/^refused:\s*/, 'not a search: '); hallKey = ''; return; }
+        findWorks = false;   // an older runtime: its List, as before
+        log('[etcs] this runtime\'s hall has no Find: listing it whole\n');
+        return;
+      }
+      const version = head[3], key = query + '|' + hallFrom + '|' + version;
+      if (key === hallKey) return;
+      let rows = rowsOf(first), next = +head[2];
+      const total = +head[1];
+      while (rows.length < HALL_PAGE && next < total) {
+        const more = await callResult(lobby, 'Find', next + ' ' + query);
+        const h = more && FIND_HEAD.exec(more);
+        if (!h || h[3] !== version) return;   // the hall changed under it: the next poll starts again
+        rows = rows.concat(rowsOf(more)); next = +h[2];
+      }
+      if (hallFrom > 0 && hallFrom >= total) { hallFrom = Math.max(0, total - HALL_PAGE); return; }
+      hallKey = key; hallTotal = total;
+      renderFound(rows.slice(0, HALL_PAGE), total);
+      landFromFind();
+    } finally { hallBusy = false; }
+  }
+  // "<name> <id> <players> <places> <map> <phase> <secs> <loc> <tags>" a row.
+  function renderFound(rows, total) {
+    hallEl.innerHTML = '';
+    let n = 0;
+    for (const line of rows) {
+      const p = line.split(/\s+/);
+      if (p.length < 4) continue;
+      const [name, id, players, places, map, phase, secs, loc, tags] = p;
+      const tr = document.createElement('tr');
+      const where = loc && loc !== '-' ? loc.split('/').pop().replace(/_/g, ' ') : '';
+      const what = [map && map !== '-' ? map : '', phase && phase !== '-' && phase !== 'lobby' ? phase : '',
+                    secs && secs !== '-' ? clock(parseInt(secs, 10)) : ''].filter(Boolean).join(' ');
+      const tagText = tags && tags !== '-' ? tags.split(',').map(function (t) { return '#' + t; }).join(' ') : '';
+      tr.innerHTML = '<td class="key">' + esc(name + "'s " + NOUN) + '</td><td>' + esc(players + '/' + places) + '</td>'
+                   + '<td>' + esc(what) + '</td><td title="' + esc(loc && loc !== '-' ? loc : '') + '">' + esc(where) + '</td>'
+                   + '<td class="tags">' + esc(tagText) + '</td>';
+      const td = document.createElement('td');
+      if (name === myName()) td.textContent = 'you';
+      else if (!session.mode && id && id !== '-') {
+        const btn = document.createElement('button');
+        btn.textContent = parseInt(players, 10) < parseInt(places, 10) ? 'join' : 'watch';
+        btn.onclick = function () { join(id, name); };
+        td.appendChild(btn);
+      }
+      tr.appendChild(td); hallEl.appendChild(tr); n++;
+    }
+    $('no-hall').classList.toggle('hidden', n > 0);
+    if (hallCount) hallCount.textContent = total ? (hallFrom + 1) + '-' + (hallFrom + n) + ' of ' + total : '';
+    if (hallPrev) hallPrev.disabled = hallFrom <= 0;
+    if (hallNext) hallNext.disabled = hallFrom + HALL_PAGE >= total;
+  }
+  // A change of the search starts it at its first page.
+  function researched() { hallFrom = 0; hallKey = ''; poll(); }
+  for (const el of [hallSort, hallFree, hallRegion, hallMap]) if (el) el.addEventListener('change', researched);
+  if (hallQ) { let t = 0; hallQ.addEventListener('input', function () { clearTimeout(t); t = setTimeout(researched, 300); }); }
+  if (hallPrev) hallPrev.addEventListener('click', function () { hallFrom = Math.max(0, hallFrom - HALL_PAGE); hallKey = ''; poll(); });
+  if (hallNext) hallNext.addEventListener('click', function () { if (hallFrom + HALL_PAGE < hallTotal) { hallFrom += HALL_PAGE; hallKey = ''; poll(); } });
+  // ?quick=1 by the hall's search: the emptiest with a place free, between
+  // rounds first -- not just the first few a List answer holds.
+  function landFromFind() {
+    if (landed || session.mode) return;
+    const s = QS.get('s'), owner = QS.get('owner');
+    if (s && owner) { landed = true; join(s, owner); return; }
+    if (QS.get('host') === '1') { landed = true; host(); return; }
+    if (QS.get('quick') !== '1') return;
+    landed = true;
+    Promise.resolve(callResult('hall' + session.hallN, 'Find',
+      '0 kind=' + KIND + ' free>0 name!=' + myName() + ' sort:players,phase show:name,id')).then(function (a) {
+      const r = a && FIND_HEAD.test(a) ? rowsOf(a)[0] : '';
+      const p = r ? r.split(/\s+/) : [];
+      if (p.length >= 2 && p[1] !== '-') join(p[1], p[0]); else host();
+    });
+  }
   // An empty hall answers nothing (renderHall runs on a change), so an
   // address that hosts when there is nothing to join waits a few seconds for
   // the hall's first listing before deciding there is none.
@@ -462,7 +728,7 @@ window.EtcsSessionPage = function (cfg) {
     setInterval(function () {
       if (!session.hallUp) openHall();
       else if (!hallSince) hallSince = Date.now();
-      else if (!landed && Date.now() - hallSince > 8000) landFromQuery(shownHall);
+      else if (!landed && Date.now() - hallSince > 8000) { if (findWorks) landFromFind(); else landFromQuery(shownHall); }
       poll();
     }, 500);
   }
@@ -669,7 +935,8 @@ window.EtcsSessionPage = function (cfg) {
       canvas: canvas,
       // argv[1] is the boot script: main() runs it and falls through to the
       // navigator, so the window and its pumps are up before the first prompt.
-      arguments: man.boot ? [man.boot] : [],
+      // ?quiet: etcs -q, no ETCS_LOG lines at all.
+      arguments: man.boot ? (QS.has('quiet') ? ['-q', man.boot] : [man.boot]) : [],
       print: function (t) { window.etcsTermWrite(t + (String(t).endsWith('\n') ? '' : '\n')); },
       printErr: function (t) { log(t + (String(t).endsWith('\n') ? '' : '\n'), 'err'); explainWorkerDeath(String(t)); },
       dynamicLibraries: [],
@@ -690,6 +957,7 @@ window.EtcsSessionPage = function (cfg) {
         setStatus('runtime ready', 'ok');
         runtimeIsUp = true;
         startShellDrain();
+        startStageResize();
         startPolling();
         log('[etcs] runtime initialized; boot script: ' + (man.boot || '(none)') + '\n', 'ok');
         if (shellReady) toShell({ etcs: 'enable', enabled: true });

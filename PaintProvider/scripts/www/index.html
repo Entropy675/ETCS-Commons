@@ -21,12 +21,14 @@
       // units too, so a stage sized to the screen came out half as big again
       // and ran off it.
       const apply = function () {
-        const full = document.fullscreenElement || document.webkitFullscreenElement;
+        const full = document.fullscreenElement || document.webkitFullscreenElement
+                  || document.documentElement.classList.contains('etcs-pseudo-full-page');
         document.documentElement.style.zoom = full ? '' : String(zoom);
       };
       apply();
       document.addEventListener('fullscreenchange', apply);
       document.addEventListener('webkitfullscreenchange', apply);
+      document.addEventListener('etcs-fullscreen', apply);
     })();
   </script>
   <title>ETCS Paint</title>
@@ -250,17 +252,14 @@
       #layout { grid-template-rows: auto minmax(0, 1fr) 4rem; }
       #shell { min-height: 4rem; }
     }
-    /* Host-side of ShellProvider's output collapse: always STACK the shell under
-       the canvas (even on wide desktops) so the stage actually gains the freed
-       height. Side-by-side would leave a short terminal column and no extra
-       canvas space. */
-    #layout.shell-collapsed {
-      grid-template-columns: 1fr;
-      grid-template-rows: auto minmax(0, 1fr) 4.5rem;
-      grid-template-areas: "head" "stage" "term";
+    /* The terminal's own expand (ShellProvider's button): more of the page --
+       half its width beside the stage, or 60% of its height under it. */
+    @media (min-width: 62rem) {
+      #layout.shell-expanded { grid-template-columns: minmax(0, 1fr) minmax(22rem, 50%); }
     }
-    #layout.shell-collapsed #shell {
-      min-height: 4.5rem; height: 4.5rem; max-height: 4.5rem;
+    @media (max-width: 61.99rem) {
+      #layout.shell-expanded { grid-template-rows: auto minmax(0, 1fr) 60%; }
+      #layout.shell-expanded #shell { min-height: 0; }
     }
 
     /*
@@ -354,47 +353,22 @@
     <iframe id="shell" src="shell" title="ETCS shell"></iframe>
   </div>
 
-  <script>
+  <script src="stage_fullscreen.js"></script>
+<script>
 (function () {
   const statusEl = document.getElementById('status');
   const canvas = document.getElementById('canvas');
   const stageEl = document.getElementById('stage');
 
   /*
-   * FULLSCREEN THE STAGE. Header and shell stay in the document but leave the
-   * display; the sheet gets the whole screen and stageResize follows the box.
-   * Esc or the same button exits (browser chrome may hide while active).
+   * FULLSCREEN THE STAGE (WindowProvider's stage_fullscreen.js, every app
+   * page's). Header and shell stay in the document but leave the display;
+   * the sheet gets the whole screen and stageResize follows the box. The
+   * browser's own where it has it; on an iPhone, which has none for anything
+   * but a video, the stage laid over the page, with a button to leave by.
    */
-  (function () {
-    const fsBtn = document.getElementById('fsbtn');
-    if (!fsBtn || !stageEl) return;
-    function fsEl() {
-      return document.fullscreenElement || document.webkitFullscreenElement || null;
-    }
-    function syncFs() {
-      const on = fsEl() === stageEl;
-      fsBtn.textContent = on ? 'exit full' : 'fullscreen';
-      fsBtn.setAttribute('aria-pressed', on ? 'true' : 'false');
-    }
-    fsBtn.addEventListener('click', function () {
-      if (fsEl() === stageEl) {
-        const exit = document.exitFullscreen || document.webkitExitFullscreen;
-        if (exit) exit.call(document);
-        return;
-      }
-      const req = stageEl.requestFullscreen || stageEl.webkitRequestFullscreen;
-      if (!req) {
-        log('[etcs] fullscreen is not available in this browser\n', 'err');
-        return;
-      }
-      Promise.resolve(req.call(stageEl)).catch(function (e) {
-        log('[etcs] fullscreen: ' + e + '\n', 'err');
-      });
-    });
-    document.addEventListener('fullscreenchange', syncFs);
-    document.addEventListener('webkitfullscreenchange', syncFs);
-    syncFs();
-  })();
+  EtcsStageFullscreen({ stage: stageEl, button: document.getElementById('fsbtn'),
+                        log: function (m) { log(m + '\n', 'err'); } });
 
   const shellFrame = document.getElementById('shell');
 
@@ -1438,8 +1412,8 @@
     if (ev.source !== shellFrame.contentWindow) return;
     const m = ev.data;
     if (!m || typeof m !== 'object') return;
-    if (m.etcs === 'term-collapse') {
-      document.getElementById('layout').classList.toggle('shell-collapsed', !!m.collapsed);
+    if (m.etcs === 'term-expand') {
+      document.getElementById('layout').classList.toggle('shell-expanded', !!m.expanded);
       try { if (typeof stageResize === 'function') stageResize(); } catch (e) {}
       return;
     }

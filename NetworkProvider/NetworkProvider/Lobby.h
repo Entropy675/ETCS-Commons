@@ -2,6 +2,7 @@
 #define NETWORKPROVIDER_LOBBY_H__
 #include "../../../ontology.h"
 #include "Edge.h"
+#include "HallQuery.h"
 
 #include <condition_variable>
 #include <functional>
@@ -28,6 +29,13 @@
  * roster, or where everyone is looking, is a listing that changes on every
  * arrival and departure, and the departures are the ones a poll gets late.
  * `far.Watch() -> here.Mirror()` keeps a local Lobby as a copy of a far one.
+ *
+ * SEARCHED, NOT SKIMMED. A listing is as long as the hall is full, and one
+ * answer is a Buffer: `Find <from> <query>` answers the entries a query picks
+ * (HallQuery.h -- fields, tags, words, sorts, the fields to show), a page at a
+ * time, with the listing's version so a reader can tell a page of the same
+ * listing from one of a new one. Run on a mirror, it is this runtime's own
+ * search of the far hall: nothing is asked of the site.
  */
 class Lobby : public DirectoryBase<Lobby>, public DeletableBase<Lobby>
 {
@@ -108,6 +116,24 @@ public:
             if (kind.empty() || e.kind == kind) out += n + " " + e.kind + " " + e.info + "\n";
         return out;
     }
+    // The entries `query` picks, from the `from`-th, as much as `cap` bytes
+    // hold: "<total> <next> <version>\n<row>\n..." (hall_query::page), or
+    // "refused: <why>" for a query that is not one. The version is the
+    // listing's the rows were read from.
+    std::string Find(size_t from, const std::string& query, size_t cap) const
+    {
+        std::string all;
+        uint64_t v = 0;
+        {
+            std::lock_guard<std::mutex> lock(mu_);
+            v = version_;
+            for (auto& [n, e] : entries_) all += n + " " + e.kind + " " + e.info + "\n";
+        }
+        const hall_query::Result r = hall_query::run(all, query);
+        if (!r.bad.empty()) return "refused: " + r.bad;
+        return hall_query::page(r.rows, from, v, cap);
+    }
+    uint64_t Version() const { std::lock_guard<std::mutex> lock(mu_); return version_; }
 
     bool DeleteConcrete() override
     {

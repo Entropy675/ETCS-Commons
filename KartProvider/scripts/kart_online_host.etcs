@@ -1,0 +1,25 @@
+#!/usr/bin/env etcs
+#IMPORT ACE_ROOT/modules
+# ── HOST A BATTLE, WITH NO PAGE ──────────────────────────────────────────────
+#
+#     KartProvider/scripts/kart_online_host.etcs        (typed at the prompt)
+#
+# NetworkProvider/scripts/session_host.etcs, with the words a page fills in
+# kept by `online` (NetworkProvider's Session, which scripts/kart.etcs makes
+# and links to a hall: the first of its scopes that answers): a room publishing the battle's trace and
+# seat, the battle hosting under a fresh id and listed in the hall (as public
+# or private as battle.SetListing has it), and the room hosted through the
+# hub. Then where a browser joins it: online.Invite(kart) is the hub's site's
+# /kart/?s=<id>&owner=<name>, the page's own link.
+#
+# Run at the prompt, its names are the globals: close it with
+#     NetworkProvider/scripts/session_close.etcs game=battle room=room1
+
+requires battle [KartBattle]
+requires online [Session]
+requires halllist [Lobby]
+
+spawn NetworkProvider::Room room1
+room1.Publish(game @battle Trace Take)
+online.Host(@battle @room1 @halllist)
+online.Invite(kart)

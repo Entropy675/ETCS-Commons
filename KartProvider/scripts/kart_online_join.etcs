@@ -1,0 +1,29 @@
+#!/usr/bin/env etcs
+#IMPORT ACE_ROOT/modules
+# ── JOIN A BATTLE, WITH NO PAGE ──────────────────────────────────────────────
+#
+#     KartProvider/scripts/kart_online_join.etcs        (typed at the prompt)
+#
+# NetworkProvider/scripts/session_join.etcs, with the words a page fills in
+# kept by `online` (NetworkProvider's Session): the battle to join PICKED from
+# the hall's copy by a query (NetworkProvider's HallQuery.h) -- a battle
+# with a place free, the fewest drivers first, one between rounds before one
+# in a round -- then a link to its host, a surface of its battle, this battle
+# joined to it, and the two streams. Another query picks another: a copy of
+# this script with its own Pick line (name=<host> for someone's).
+#
+# Run at the prompt, its names are the globals: leave with
+#     NetworkProvider/scripts/session_leave.etcs game=battle far=far1 rfar=rfar1 peer=peer1
+
+requires battle [KartBattle]
+requires online [Session]
+requires hall0 [Lobby]
+
+online.Pick(@hall0 kind=kart free>0 sort:players,phase)
+spawn NetworkProvider::Peer peer1
+spawn KartProvider::KartBattle far1
+far1.spawn(NetworkProvider::Remote rfar1)
+online.Join(@battle @peer1 @rfar1)
+
+detach NetworkProvider/scripts/session_follow.etcs src=far1 dst=battle
+detach NetworkProvider/scripts/session_emit.etcs src=battle dst=far1
