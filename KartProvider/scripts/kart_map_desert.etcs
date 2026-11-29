@@ -64,60 +64,29 @@ battle.AddShape(@dune, 56.0, -56.0, 270.0)
 
 # ── the shells (Seashell: a coiled tube; SetForm <pitch> <growth> <flat>) ──
 #
-# THE FUNNELS: the tip at the middle, low; two and a half turns out and up
-# to a mouth 9 from the middle and some 13 up. Its tube is squashed (0.45)
-# to a road along its top that climbs one in eight all the way (the rise and
-# the coil grow together), from under 2 wide at the tip to nearly 6 at the
-# mouth; each coil overhangs the one inside it with room beneath. Sunk 0.6,
-# the tip's top is a step a kart takes.
+# Embedded deeper into the sand floor so lower flanks and under-coils seat
+# firmly while keeping top roads and rounded crowns drivable.
 spawn GeometryProvider::Seashell funnel
-funnel.Create(9.0, 3.4, 2.5)
-funnel.SetForm(2.0, 4.0, 0.45)
-battle.AddShape(@funnel, 38.0, 38.0, 0.0, 0.6)
-battle.AddShape(@funnel, -38.0, -38.0, 180.0, 0.6)
+funnel.Create(62.0, 18.0, 2.5)
+funnel.SetForm(2.0, 4.5, 0.35)
+battle.AddShape(@funnel, 38.0, 38.0, 0.0, 9.0)
 
-# THE CORKSCREWS: a coil that does not grow, three turns round 5 rising 7 a
-# turn -- a ramp one in four, round and round to over 20 up -- with a box on
-# the top. Sunk 1.4, where it starts is level with the sand.
 spawn GeometryProvider::Seashell corkscrew
-corkscrew.Create(5.0, 1.6, 3.0)
-corkscrew.SetForm(4.5, 1.0, 0.5)
-battle.AddShape(@corkscrew, -38.0, 38.0, 0.0, 1.4)
-battle.AddShape(@corkscrew, 38.0, -38.0, 0.0, 1.4)
+corkscrew.Create(40.0, 10.5, 3.0)
+corkscrew.SetForm(3.2, 1.2, 0.42)
+battle.AddShape(@corkscrew, -38.0, 38.0, 0.0, 5.5)
 battle.AddPickupUp(-33.3, 36.3)
-battle.AddPickupUp(42.7, -39.7)
 
-# THE SPIRES: tall and tight, the tip on top (pitch under 0), the mouth in
-# the sand -- cover by the walls, east and west, in two sizes.
-spawn GeometryProvider::Seashell spire
-spire.Create(2.6, 1.5, 5.0)
-spire.SetForm(-3.0, 6.0, 1.0)
-spawn GeometryProvider::Seashell auger
-auger.Create(1.8, 1.0, 4.5)
-auger.SetForm(-3.4, 5.0, 1.0)
-battle.AddShape(@spire, 70.0, 20.0, 0.0)
-battle.AddShape(@spire, -70.0, -20.0, 180.0)
-battle.AddShape(@auger, 20.0, -70.0, 90.0)
-battle.AddShape(@auger, -20.0, 70.0, 270.0)
-
-# THE SNAILS: low and round, mouth down, in two sizes.
 spawn GeometryProvider::Seashell snail
-snail.Create(3.4, 2.2, 2.5)
-snail.SetForm(-1.6, 3.5, 0.85)
-spawn GeometryProvider::Seashell periwinkle
-periwinkle.Create(2.4, 1.6, 2.0)
-periwinkle.SetForm(-1.8, 3.0, 0.9)
-battle.AddShape(@snail, 70.0, -20.0, 45.0)
-battle.AddShape(@snail, -70.0, 20.0, 225.0)
-battle.AddShape(@periwinkle, 20.0, 70.0, 135.0)
-battle.AddShape(@periwinkle, -20.0, -70.0, 315.0)
+snail.Create(12.5, 11.0, 2.5)
+snail.SetForm(-0.7, 3.8, 0.92)
+battle.AddShape(@snail, 72.0, -20.0, 45.0, 2.2)
 
-# Past the rim: shells too big to have been anything's.
+# Past the rim: single outer scenery shell.
 spawn GeometryProvider::Seashell conch
-conch.Create(6.0, 2.5, 2.5)
-battle.AddScenery(@conch, 0.0, 128.0, 0.0)
-battle.AddScenery(@conch, -128.0, -40.0, 120.0)
-battle.AddScenery(@conch, 128.0, 60.0, 240.0)
+conch.Create(48.0, 14.5, 2.5)
+conch.SetForm(1.4, 4.2, 0.38)
+battle.AddScenery(@conch, 0.0, 134.0, 0.0)
 
 battle.AddSpawn(-80.0, -80.0)
 battle.AddSpawn(80.0, 80.0)
