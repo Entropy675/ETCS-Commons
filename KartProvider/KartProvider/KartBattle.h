@@ -534,6 +534,31 @@ public:
         c.height = Fixed::From(height);
         m_defs.back().arcs.push_back(c);
     }
+    /*
+     * A SHAPE OF ANOTHER MODULE'S on the map being described (KartArena's
+     * Shape): its facets read off its tag surface now -- the value behind
+     * "surface", GeometryProvider's -- and kept as this line saw them, so the
+     * map is the same whatever is done to the shape afterwards, or if it is
+     * gone. Put at (x, z), turned to `yaw` (a ramp's). Its top is ground;
+     * scenery is drawn only, outside the walls. "" when taken; why not,
+     * otherwise.
+     */
+    std::string AddShape(ETCS::RID rid, float x, float z, float yaw, bool scenery)
+    {
+        std::lock_guard<std::mutex> g(m_mu);
+        if (m_defs.empty()) return "no map to put it on (AddMap first)";
+        if (m_defs.back().generated) return "a map from a seed is made by its seed, not by hand";
+        ETCS::Entity* e = rid ? ETCS::etcs_resolve_rid_anywhere(&ETCS::getLoader(), rid) : nullptr;
+        if (!e) return "RID:" + std::to_string(rid) + " is nothing";
+        std::string v;
+        if (!e->valueOf(ETCS::Buffer("surface"), v)) return "RID:" + std::to_string(rid) + " has no surface: not a shape";
+        KartArena::Shape s;
+        if (!KartArena::ReadFacets(v, s.local)) return "its surface is empty, past " + std::to_string(KartArena::MaxFacets()) + " facets, or not facets";
+        s.x = Fixed::From(x); s.z = Fixed::From(z); s.yaw = static_cast<int>(std::lround(yaw)); s.scenery = scenery;
+        s.digest = XXH3_64bits(v.data(), v.size());
+        m_defs.back().shapes.push_back(std::move(s));
+        return "";
+    }
     void AddPit(float x, float z, float width, float depth, float deep)
     {
         std::lock_guard<std::mutex> g(m_mu);
@@ -567,6 +592,18 @@ public:
     {
         std::lock_guard<std::mutex> g(m_mu);
         m_arc_nodes.push_back({ node, mesh });
+        groundColour(node, KartArena::OnRamp);
+        parkNode(node);
+    }
+    // A shape of the pool: as an arc's, a node and the mesh it alone draws,
+    // filled with the facets of the shape it is given when the map is drawn
+    // (shapeMeshLocked) -- the same facets its ground is.
+    void AddShapeNode(ETCS::RID node, ETCS::RID mesh)
+    {
+        std::lock_guard<std::mutex> g(m_mu);
+        m_shape_nodes.push_back({ node, mesh });
+        m_shape_baked.push_back(0);
+        m_shape_named.push_back(mesh);   // kart_shape.etcs names its own
         groundColour(node, KartArena::OnRamp);
         parkNode(node);
     }
@@ -1071,6 +1108,7 @@ public:
             st += std::to_string(c.from) + " " + std::to_string(c.turn) + "|";
         }
         for (const auto& p : m_live.pits)   { put(p.x); put(p.z); put(p.w); put(p.d); put(p.depth); st += "|"; }
+        for (const auto& s : m_live.shapes) { put(s.x); put(s.z); st += std::to_string(s.yaw) + (s.scenery ? "s " : " ") + std::to_string(s.digest) + "|"; }
         for (const auto& p : m_live.spawns) { put(p.x); put(p.z); }
         for (const auto& p : m_live.pickups) { put(p.x); put(p.z); if (p.up) st += "u"; }
         char d[17];
@@ -1352,6 +1390,7 @@ private:
                                              { 0.13f, 0.20f, 0.36f }, { 0.50f, 0.55f, 0.66f }, { 0.22f, 0.21f, 0.24f } };
                                              // floor, ramp, hill, pad, deck, a pit's floor
     static constexpr float kPitWall[3] = { 0.15f, 0.15f, 0.17f };
+    static constexpr float kShell[3]   = { 0.93f, 0.84f, 0.76f };   // scenery shapes (AddScenery): shell, bone
     static constexpr float kLava[3]    = { 0.95f, 0.36f, 0.08f };
     static constexpr float kSpring[3] = { 0.42f, 0.12f, 0.34f }, kSpringArrow[3] = { 1.0f, 0.82f, 0.25f };
     static constexpr float kTyre[3] = { 0.06f, 0.06f, 0.07f };
@@ -1992,6 +2031,7 @@ private:
         need("slabs", slabs, m_slab_nodes.size());
         need("domes", m.hills.size(), m_dome_nodes.size());
         need("arcs", m.arcs.size(), m_arc_nodes.size());
+        need("shapes", m.shapes.size(), m_shape_nodes.size());
         need("pads", m.pads.size(), m_pad_nodes.size());
         need("springs", m.springs.size(), m_spring_nodes.size());
         need("boxes", m.pickups.size(), m_pickup_nodes.size());
@@ -2083,6 +2123,32 @@ private:
             verb(an.node, "SetVisible", "1");
         }
         for (; na < m_arc_nodes.size(); ++na) parkNode(m_arc_nodes[na].node);
+        // The shapes: each drawn with its own facets, turned and stood as its
+        // ground was (KartArena::Prepare) -- the ground is what is drawn.
+        // One shape put down in several places is one mesh: a later one names
+        // the earlier one's (every pool mesh is the holder's, an ancestor of
+        // every pool node -- Scene3D::SetMesh), and a mesh is filled only
+        // when it holds another shape than the one it is wanted for.
+        size_t nsh = 0;
+        for (const KartArena::Shape& s : m_live.shapes)
+        {
+            if (nsh >= m_shape_nodes.size()) break;
+            const size_t k = nsh++;
+            ETCS::RID use = 0;
+            for (size_t j = 0; j < k && !use; ++j)
+                if (m_live.shapes[j].digest == s.digest) use = m_shape_named[j];
+            if (!use)
+            {
+                if (m_shape_baked[k] != s.digest) { shapeMeshLocked(m_shape_nodes[k].mesh, s); m_shape_baked[k] = s.digest; }
+                use = m_shape_nodes[k].mesh;
+            }
+            if (m_shape_named[k] != use) { verb(m_shape_nodes[k].node, "SetMesh", std::to_string(use)); m_shape_named[k] = use; }
+            poseNode(m_shape_nodes[k].node, s.x, s.base, s.z, s.yaw, Fixed::Zero(), Fixed::One());
+            if (s.scenery) verb(m_shape_nodes[k].node, "SetColor", f4(kShell[0], kShell[1], kShell[2], 1.0f));
+            else           groundColour(m_shape_nodes[k].node, KartArena::OnRamp);
+            verb(m_shape_nodes[k].node, "SetVisible", "1");
+        }
+        for (; nsh < m_shape_nodes.size(); ++nsh) parkNode(m_shape_nodes[nsh].node);
         for (; nb < m_block_nodes.size(); ++nb) parkNode(m_block_nodes[nb]);
         for (; ns < m_slab_nodes.size(); ++ns) parkNode(m_slab_nodes[ns]);
         for (; nd < m_dome_nodes.size(); ++nd) parkNode(m_dome_nodes[nd]);
@@ -4393,6 +4459,31 @@ private:
             quad(vert(ri, th, 0.0f, nx, 0.0f, nz), vert(ri, th, h, nx, 0.0f, nz), vert(ro, th, h, nx, 0.0f, nz), vert(ro, th, 0.0f, nx, 0.0f, nz));
         }
     }
+    // A shape's mesh: its facets as read, in its own frame (the node turns
+    // and places it), flat, each facet's normal its own.
+    void shapeMeshLocked(ETCS::RID mesh, const KartArena::Shape& s)
+    {
+        verb(mesh, "Clear", "");
+        uint32_t n = 0;
+        for (const KartArena::Tri& t : s.local)
+        {
+            const float ax = t.ax.ToFloat(), ay = t.ay.ToFloat(), az = t.az.ToFloat();
+            const float bx = t.bx.ToFloat(), by = t.by.ToFloat(), bz = t.bz.ToFloat();
+            const float cx = t.cx.ToFloat(), cy = t.cy.ToFloat(), cz = t.cz.ToFloat();
+            float nx = (by - ay) * (cz - az) - (bz - az) * (cy - ay);
+            float ny = (bz - az) * (cx - ax) - (bx - ax) * (cz - az);
+            float nz = (bx - ax) * (cy - ay) - (by - ay) * (cx - ax);
+            const float l = std::sqrt(nx * nx + ny * ny + nz * nz);
+            if (!(l > 0.0f)) continue;
+            nx /= l; ny /= l; nz /= l;
+            const std::string nrm = ", " + fmt3(nx) + ", " + fmt3(ny) + ", " + fmt3(nz);
+            verb(mesh, "AddVertex", fmt3(ax) + ", " + fmt3(ay) + ", " + fmt3(az) + nrm);
+            verb(mesh, "AddVertex", fmt3(bx) + ", " + fmt3(by) + ", " + fmt3(bz) + nrm);
+            verb(mesh, "AddVertex", fmt3(cx) + ", " + fmt3(cy) + ", " + fmt3(cz) + nrm);
+            verb(mesh, "AddTriangle", std::to_string(n) + ", " + std::to_string(n + 1) + ", " + std::to_string(n + 2));
+            n += 3;
+        }
+    }
     static void groundColour(ETCS::RID r, KartArena::Surface on)
     {
         verb(r, "SetColor", f4(kGround[on][0], kGround[on][1], kGround[on][2], 1.0f));
@@ -5810,6 +5901,7 @@ private:
         rect(0, 0, 2 * h, 2 * h, "3a4a35");
         for (const auto& p : m.pits) rect(p.x.ToFloat(), p.z.ToFloat(), p.w.ToFloat(), p.d.ToFloat(), p.lava ? "f25c14" : "22281f");
         for (const auto& k : m.hills) disc(k.x.ToFloat(), k.z.ToFloat(), k.radius.ToFloat(), "56684a");
+        for (const auto& s : m.shapes) if (!s.scenery) disc(s.x.ToFloat(), s.z.ToFloat(), s.reach.ToFloat(), "b8844d");
         for (const auto& r : m.ramps)
         {
             const bool across = (((r.yaw % 180) + 180) % 180) == 90;
@@ -6362,6 +6454,9 @@ private:
     std::vector<ETCS::RID> m_block_nodes, m_slab_nodes, m_wedge_nodes, m_dome_nodes;
     struct MeshNode { ETCS::RID node = 0, mesh = 0; };
     std::vector<MeshNode> m_arc_nodes, m_slick_nodes;
+    std::vector<MeshNode> m_shape_nodes;    // AddShapeNode
+    std::vector<uint64_t> m_shape_baked;    // ...each one's mesh holds the shape of this digest (0: none yet)
+    std::vector<ETCS::RID> m_shape_named;   // ...and the mesh each node draws with now (its own, or another's of the same shape)
     std::vector<bool> m_slick_busy;
     std::vector<ETCS::RID> m_pickup_nodes, m_shot_nodes, m_blast_nodes, m_mark_nodes;
     std::vector<Traced>    m_traced;   // drawn between ticks (traceNode)

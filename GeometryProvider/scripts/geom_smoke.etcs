@@ -1,25 +1,44 @@
 #!/usr/bin/env etcs
 #IMPORT ACE_ROOT/modules
 
+# Every shape once, and each verb that answers. A shape has no place of its
+# own (GeometryProvider.cc): the scene or the map that uses it puts it
+# somewhere. Loaders/GeometryTesterLoader.cc holds the answers to account.
+
 spawn GeometryProvider::Seashell shell
 shell.Create(1.0, 0.25, 3.0)
-shell.SetPose(0, 0, 0, 1, 0, 0, 0)
-shell.Sample(32)
+shell.Point(0.5)
+shell.Describe()
 
 spawn GeometryProvider::Pyramid pyr
 pyr.Create(2.0, 1.5, 4)
-pyr.SetFractal(0, 0.5)
-pyr.SetPose(5, 0, 0, 1, 0, 0, 0)
+pyr.SetFractal(2, 0.5)
 pyr.PathOnFace(1, 0.5)
+pyr.Describe()
+
+spawn GeometryProvider::Grain sand
+sand.Create(0.05)
+sand.SetMaterial(34.0, 0.6)
 
 spawn GeometryProvider::GrainSet pile
 pile.Create()
 pile.SetRepose(34.0)
 pile.SpawnGrain(0.0, 0.1, 0.0, 0.05)
 pile.SpawnGrain(0.1, 0.1, 0.0, 0.05)
+pile.AddGrain(@sand, 0.05, 0.2, 0.05)
 pile.Observe()
-pile.Observe()
+
+# Drawn: a pyramid baked into a Mesh, on a node of a scene.
+spawn RenderProvider::Scene3D stage
+stage.Create(1.0, 1.0, 1.0)
+stage.spawn(RenderProvider::Mesh look)
+look.Create()
+pyr.Bake(@look)
+stage.spawn(RenderProvider::Scene3D piece)
+piece.Create(1.0, 1.0, 1.0)
+piece.SetMesh(@look)
 
 shell.Delete()
 pyr.Delete()
 pile.Delete()
+sand.Delete()

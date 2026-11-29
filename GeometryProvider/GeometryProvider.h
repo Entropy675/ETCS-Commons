@@ -6,167 +6,174 @@
 #include "../../ontology.h"
 #include "Contract_GeometryProvider.h"
 
-// ── Seashell ────────────────────────────────────────────────────────────────
+#include <string>
+
+// GeometryProvider -- shapes, as their facets (GeometryProvider/Facets.h):
+//
+//   Pyramid   a regular pyramid, and its fractal (Sierpinski's at scale 0.5)
+//   Seashell  a coiled tube
+//   Grain     a granular material: a grain's size, repose and friction
+//   GrainSet  grains dropped together, and the heap they settle into
+//
+// EVERY VERB ANSWERS -- "ok", "refused: <why>", or what it was asked -- so
+// each is an untyped work function reading its own fields (a typed one has
+// no buffer to answer in). An answer is one Buffer (255 characters), so
+// nothing here answers a list of points: the facets are read off the tag
+// surface ("surface"), or baked into a RenderProvider::Mesh (Bake).
+//
+// A field that does not read as a number is left at zero, and every verb
+// here refuses a zero where it needs a size -- a typo is a refusal, never a
+// default quietly taken.
+
+static inline void geom_answer(ETCS::Buffer& data, const char* who, const std::string& why)
+{
+    data.reset();
+    if (why.empty()) { data.writeString("ok"); return; }
+    ETCS_LOG(who, "refused: " << why);
+    data.writeString(("refused: " + why).c_str());
+}
+static inline void geom_reply(ETCS::Buffer& data, const std::string& text)
+{
+    data.reset();
+    data.writeString(text.c_str());
+}
+// Bake <@mesh>: the facets into that RenderProvider::Mesh; answers how many.
+static inline void geom_bake(ETCS::Buffer& data, const char* who, const GeometryFacets::List& fs)
+{
+    ETCS::RID mesh = 0;
+    data >> mesh;
+    std::string why;
+    if (!GeometryFacets::Bake(mesh, fs, why)) { geom_answer(data, who, why); return; }
+    geom_reply(data, std::to_string(fs.size()));
+}
+
+// ── Seashell ───────────────────────────────────────────────────────────────
+
+// Create <a> <b> <turns>: the coil's radius, the tube's, and how many times round.
 DEFINE_WORK_FUNC(Seashell, Create)
 {
     (void)ctx;
-    double a = 0, b = 0, turns = 0;
+    float a = 0, b = 0, turns = 0;
     data >> a >> b >> turns;
-    data.writeString(self.Create(a, b, turns) ? "ok" : "fail");
+    geom_answer(data, "Seashell::Create", self.Create(a, b, turns));
 }
 DEFINE_WORK_FUNC(Seashell, SetParams)
 {
     (void)ctx;
-    double a = 0, b = 0, turns = 0;
+    float a = 0, b = 0, turns = 0;
     data >> a >> b >> turns;
-    data.writeString(self.SetParams(a, b, turns) ? "ok" : "fail");
+    geom_answer(data, "Seashell::SetParams", self.SetParams(a, b, turns));
 }
-DEFINE_WORK_FUNC(Seashell, SetPose)
+// Point <t>: "x y z", the tube's middle t (0 to 1) of the way along.
+DEFINE_WORK_FUNC(Seashell, Point)
 {
     (void)ctx;
-    double x=0,y=0,z=0, qw=1,qx=0,qy=0,qz=0;
-    data >> x >> y >> z >> qw >> qx >> qy >> qz;
-    self.SetPose(x, y, z, qw, qx, qy, qz);
-    data.writeString("ok");
+    float t = -1.0f;
+    data >> t;
+    GeometryFacets::P p;
+    std::string why;
+    if (!self.Point(t, p, why)) { geom_answer(data, "Seashell::Point", why); return; }
+    geom_reply(data, GeometryFacets::Point(p));
 }
-DEFINE_WORK_FUNC(Seashell, Sample)
-{
-    (void)ctx;
-    int n = 64;
-    data >> n;
-    data.writeString(self.Sample(n).c_str());
-}
-DEFINE_WORK_FUNC(Seashell, Mesh)
-{
-    (void)ctx;
-    data.writeString(self.Mesh().c_str());
-}
-DEFINE_WORK_FUNC(Seashell, Delete)
-{
-    (void)ctx;
-    data.writeString(self.Delete() ? "ok" : "fail");
-}
+DEFINE_WORK_FUNC(Seashell, Bake)     { (void)ctx; geom_bake(data, "Seashell::Bake", self.Facets()); }
+DEFINE_WORK_FUNC(Seashell, Describe) { (void)ctx; geom_reply(data, self.Describe()); }
+DEFINE_WORK_FUNC(Seashell, Delete)   { (void)ctx; geom_answer(data, "Seashell::Delete", self.Delete() ? "" : "already deleted"); }
 
-// ── Grain ───────────────────────────────────────────────────────────────────
+// ── Grain ──────────────────────────────────────────────────────────────────
+
+// Create <radius>
 DEFINE_WORK_FUNC(Grain, Create)
 {
     (void)ctx;
-    double r = 0.05;
+    float r = 0;
     data >> r;
-    data.writeString(self.Create(r) ? "ok" : "fail");
+    geom_answer(data, "Grain::Create", self.Create(r));
 }
+// SetMaterial <repose degrees> <friction>
 DEFINE_WORK_FUNC(Grain, SetMaterial)
 {
     (void)ctx;
-    double repose = 30.0, friction = 0.5;
+    float repose = 0, friction = -1.0f;
     data >> repose >> friction;
-    data.writeString(self.SetMaterial(repose, friction) ? "ok" : "fail");
+    geom_answer(data, "Grain::SetMaterial", self.SetMaterial(repose, friction));
 }
-DEFINE_WORK_FUNC(Grain, Delete)
-{
-    (void)ctx;
-    data.writeString(self.Delete() ? "ok" : "fail");
-}
+DEFINE_WORK_FUNC(Grain, Describe) { (void)ctx; geom_reply(data, self.Describe()); }
+DEFINE_WORK_FUNC(Grain, Delete)   { (void)ctx; geom_answer(data, "Grain::Delete", self.Delete() ? "" : "already deleted"); }
 
-// ── GrainSet ────────────────────────────────────────────────────────────────
-DEFINE_WORK_FUNC(GrainSet, Create)
-{
-    (void)ctx;
-    data.writeString(self.Create() ? "ok" : "fail");
-}
+// ── GrainSet ───────────────────────────────────────────────────────────────
+
+DEFINE_WORK_FUNC(GrainSet, Create) { (void)ctx; self.Create(); geom_answer(data, "GrainSet::Create", ""); }
+// AddGrain <@grain> <x> <y> <z>: that grain's material, dropped here. Answers "grains <n>".
 DEFINE_WORK_FUNC(GrainSet, AddGrain)
 {
     (void)ctx;
     ETCS::RID g = 0;
-    data >> g;
-    data.writeString(self.AddGrain(g) ? "ok" : "fail");
+    float x = 0, y = 0, z = 0;
+    data >> g >> x >> y >> z;
+    size_t n = 0;
+    const std::string why = self.AddGrain(g, x, y, z, n);
+    if (!why.empty()) { geom_answer(data, "GrainSet::AddGrain", why); return; }
+    geom_reply(data, "grains " + std::to_string(n));
 }
+// SpawnGrain <x> <y> <z> <radius>: one of this set's own material. Answers "grains <n>".
 DEFINE_WORK_FUNC(GrainSet, SpawnGrain)
 {
     (void)ctx;
-    double x=0,y=0,z=0,r=0.05;
+    float x = 0, y = 0, z = 0, r = 0;
     data >> x >> y >> z >> r;
-    data.writeString(self.SpawnGrain(x, y, z, r).c_str());
+    size_t n = 0;
+    const std::string why = self.SpawnGrain(x, y, z, r, n);
+    if (!why.empty()) { geom_answer(data, "GrainSet::SpawnGrain", why); return; }
+    geom_reply(data, "grains " + std::to_string(n));
 }
+// SetRepose <degrees>: what grains spawned after it lie at.
 DEFINE_WORK_FUNC(GrainSet, SetRepose)
 {
     (void)ctx;
-    double deg = 30.0;
+    float deg = 0;
     data >> deg;
-    self.SetRepose(deg);
-    data.writeString("ok");
+    geom_answer(data, "GrainSet::SetRepose", self.SetRepose(deg));
 }
-DEFINE_WORK_FUNC(GrainSet, Observe)
-{
-    (void)ctx;
-    data.writeString(self.Observe().c_str());
-}
-DEFINE_WORK_FUNC(GrainSet, Sample)
-{
-    (void)ctx;
-    data.writeString(self.Sample().c_str());
-}
-DEFINE_WORK_FUNC(GrainSet, Delete)
-{
-    (void)ctx;
-    data.writeString(self.Delete() ? "ok" : "fail");
-}
+// Observe: "heap <grains> <x> <z> <radius> <height> <repose>", the heap they settle into.
+DEFINE_WORK_FUNC(GrainSet, Observe)  { (void)ctx; geom_reply(data, self.Observe()); }
+DEFINE_WORK_FUNC(GrainSet, Bake)     { (void)ctx; geom_bake(data, "GrainSet::Bake", self.Facets()); }
+DEFINE_WORK_FUNC(GrainSet, Describe) { (void)ctx; geom_reply(data, self.Describe()); }
+DEFINE_WORK_FUNC(GrainSet, Delete)   { (void)ctx; geom_answer(data, "GrainSet::Delete", self.Delete() ? "" : "already deleted"); }
 
-// ── Pyramid ─────────────────────────────────────────────────────────────────
+// ── Pyramid ────────────────────────────────────────────────────────────────
+
+// Create <base across the corners> <height> <sides>
 DEFINE_WORK_FUNC(Pyramid, Create)
 {
     (void)ctx;
-    double base = 1.0, height = 1.0;
-    int sides = 4;
+    float base = 0, height = 0;
+    int64_t sides = 0;
     data >> base >> height >> sides;
-    data.writeString(self.Create(base, height, sides) ? "ok" : "fail");
+    geom_answer(data, "Pyramid::Create", self.Create(base, height, sides));
 }
+// SetFractal <depth> <scale>
 DEFINE_WORK_FUNC(Pyramid, SetFractal)
 {
     (void)ctx;
-    int depth = 0;
-    double scale = 0.5;
+    int64_t depth = -1;
+    float scale = 0;
     data >> depth >> scale;
-    self.SetFractal(depth, scale);
-    data.writeString("ok");
+    geom_answer(data, "Pyramid::SetFractal", self.SetFractal(depth, scale));
 }
-DEFINE_WORK_FUNC(Pyramid, SetPose)
-{
-    (void)ctx;
-    double x=0,y=0,z=0, qw=1,qx=0,qy=0,qz=0;
-    data >> x >> y >> z >> qw >> qx >> qy >> qz;
-    self.SetPose(x, y, z, qw, qx, qy, qz);
-    data.writeString("ok");
-}
+// PathOnFace <face> <t>: "x y z", t of the way up that face's middle.
 DEFINE_WORK_FUNC(Pyramid, PathOnFace)
 {
     (void)ctx;
-    int face = 0;
-    double t = 0.0;
+    int64_t face = -1;
+    float t = -1.0f;
     data >> face >> t;
-    data.writeString(self.PathOnFace(face, t).c_str());
+    GeometryFacets::P p;
+    std::string why;
+    if (!self.PathOnFace(face, t, p, why)) { geom_answer(data, "Pyramid::PathOnFace", why); return; }
+    geom_reply(data, GeometryFacets::Point(p));
 }
-DEFINE_WORK_FUNC(Pyramid, PathEdges)
-{
-    (void)ctx;
-    data.writeString(self.PathEdges().c_str());
-}
-DEFINE_WORK_FUNC(Pyramid, Sample)
-{
-    (void)ctx;
-    int n = 32;
-    data >> n;
-    data.writeString(self.Sample(n).c_str());
-}
-DEFINE_WORK_FUNC(Pyramid, Mesh)
-{
-    (void)ctx;
-    data.writeString(self.Mesh().c_str());
-}
-DEFINE_WORK_FUNC(Pyramid, Delete)
-{
-    (void)ctx;
-    data.writeString(self.Delete() ? "ok" : "fail");
-}
+DEFINE_WORK_FUNC(Pyramid, Bake)     { (void)ctx; geom_bake(data, "Pyramid::Bake", self.Facets()); }
+DEFINE_WORK_FUNC(Pyramid, Describe) { (void)ctx; geom_reply(data, self.Describe()); }
+DEFINE_WORK_FUNC(Pyramid, Delete)   { (void)ctx; geom_answer(data, "Pyramid::Delete", self.Delete() ? "" : "already deleted"); }
 
 #endif // GEOMETRYPROVIDER_H__

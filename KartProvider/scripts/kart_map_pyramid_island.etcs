@@ -1,0 +1,89 @@
+#!/usr/bin/env etcs
+# PYRAMID ISLAND: stepped pyramid on a sand island; the sea beyond is lava
+# (death). Fat grains (hills) of different materials ring the base -- material
+# sets the radius range. Fight on the pyramid and the dune field.
+#
+#   run kart_map_pyramid_island.etcs battle=<KartBattle>
+requires battle [KartBattle]
+battle.AddMap(pyramid_island)
+
+# Sea: almost the whole arena; a kart that goes in is out (as lava map).
+battle.AddLava(0.0, 0.0, 176.0, 176.0, 3.0)
+
+# Island disc at lava height so the beach is dry ground.
+battle.AddRamp(0.0, 0.0, 0.0, 70.0, 0.0, 70.0, 0.0, 3.0)
+
+# Stepped pyramid (driveable decks).
+battle.AddDeck(0.0, 0.0, 52.0, 52.0, 4.0)
+battle.AddDeck(0.0, 0.0, 40.0, 40.0, 5.5)
+battle.AddDeck(0.0, 0.0, 28.0, 28.0, 7.0)
+battle.AddDeck(0.0, 0.0, 16.0, 16.0, 8.5)
+battle.AddDeck(0.0, 0.0, 6.0, 6.0, 10.0)
+
+# Face approaches onto the lowest tier.
+battle.AddRamp(0.0, 32.0, 0.0, 14.0, 12.0, 0.0, 0.0, 4.0)
+battle.AddRamp(32.0, 0.0, 90.0, 14.0, 12.0, 0.0, 0.0, 4.0)
+battle.AddRamp(0.0, -32.0, 180.0, 14.0, 12.0, 0.0, 0.0, 4.0)
+battle.AddRamp(-32.0, 0.0, 270.0, 14.0, 12.0, 0.0, 0.0, 4.0)
+
+battle.AddPad(0.0, 28.0, 180.0)
+battle.AddPad(0.0, 18.0, 180.0)
+battle.AddPad(0.0, 8.0, 180.0)
+
+# Grains: fat hills; material → radius (basalt / coarse / medium / fine).
+battle.AddHill(22.0, 22.0, 12.0, 2.2)
+battle.AddHill(-22.0, 22.0, 11.5, 2.0)
+battle.AddHill(22.0, -22.0, 12.5, 2.3)
+battle.AddHill(-22.0, -22.0, 11.0, 2.1)
+
+battle.AddHill(0.0, 30.0, 9.0, 1.6)
+battle.AddHill(30.0, 0.0, 9.5, 1.7)
+battle.AddHill(0.0, -30.0, 8.5, 1.5)
+battle.AddHill(-30.0, 0.0, 9.0, 1.6)
+battle.AddHill(18.0, -8.0, 8.0, 1.4)
+battle.AddHill(-18.0, 8.0, 8.5, 1.5)
+
+battle.AddHill(12.0, 28.0, 6.0, 1.1)
+battle.AddHill(28.0, 12.0, 6.5, 1.2)
+battle.AddHill(-12.0, -28.0, 5.5, 1.0)
+battle.AddHill(-28.0, -12.0, 6.0, 1.1)
+battle.AddHill(26.0, -18.0, 5.5, 1.0)
+battle.AddHill(-26.0, 18.0, 6.0, 1.1)
+battle.AddHill(8.0, -26.0, 5.0, 0.9)
+battle.AddHill(-8.0, 26.0, 5.5, 1.0)
+
+battle.AddHill(0.0, 34.0, 4.0, 0.7)
+battle.AddHill(34.0, 0.0, 4.2, 0.75)
+battle.AddHill(0.0, -34.0, 3.8, 0.65)
+battle.AddHill(-34.0, 0.0, 4.0, 0.7)
+battle.AddHill(24.0, 28.0, 3.5, 0.6)
+battle.AddHill(-24.0, -28.0, 3.6, 0.65)
+battle.AddHill(28.0, -24.0, 3.4, 0.55)
+battle.AddHill(-28.0, 24.0, 3.5, 0.6)
+battle.AddHill(15.0, -32.0, 3.2, 0.55)
+battle.AddHill(-15.0, 32.0, 3.3, 0.55)
+
+battle.AddBlock(10.0, 20.0, 4.0, 4.0, 1.8, 30.0)
+battle.AddBlock(-14.0, -18.0, 5.0, 4.0, 2.0, 50.0)
+battle.AddBlock(20.0, -12.0, 3.5, 3.5, 1.5, 15.0)
+battle.AddBlock(-22.0, 10.0, 4.5, 3.5, 1.7, 70.0)
+
+battle.AddSpawn(0.0, 28.0)
+battle.AddSpawn(0.0, -28.0)
+battle.AddSpawn(28.0, 0.0)
+battle.AddSpawn(-28.0, 0.0)
+battle.AddSpawn(20.0, 20.0)
+battle.AddSpawn(-20.0, -20.0)
+battle.AddSpawn(20.0, -20.0)
+battle.AddSpawn(-20.0, 20.0)
+
+battle.AddPickup(0.0, 0.0)
+battle.AddPickupUp(0.0, 0.0)
+battle.AddPickup(12.0, 0.0)
+battle.AddPickup(-12.0, 0.0)
+battle.AddPickup(0.0, 12.0)
+battle.AddPickup(0.0, -12.0)
+battle.AddPickup(22.0, 8.0)
+battle.AddPickup(-22.0, -8.0)
+battle.AddPickup(8.0, -22.0)
+battle.AddPickup(-8.0, 22.0)

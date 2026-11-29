@@ -98,6 +98,39 @@ namespace KartArena
     // Its top at h, `w` across and `d` along its yaw (yaw 0: w along x, d along z).
     struct Deck   { Fixed x, z, w, d, h; int yaw = 0; Fixed sx = Fixed::Zero(), cz = Fixed::One(); };   // sx, cz derived
     struct Pit    { Fixed x, z, w, d, depth; bool lava = false; };   // its floor at -depth; lava: a kart on that floor is out
+    /*
+     * A SHAPE: another module's solid, by its facets -- GeometryProvider's
+     * pyramids, heaps and shells, read off their tag surface ("surface") when
+     * the map line names them (KartBattle::AddShape) and kept here as the
+     * line saw them. In its own frame: y up, its base on y = 0 about the
+     * origin, each facet wound to face out. Put at (x, z), turned to `yaw`
+     * (as a ramp's), on what it stands on (`base`, a pit's floor or 0).
+     *
+     * ITS GROUND IS ITS TOP: every facet facing up is ground, the highest one
+     * over a point -- a pyramid's faces are slopes, a heap's its sides, and
+     * one steeper than a kart can climb is a wall to it (KartBattle's climb
+     * and noseRise), so nothing new is needed to drive on one or to be
+     * stopped by one. What is under an overhang is not ground: a shape is
+     * solid from its top down.
+     *
+     * SCENERY is drawn only, outside the walls (the rim's company), and has
+     * no ground at all.
+     */
+    struct Tri    { Fixed ax, ay, az, bx, by, bz, cx, cy, cz; };
+    struct Face   { Fixed ax, az, bx, bz, cx, cz, y, gx, gz; bool ccw = true; };   // a facet facing up, projected, and its plane: y at (ax, az), rise per unit
+    struct Shape
+    {
+        Fixed x, z; int yaw = 0;
+        bool scenery = false;
+        std::vector<Tri> local;        // as read, in its own frame
+        Fixed sx, cz;                  // derived: the turn (sin yaw, cos yaw)
+        Fixed base;                    // derived: what it stands on
+        std::vector<Tri> world;        // derived: in the arena
+        std::vector<Face> top;         // derived: its ground
+        Fixed reach;                   // derived: how far out from (x, z) it goes
+        Fixed x0, z0, x1, z1;          // derived: its box over the ground
+        uint64_t digest = 0;           // of the words read: what a layout's digest says of it
+    };
     struct Map
     {
         std::string        name;
@@ -110,6 +143,7 @@ namespace KartArena
         std::vector<Spring> springs;
         std::vector<Deck>  decks;
         std::vector<Pit>   pits;
+        std::vector<Shape> shapes;
         std::vector<Spot>  spawns, pickups;
     };
 
@@ -252,12 +286,63 @@ namespace KartArena
         for (const Pit& p : m.pits) if (Over(x, z, p.x, p.z, p.w, p.d)) return &p;
         return nullptr;
     }
+    // A shape's ground at a point, and its slope there: the highest of its
+    // facets facing up over (x, z); false off them.
+    inline bool ShapeAt(const Shape& s, Fixed x, Fixed z, Fixed& h, Fixed& gx, Fixed& gz)
+    {
+        if (s.scenery || x < s.x0 || x > s.x1 || z < s.z0 || z > s.z1) return false;
+        bool on = false;
+        for (const Face& t : s.top)
+        {
+            // Inside the facet's shadow on the ground, edges included: each
+            // edge function on the facet's own side of it.
+            const Fixed e0 = (t.bx - t.ax) * (z - t.az) - (t.bz - t.az) * (x - t.ax);
+            const Fixed e1 = (t.cx - t.bx) * (z - t.bz) - (t.cz - t.bz) * (x - t.bx);
+            const Fixed e2 = (t.ax - t.cx) * (z - t.cz) - (t.az - t.cz) * (x - t.cx);
+            const bool in = t.ccw ? (e0.raw >= 0 && e1.raw >= 0 && e2.raw >= 0) : (e0.raw <= 0 && e1.raw <= 0 && e2.raw <= 0);
+            if (!in) continue;
+            const Fixed y = t.y + t.gx * (x - t.ax) + t.gz * (z - t.az);
+            if (!on || y > h) { h = y; gx = t.gx; gz = t.gz; on = true; }
+        }
+        return on;
+    }
+    // A shape's facets as its tag surface holds them (GeometryProvider's
+    // Facets.h, the layout read and nothing else of that module): <count>,
+    // then nine Fixed raws a facet, little-endian. False for anything else,
+    // or more than kMaxFacets, or a corner further out than kMaxReach.
+    inline size_t MaxFacets() { return 4096; }
+    inline Fixed MaxReach()   { return F(256); }
+    inline bool ReadFacets(const std::string& in, std::vector<Tri>& out)
+    {
+        auto word = [&in](size_t at) {
+            uint64_t u = 0;
+            for (int i = 0; i < 8; ++i) u |= static_cast<uint64_t>(static_cast<unsigned char>(in[at + static_cast<size_t>(i)])) << (8 * i);
+            return static_cast<int64_t>(u);
+        };
+        out.clear();
+        if (in.size() < 8) return false;
+        const int64_t n = word(0);
+        if (n <= 0 || static_cast<uint64_t>(n) > MaxFacets() || in.size() != 8 + static_cast<size_t>(n) * 72) return false;
+        size_t at = 8;
+        for (int64_t i = 0; i < n; ++i)
+        {
+            Fixed v[9];
+            for (Fixed& f : v)
+            {
+                f = Fixed::FromRaw(word(at)); at += 8;
+                if (f.Abs() > MaxReach()) return false;
+            }
+            out.push_back(Tri{ v[0], v[1], v[2], v[3], v[4], v[5], v[6], v[7], v[8] });
+        }
+        return true;
+    }
     // What the ground is at a point: what a skid mark there is drawn over.
     enum Surface { Floor = 0, OnRamp = 1, OnHill = 2, OnPad = 3, OnDeck = 4, InPit = 5 };
     // THE SOLID GROUND at (x, z), with its slope and what it is: the highest
-    // ramp or hill standing there, else a pit's floor, else the arena's.
+    // ramp, hill or shape standing there, else a pit's floor, else the
+    // arena's. `shapes` false: the ground a shape is put on, without them.
     inline Fixed Solid(const Map& m, Fixed x, Fixed z, Fixed* gx_out = nullptr, Fixed* gz_out = nullptr,
-                       Surface* what = nullptr)
+                       Surface* what = nullptr, bool shapes = true)
     {
         Fixed best = Fixed::Zero(), bgx = Fixed::Zero(), bgz = Fixed::Zero();
         Surface on = Floor;
@@ -269,6 +354,9 @@ namespace KartArena
             if (HillAt(k, x, z, h, gx, gz) && (!stood || h + k.base > best)) { best = h + k.base; bgx = gx; bgz = gz; on = OnHill; stood = true; }
         for (const Arc& c : m.arcs)
             if (ArcAt(c, x, z, h, gx, gz) && (!stood || h + c.base > best)) { best = h + c.base; bgx = gx; bgz = gz; on = OnRamp; stood = true; }
+        if (shapes)
+            for (const Shape& s : m.shapes)   // its facets stand on its base already
+                if (ShapeAt(s, x, z, h, gx, gz) && (!stood || h > best)) { best = h; bgx = gx; bgz = gz; on = OnRamp; stood = true; }
         if (!stood)
             if (const Pit* p = PitAt(m, x, z)) { best = -p->depth; on = InPit; }
         if (gx_out) *gx_out = bgx;
@@ -314,6 +402,45 @@ namespace KartArena
         for (Block& b : m.blocks) b.base = floor(b.x, b.z);
         for (Hill& h : m.hills)   h.base = floor(h.x, h.z);
         for (Arc& c : m.arcs)     { Fixed x, z; ArcPoint(c, c.length() * Fixed::Half(), x, z); c.base = floor(x, z); }
+        // A shape: turned as a deck is (its local x across, z along the yaw),
+        // stood on its floor; its ground, the facets facing up.
+        for (Shape& s : m.shapes)
+        {
+            Turn(s.yaw, s.sx, s.cz);
+            s.base = s.scenery ? Fixed::Zero() : floor(s.x, s.z);
+            s.world.clear(); s.top.clear();
+            s.reach = Fixed::Zero();
+            s.x0 = s.x1 = s.x; s.z0 = s.z1 = s.z;
+            auto put = [&s](Fixed lx, Fixed ly, Fixed lz, Fixed& wx, Fixed& wy, Fixed& wz) {
+                wx = s.x + lx * s.cz + lz * s.sx; wz = s.z - lx * s.sx + lz * s.cz; wy = s.base + ly;
+            };
+            for (const Tri& t : s.local)
+            {
+                Tri w;
+                put(t.ax, t.ay, t.az, w.ax, w.ay, w.az);
+                put(t.bx, t.by, t.bz, w.bx, w.by, w.bz);
+                put(t.cx, t.cy, t.cz, w.cx, w.cy, w.cz);
+                s.world.push_back(w);
+                const Fixed lx[3] = { t.ax, t.bx, t.cx }, lz[3] = { t.az, t.bz, t.cz };
+                const Fixed wx[3] = { w.ax, w.bx, w.cx }, wz[3] = { w.az, w.bz, w.cz };
+                for (int k = 0; k < 3; ++k)
+                {
+                    s.reach = Fixed::Max(s.reach, Fixed::Length(lx[k], Fixed::Zero(), lz[k]));
+                    s.x0 = Fixed::Min(s.x0, wx[k]); s.x1 = Fixed::Max(s.x1, wx[k]);
+                    s.z0 = Fixed::Min(s.z0, wz[k]); s.z1 = Fixed::Max(s.z1, wz[k]);
+                }
+                // Up, and not so near upright its slope is a wall's anyway.
+                const Fixed ux = w.bx - w.ax, uy = w.by - w.ay, uz = w.bz - w.az;
+                const Fixed vx = w.cx - w.ax, vy = w.cy - w.ay, vz = w.cz - w.az;
+                const Fixed nx = uy * vz - uz * vy, ny = uz * vx - ux * vz, nz = ux * vy - uy * vx;
+                if (!ny.IsPositive() || nx.Abs() > ny * F(50) || nz.Abs() > ny * F(50)) continue;
+                Face top;
+                top.ax = w.ax; top.az = w.az; top.bx = w.bx; top.bz = w.bz; top.cx = w.cx; top.cz = w.cz;
+                top.y = w.ay; top.gx = -nx / ny; top.gz = -nz / ny;
+                top.ccw = ((w.bx - w.ax) * (w.cz - w.az) - (w.bz - w.az) * (w.cx - w.ax)).raw >= 0;
+                s.top.push_back(top);
+            }
+        }
         const Fixed half_root3 = F(3).Sqrt() / F(2);   // where an ellipsoid twice as wide meets the ground
         for (Hill& h : m.hills)
         {
@@ -374,6 +501,7 @@ namespace KartArena
         for (const Spring& p : m.springs) point(p.x, p.z);
         for (const Spot& p : m.pickups)   point(p.x, p.z);
         for (const Hill& k : m.hills)     round(k.x, k.z, k.radius);
+        for (const Shape& s : m.shapes)   if (!s.scenery) round(s.x, s.z, s.reach);   // by the ring round all of it
         // An outline square to the arena, or turned a quarter: by its edge.
         auto box = [&](Fixed px, Fixed pz, Fixed w, Fixed d, int yaw) {
             const int q = ((yaw % 180) + 180) % 180;
@@ -543,6 +671,35 @@ namespace KartArena
                 }
             if (top > d.h - DeckThick() - Headroom()) say("deck", d.x, d.z, "no room to drive under it");
         }
+        // A shape: inside the walls, on level ground of its own (nothing else
+        // standing up through its base, which is what its feet are -- the
+        // corners it stands on); scenery wholly outside them.
+        for (const Shape& s : m.shapes)
+        {
+            if (s.scenery)
+            {
+                const Fixed in = Half() + F(2);   // the walls' outside, and a hair
+                bool inside = false;
+                for (const Tri& w : s.world)
+                {
+                    const Fixed xs[3] = { w.ax, w.bx, w.cx }, zs[3] = { w.az, w.bz, w.cz };
+                    for (int k = 0; k < 3; ++k) inside = inside || (xs[k].Abs() < in && zs[k].Abs() < in);
+                }
+                if (inside) say("scenery", s.x, s.z, "inside the walls: drawn there and not there");
+                continue;
+            }
+            if (s.x0 < -Half() || s.x1 > Half() || s.z0 < -Half() || s.z1 > Half()) say("shape", s.x, s.z, "past the walls");
+            bool level = Solid(m, s.x, s.z, nullptr, nullptr, nullptr, false) == s.base;
+            for (size_t i = 0; i < s.local.size() && level; ++i)
+            {
+                const Tri& t = s.local[i];
+                const Tri& w = s.world[i];
+                if (t.ay.IsZero()) level = Solid(m, w.ax, w.az, nullptr, nullptr, nullptr, false) == s.base;
+                if (level && t.by.IsZero()) level = Solid(m, w.bx, w.bz, nullptr, nullptr, nullptr, false) == s.base;
+                if (level && t.cy.IsZero()) level = Solid(m, w.cx, w.cz, nullptr, nullptr, nullptr, false) == s.base;
+            }
+            if (!level) say("shape", s.x, s.z, "not on level ground");
+        }
         for (const Arc& c : m.arcs)
         {
             if (!(c.length() < Fixed::TwoPi() * c.radius)) say("arc", c.x, c.z, "round onto itself");
@@ -615,6 +772,21 @@ namespace KartArena
                 if (in != 0 && in != all) say("pit", p.x, p.z, "an arc across its edge");
                 out_by = out_by || (in == all && !(c.height < p.depth));
             }
+            // A shape, by its feet (the corners on its base): all in the pit, or none.
+            for (const Shape& s : m.shapes)
+            {
+                if (s.scenery) continue;
+                int in = 0, all = 0;
+                for (size_t i = 0; i < s.local.size(); ++i)
+                {
+                    const Tri& t = s.local[i];
+                    const Tri& w = s.world[i];
+                    if (t.ay.IsZero()) { in += Over(w.ax, w.az, p.x, p.z, p.w + hair, p.d + hair); ++all; }
+                    if (t.by.IsZero()) { in += Over(w.bx, w.bz, p.x, p.z, p.w + hair, p.d + hair); ++all; }
+                    if (t.cy.IsZero()) { in += Over(w.cx, w.cz, p.x, p.z, p.w + hair, p.d + hair); ++all; }
+                }
+                if (in != 0 && in != all) say("pit", p.x, p.z, "a shape across its edge");
+            }
             if (!out_by) say("pit", p.x, p.z, "no way out");
         }
         int bare = 0;
@@ -684,7 +856,7 @@ namespace KartArena
     inline void Generate(uint64_t seed, Map& m)
     {
         m.blocks.clear(); m.ramps.clear(); m.hills.clear(); m.pads.clear(); m.spawns.clear(); m.pickups.clear();
-        m.springs.clear(); m.decks.clear(); m.pits.clear();
+        m.springs.clear(); m.decks.clear(); m.pits.clear(); m.shapes.clear();
         m.generated = true;
         const int stretch = static_cast<int>((Half() / F(32)).ToInt());   // positions and levels; things 2x
         const Fixed lip = (Half() + F(1)) / F(stretch);   // the walls' outside, on the plan: a bank's lip is in the wall

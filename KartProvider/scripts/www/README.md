@@ -131,7 +131,11 @@ from `bin/wasm/`, mounted at `/wasm/`. On the site (`scripts/site_apps.etcs`) th
   to the top, a bridge in to the middle off each at every storey it passes, a keep there four
   decks high and a tower either side of it; up by a ramp, across by a bridge, down off any
   edge); **serpent** (five walls across, open east and west by turns, so the way winds -- with
-  a spring before the middle of each for the short cut over); each with pads and springs; and
+  a spring before the middle of each for the short cut over); **desert** (GeometryProvider's
+  shapes as ground: Sierpinski's pyramid in the middle -- four valleys running in to the foot of
+  its top one, its faces up to a box on the summit -- a ring of three- and six-sided pyramids,
+  a dune in each corner, sand settled at its angle of repose, and shells past the rim); each
+  with pads and springs; and
   **random** -- a new
   layout from a seed each time it is chosen (**new layout** on the page, or **Enter** on the
   map in the menu), the same on every tab: a storey on pillars with ramps up through it, one
@@ -189,7 +193,11 @@ half (`session_page.js`) -- golf's match is the same session.
 The karts are solid spheres to everything (`etcs_causal_constraints.md` §13): they bump each other,
 the walls and the maps' blocks with the family's own contact, and a shot stops on a wall or a
 block. The ground is not a solid: a map's ramps, hills, pits and decks are a height the battle
-keeps each kart at, by how high the kart is (`KartArena.h`). A map is data; the battle draws the
+keeps each kart at, by how high the kart is (`KartArena.h`). So is another module's shape
+(`battle.AddShape(@shape x z yaw)`): its facets are read off its tag surface when the line runs
+(GeometryProvider's `surface`, in the rows' own integers) and its top is the ground -- a face too
+steep to climb is a wall, as any ground is -- drawn with those same facets from a pool of its own.
+A map is data; the battle draws the
 one in play with pools of blocks, wedges, slabs, domes, pads and springs made at boot, so a change
 of map is one line of the trace. `battle.Faults()` says what is wrong with a map -- a pad off
 one piece of ground, a block across a low ground's edge, low ground with no way out, a spawn in

@@ -1,0 +1,96 @@
+#!/usr/bin/env etcs
+# DESERT: a map of another module's shapes (GeometryProvider). In the middle
+# Sierpinski's pyramid -- four half-size pyramids on the corners of a fifth's
+# footprint and one more on top, a valley between each two to the foot of the
+# top one, whose faces go on up to the summit. Round it a ring of smaller
+# pyramids, three-sided and six, every face of each one a slope to drive
+# over. In the corners dunes: sand dropped in a heap that settles at its
+# angle of repose, each face at exactly that slope (GrainSet). Past the rim,
+# shells.
+#   run kart_map_desert.etcs battle=<KartBattle>
+# AddShape <@shape> <x> <z> <yaw>: the shape's facets, read now, at (x, z)
+# turned to yaw (as a ramp's), its top the ground there (KartArena's Shape);
+# AddScenery the same, drawn only, past the walls. A face steeper than a kart
+# climbs is a wall to it; these are all under one in two.
+requires battle [KartBattle]
+battle.AddMap(desert)
+
+# The great pyramid: 64 across its corners, 10 high, its faces one up in 2.3;
+# turned 45 so its sides lie along the arena's. One level of Sierpinski's:
+# the top one's foot is 5 up, where the four below it meet.
+spawn GeometryProvider::Pyramid great
+great.Create(64.0, 10.0, 4)
+great.SetFractal(1, 0.5)
+battle.AddShape(@great, 0.0, 0.0, 45.0)
+
+# The ring: two three-sided pyramids east and west, pointing out, and two of
+# six sides north and south.
+spawn GeometryProvider::Pyramid tri
+tri.Create(24.0, 3.0, 3)
+battle.AddShape(@tri, 56.0, 0.0, 0.0)
+battle.AddShape(@tri, -56.0, 0.0, 180.0)
+spawn GeometryProvider::Pyramid hex
+hex.Create(24.0, 5.0, 6)
+battle.AddShape(@hex, 0.0, 56.0, 0.0)
+battle.AddShape(@hex, 0.0, -56.0, 0.0)
+
+# The dunes: eight grains of sand dropped together, settled into the heap
+# they make -- about 15 across and 4.7 high, at sand's 32 degrees -- one in
+# each corner.
+spawn GeometryProvider::Grain sand
+sand.Create(1.75)
+sand.SetMaterial(32.0, 0.6)
+spawn GeometryProvider::GrainSet dune
+dune.Create()
+dune.AddGrain(@sand, -1.0, 6.0, -1.0)
+dune.AddGrain(@sand, 1.0, 5.0, -1.0)
+dune.AddGrain(@sand, -1.0, 4.0, 1.0)
+dune.AddGrain(@sand, 1.0, 3.0, 1.0)
+dune.AddGrain(@sand, 0.0, 7.0, -1.5)
+dune.AddGrain(@sand, 0.0, 2.0, 1.5)
+dune.AddGrain(@sand, -1.5, 8.0, 0.0)
+dune.AddGrain(@sand, 1.5, 1.0, 0.0)
+battle.AddShape(@dune, 56.0, 56.0, 0.0)
+battle.AddShape(@dune, -56.0, 56.0, 90.0)
+battle.AddShape(@dune, -56.0, -56.0, 180.0)
+battle.AddShape(@dune, 56.0, -56.0, 270.0)
+
+# Past the rim: shells, coiled two and a half times, too big to have been
+# anything's.
+spawn GeometryProvider::Seashell conch
+conch.Create(6.0, 2.5, 2.5)
+battle.AddScenery(@conch, 0.0, 128.0, 0.0)
+battle.AddScenery(@conch, -128.0, -40.0, 120.0)
+battle.AddScenery(@conch, 128.0, 60.0, 240.0)
+
+battle.AddSpawn(-80.0, -80.0)
+battle.AddSpawn(80.0, 80.0)
+battle.AddSpawn(80.0, -80.0)
+battle.AddSpawn(-80.0, 80.0)
+battle.AddSpawn(0.0, -80.0)
+battle.AddSpawn(0.0, 80.0)
+battle.AddSpawn(80.0, 0.0)
+battle.AddSpawn(-80.0, 0.0)
+
+# Along the walls, pads, two a side, each pushing the way round the arena
+# goes -- and a box in each corner.
+battle.AddPad(84.0, 36.0, 0.0)
+battle.AddPad(84.0, -36.0, 0.0)
+battle.AddPad(-84.0, 36.0, 180.0)
+battle.AddPad(-84.0, -36.0, 180.0)
+battle.AddPad(36.0, -84.0, 270.0)
+battle.AddPad(-36.0, -84.0, 270.0)
+battle.AddPad(36.0, 84.0, 90.0)
+battle.AddPad(-36.0, 84.0, 90.0)
+battle.AddPickup(84.0, 84.0)
+battle.AddPickup(-84.0, 84.0)
+battle.AddPickup(84.0, -84.0)
+battle.AddPickup(-84.0, -84.0)
+
+# A box on the summit, and one down each valley of the great pyramid -- the
+# grooves between the four below the top one, which end at its foot, a wall.
+battle.AddPickup(0.0, 0.0)
+battle.AddPickup(0.0, 18.0)
+battle.AddPickup(0.0, -18.0)
+battle.AddPickup(18.0, 0.0)
+battle.AddPickup(-18.0, 0.0)

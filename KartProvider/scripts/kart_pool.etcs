@@ -70,6 +70,12 @@ run kart_dome.etcs world=scenery battle=battle ball=ball
 run kart_dome.etcs world=scenery battle=battle ball=ball
 run kart_arcs.etcs world=scenery battle=battle
 run kart_arcs.etcs world=scenery battle=battle
+# Twelve shapes: another module's solids, a pyramid or a heap to drive on or
+# a shell past the rim, each drawn with the facets it was put on the map with
+# (KartArena's Shape; kart_map_desert.etcs).
+run kart_shapes.etcs world=scenery battle=battle
+run kart_shapes.etcs world=scenery battle=battle
+run kart_shapes.etcs world=scenery battle=battle
 run kart_slick.etcs world=world battle=battle
 run kart_slick.etcs world=world battle=battle
 run kart_slick.etcs world=world battle=battle

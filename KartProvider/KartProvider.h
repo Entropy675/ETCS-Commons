@@ -227,6 +227,22 @@ DEFINE_WORK_FUNC_TYPED(KartBattle, AddPit, (float, x), (float, z), (float, width
     (void)ctx;
     self.AddPit(x, z, width, depth, deep);
 }
+// AddShape <@shape> <x> <z> <yaw> -- another module's shape on the map being
+// described (GeometryProvider's: a pyramid, a heap): its facets read off its
+// tag surface now, its top the ground there (KartArena's Shape). AddScenery,
+// the same drawn only, outside the walls. Answers "ok" or "refused: <why>".
+static inline void kart_add_shape(KartBattle& self, ETCS::Buffer& data, bool scenery)
+{
+    ETCS::RID shape = 0;
+    float x = 0, z = 0, yaw = 0;
+    data >> shape >> x >> z >> yaw;
+    const std::string why = self.AddShape(shape, x, z, yaw, scenery);
+    if (!why.empty()) ETCS_LOG("KartBattle", (scenery ? "AddScenery" : "AddShape") << " refused: " << why);
+    data.reset();
+    data.writeString(why.empty() ? "ok" : ("refused: " + why).c_str());
+}
+DEFINE_WORK_FUNC(KartBattle, AddShape)   { (void)ctx; kart_add_shape(self, data, false); }
+DEFINE_WORK_FUNC(KartBattle, AddScenery) { (void)ctx; kart_add_shape(self, data, true); }
 // AddLava <x> <z> <width> <depth> <deep> -- a pit of lava: a kart that comes
 // down on its floor is out. What stands in it as high as it is deep (a ramp
 // all level top) is an island, or a causeway.
@@ -245,6 +261,7 @@ DEFINE_WORK_FUNC_TYPED(KartBattle, AddWedgeNode, (ETCS::RID, node))      { (void
 DEFINE_WORK_FUNC_TYPED(KartBattle, AddDomeNode, (ETCS::RID, node))       { (void)ctx; self.AddDomeNode(node); }
 DEFINE_WORK_FUNC_TYPED(KartBattle, AddArcNode, (ETCS::RID, node), (ETCS::RID, mesh))   { (void)ctx; self.AddArcNode(node, mesh); }
 DEFINE_WORK_FUNC_TYPED(KartBattle, AddSlickNode, (ETCS::RID, node), (ETCS::RID, mesh)) { (void)ctx; self.AddSlickNode(node, mesh); }
+DEFINE_WORK_FUNC_TYPED(KartBattle, AddShapeNode, (ETCS::RID, node), (ETCS::RID, mesh)) { (void)ctx; self.AddShapeNode(node, mesh); }
 DEFINE_WORK_FUNC_TYPED(KartBattle, AddPickupNode, (ETCS::RID, node))     { (void)ctx; self.AddPickupNode(node); }
 DEFINE_WORK_FUNC_TYPED(KartBattle, AddShotNode, (ETCS::RID, node))       { (void)ctx; self.AddShotNode(node); }
 DEFINE_WORK_FUNC_TYPED(KartBattle, AddBlastNode, (ETCS::RID, node))      { (void)ctx; self.AddBlastNode(node); }

@@ -1,20 +1,21 @@
 #include "GeometryProvider.h"
 
-// Geometry reference types. Pattern matches RenderProvider::Mesh: claim
-// Deletable, WIRE_TYPE_IDENTITY, expose Sample/Mesh (and material values).
-// Not Drawable3D/Causal leaves yet -- those require the full *Concrete
-// surface; these are spawnable parameter bags the rest of the runtime
-// can bind the way Kart binds burst meshes.
+// Shapes, as their facets (GeometryProvider/Facets.h). The pattern is
+// RenderProvider::Mesh's: Deletable, and nothing that draws or steps -- a
+// shape is what something is drawn with and stands on, and where it is
+// belongs to whatever places it (a Scene3D node, a kart map line). Each
+// shape's facets are the value bound behind "surface", in the rows' own
+// integers; Bake writes them into a Mesh.
 ETCS_MODULE_EXPORT_MAIN(GeometryProvider, "Seashell Grain GrainSet Pyramid")
 
 ETCS_TAG_BLOCK_BASIC(Seashell,
-    Create, SetParams, SetPose, Sample, Mesh, Delete)
+    Create, SetParams, Point, Bake, Describe, Delete)
 
 ETCS_TAG_BLOCK_BASIC(Grain,
-    Create, SetMaterial, Delete)
+    Create, SetMaterial, Describe, Delete)
 
 ETCS_TAG_BLOCK_BASIC(GrainSet,
-    Create, AddGrain, SpawnGrain, SetRepose, Observe, Sample, Delete)
+    Create, AddGrain, SpawnGrain, SetRepose, Observe, Bake, Describe, Delete)
 
 ETCS_TAG_BLOCK_BASIC(Pyramid,
-    Create, SetFractal, SetPose, PathOnFace, PathEdges, Sample, Mesh, Delete)
+    Create, SetFractal, PathOnFace, Bake, Describe, Delete)

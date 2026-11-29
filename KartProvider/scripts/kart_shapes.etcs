@@ -1,0 +1,8 @@
+#!/usr/bin/env etcs
+# Four shapes of the pool. `run kart_shapes.etcs world=<Scene3D> battle=<KartBattle>`
+requires world [Drawable3D]
+requires battle [KartBattle]
+run kart_shape.etcs world=world battle=battle
+run kart_shape.etcs world=world battle=battle
+run kart_shape.etcs world=world battle=battle
+run kart_shape.etcs world=world battle=battle
