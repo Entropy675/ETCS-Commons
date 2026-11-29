@@ -9,7 +9,7 @@
 ETCS_MODULE_EXPORT_MAIN(GeometryProvider, "Seashell Grain GrainSet Pyramid")
 
 ETCS_TAG_BLOCK_BASIC(Seashell,
-    Create, SetParams, Point, Bake, Describe, Delete)
+    Create, SetParams, SetForm, Point, Bake, Describe, Delete)
 
 ETCS_TAG_BLOCK_BASIC(Grain,
     Create, SetMaterial, Describe, Delete)

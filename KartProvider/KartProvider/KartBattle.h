@@ -25,6 +25,9 @@
 #include <string>
 #include <utility>
 #include <vector>
+#if defined(__linux__) || defined(__APPLE__)
+#include <unistd.h>   // readlink: this machine's zone (KartBattle::localZone)
+#endif
 
 /*
  * ── KartBattle: karts in an arena, one per player, between runtimes ───────
@@ -101,6 +104,15 @@
  * up. Space fires it. A kart brought to nothing is eliminated -- one to the
  * attacker, one against the kart -- and comes back at the spawn furthest from
  * everyone after three seconds, whole and unarmed. Tab holds up the scores.
+ * A kart that hurt one in the ten seconds before someone else took it out
+ * has an ASSIST. Each seat's CAREER -- rounds, wins, losses, draws,
+ * eliminations, deaths, assists over the session's rounds (careersLocked) --
+ * follows from the same lines, so every runtime keeps the same one.
+ *
+ * THE HALL lists a hosted battle with its drivers, map, length and phase,
+ * and the host's LISTING (SetListing: public or private, where from, tags) --
+ * this runtime's, no line; a search of the hall reads them (NetworkProvider's
+ * HallQuery.h).
  *
  * THE KART IS A BICYCLE ON THE GROUND. W and S are the pedal, A and D turn
  * the WHEELS -- slowly at first, gathering pace while held, toward a lock
@@ -543,8 +555,9 @@ public:
      * scenery is drawn only, outside the walls. "" when taken; why not,
      * otherwise.
      */
-    std::string AddShape(ETCS::RID rid, float x, float z, float yaw, bool scenery)
+    std::string AddShape(ETCS::RID rid, float x, float z, float yaw, bool scenery, float drop = 0.0f)
     {
+        if (!(drop >= 0.0f) || drop > 64.0f) return "a drop is 0 to 64: how far into its floor it is sunk";
         std::lock_guard<std::mutex> g(m_mu);
         if (m_defs.empty()) return "no map to put it on (AddMap first)";
         if (m_defs.back().generated) return "a map from a seed is made by its seed, not by hand";
@@ -554,7 +567,7 @@ public:
         if (!e->valueOf(ETCS::Buffer("surface"), v)) return "RID:" + std::to_string(rid) + " has no surface: not a shape";
         KartArena::Shape s;
         if (!KartArena::ReadFacets(v, s.local)) return "its surface is empty, past " + std::to_string(KartArena::MaxFacets()) + " facets, or not facets";
-        s.x = Fixed::From(x); s.z = Fixed::From(z); s.yaw = static_cast<int>(std::lround(yaw)); s.scenery = scenery;
+        s.x = Fixed::From(x); s.z = Fixed::From(z); s.yaw = static_cast<int>(std::lround(yaw)); s.scenery = scenery; s.drop = Fixed::From(drop);
         s.digest = XXH3_64bits(v.data(), v.size());
         m_defs.back().shapes.push_back(std::move(s));
         return "";
@@ -708,27 +721,35 @@ public:
     // Alone: the authority of a trace nobody follows.
     void Practice(const std::string& name)
     {
-        Absent();
+        unlist();
         LockstepBase<KartBattle>::Practice(name);
         std::lock_guard<std::mutex> g(m_mu); m_note.clear();
     }
     // Host: the authority; the hall (a Lobby) lists it as `kart <id>` for as
-    // long as it lasts.
+    // long as it lasts -- unless the listing is private (SetListing), when it
+    // is reached by its address alone until it is made public.
     bool Host(const std::string& name, ETCS::RID hall, const std::string& id)
     {
-        Absent();
+        unlist();
         if (!LockstepBase<KartBattle>::Host(name)) return false;
-        { std::lock_guard<std::mutex> g(m_mu); m_note.clear(); }
+        std::lock_guard<std::mutex> h(m_hall_mu);
+        bool listed = true;
+        {
+            std::lock_guard<std::mutex> g(m_mu);
+            m_note.clear();
+            m_hall_rid = hall; m_hall_name = name; m_hall_id = id.empty() ? "-" : id;
+            listed = m_listed;
+        }
         Attend(hall, name, id);
-        ETCS_LOG("KartBattle", "hosting a battle as " << name);
-        Announce();
+        ETCS_LOG("KartBattle", "hosting a battle as " << name << (listed ? ", listed in the hall" : ", unlisted"));
+        if (listed) Announce();
         return true;
     }
     // Join: this battle mirrors the host's from its first line, and its seat
     // asks for a kart.
     bool Join(const std::string& name, const std::string& owner)
     {
-        Absent();
+        unlist();
         if (!LockstepBase<KartBattle>::Join(name, owner)) return false;
         { std::lock_guard<std::mutex> g(m_mu); m_note.clear(); }
         ETCS_LOG("KartBattle", "joined " << owner << "'s battle as " << name);
@@ -737,11 +758,96 @@ public:
     void Leave()
     {
         LockstepBase<KartBattle>::Leave();
-        Absent();
+        unlist();
         std::lock_guard<std::mutex> g(m_mu); m_note.clear();
     }
-    // The beat: on the host, its hall line, when it changed (Present::Announce).
-    void Tick() { Announce(); }
+    // The beat: on the host, its hall line, when it changed (Present::Announce)
+    // -- and not while it is unlisted.
+    void Tick()
+    {
+        std::lock_guard<std::mutex> h(m_hall_mu);
+        bool listed = true;
+        { std::lock_guard<std::mutex> g(m_mu); listed = m_listed; }
+        if (listed) Announce();
+    }
+
+    /*
+     * THE LISTING: what the hall says of this battle beyond its own words, and
+     * whether it says anything -- this runtime's as a host, kept across its
+     * sessions, and no line of the trace (a guest's battle has no say in it).
+     *
+     *   public | private     listed in the hall, or reached by its address alone
+     *   loc=<zone>           where it is played from (an IANA zone, e.g.
+     *                        Europe/Paris; loc=auto: this machine's own, where it
+     *                        has one; loc=: none) -- a search's "near me"
+     *   #<tag>               up to kTags of the host's own words, [a-z0-9-],
+     *                        each at most 16 (#casual #en #noobs)
+     *
+     * The words given are the listing: `SetListing public loc=Europe/Paris
+     * #casual` says all of it, and one not said is gone (but public/private,
+     * which stays as it was unless said). A word that is not one of these
+     * refuses the lot, changing nothing. Hosting, the hall hears at once --
+     * made private, the battle is withdrawn; public, advertised.
+     */
+    static constexpr size_t kTags = 6;
+    std::string SetListing(const std::string& words)
+    {
+        bool listed = true, said = false;
+        std::string loc;
+        std::vector<std::string> tags;
+        std::istringstream in(words);
+        for (std::string w; in >> w; )
+        {
+            if (w == "public" || w == "private") { listed = w == "public"; said = true; continue; }
+            if (w.compare(0, 4, "loc=") == 0)
+            {
+                loc = w.substr(4);
+                if (loc == "auto") loc = localZone();
+                if (!zoneWord(loc)) return "refused: a place is an IANA zone (Europe/Paris), auto, or nothing";
+                continue;
+            }
+            if (w.size() > 1 && w[0] == '#')
+            {
+                std::string t = w.substr(1);
+                for (char& c : t) c = static_cast<char>(std::tolower(static_cast<unsigned char>(c)));
+                if (t.size() > 16 || t.find_first_not_of("abcdefghijklmnopqrstuvwxyz0123456789-") != std::string::npos)
+                    return "refused: a tag is #, then up to 16 of a-z, 0-9 and -";
+                if (std::find(tags.begin(), tags.end(), t) != tags.end()) continue;
+                if (tags.size() >= kTags) return "refused: at most " + std::to_string(kTags) + " tags";
+                tags.push_back(t);
+                continue;
+            }
+            return "refused: '" + w + "' is not public, private, loc=<zone> or #<tag>";
+        }
+        std::string listing = loc.empty() ? std::string() : "loc=" + loc;
+        for (const std::string& t : tags) listing += (listing.empty() ? "#" : " #") + t;
+        // The hall told now, when this runtime hosts: withdrawn, or the line
+        // as it stands said at once (Announce says it again only once it changes).
+        std::lock_guard<std::mutex> h(m_hall_mu);
+        ETCS::RID hall = 0;
+        bool was = true, now = true;
+        std::string line;
+        {
+            std::lock_guard<std::mutex> g(m_mu);
+            was = m_listed;
+            if (said) m_listed = listed;
+            now = m_listed;
+            m_listing = listing;
+            if (m_session && m_authority && m_hall_rid)
+            {
+                hall = m_hall_rid;
+                line = m_hall_name + (now ? " " + KindConcrete() + " " + m_hall_id + " " + hallLocked() : std::string());
+            }
+        }
+        if (hall && (now || was)) hallSay(hall, now ? "Advertise" : "Withdraw", line);
+        return "ok";
+    }
+    // "<public|private> <its words>": the listing as it stands.
+    std::string Listing()
+    {
+        std::lock_guard<std::mutex> g(m_mu);
+        return std::string(m_listed ? "public" : "private") + (m_listing.empty() ? "" : " " + m_listing);
+    }
 
     // ── what the families ask of a battle ─────────────────────────────────
 
@@ -773,10 +879,34 @@ public:
     // Present: listed as `kart`, its drivers and karts in the hall; a seat's
     // stream opening and ending.
     std::string KindConcrete() const override { return "kart"; }
+    /*
+     * THE HALL'S LINE, after "<name> kart <id>": "<drivers> <karts>" as every
+     * game's (a page's join is a place free), then what a search of the hall
+     * asks of a battle (NetworkProvider's HallQuery.h) -- map=<map in play or
+     * next> secs=<a round's length> phase=<lobby|playing|results> -- and the
+     * host's own listing (SetListing). Never the clock: the hall hears every
+     * change, and a line said every second is everyone's traffic. All of it
+     * one Buffer with the name, the kind and the id before it, the host's
+     * words dropped from the end until it is.
+     */
     std::string HallConcrete() override
     {
         std::lock_guard<std::mutex> g(m_mu);
-        return std::to_string(driversLocked()) + " " + std::to_string(m_slots.size());
+        return hallLocked();
+    }
+    std::string hallLocked() const
+    {
+        std::string s = std::to_string(driversLocked()) + " " + std::to_string(m_slots.size());
+        if (!m_ready || m_defs.empty()) return s;
+        std::string map = mapName(m_map);
+        for (char& c : map) if (c == ' ') c = '-';
+        s += " map=" + map + " secs=" + std::to_string(m_round_secs) + " phase=" + phaseName();
+        // "<name> kart <id> " is before it, in the same Buffer.
+        const size_t cap = ETCS::Buffer::bufsize - 1, head = m_hall_name.size() + 1 + 4 + 1 + m_hall_id.size() + 1;
+        std::istringstream in(m_listing);
+        for (std::string w; in >> w; )
+            if (head + s.size() + 1 + w.size() <= cap) s += " " + w;
+        return s;
     }
     void ArrivedConcrete(const std::string& who) override { std::lock_guard<std::mutex> g(m_mu); noteLocked(labelLocked(who) + " is here"); }
     void DepartedConcrete(const std::string& who) override
@@ -1066,20 +1196,58 @@ public:
              + std::to_string(m_layout);
     }
     // One line per kart with a driver, best first:
-    // "<slot> <driver> <elims> <deaths> <hp> <weapon> <ammo> <alive|out>" --
-    // the round's, or in the lobby the last round completed.
-    std::string Scores()
+    // "<slot> <driver> <elims> <deaths> <hp> <weapon> <ammo> <alive|out> <assists>"
+    // -- the round's, or in the lobby the last round completed. Eight drivers'
+    // lines are more than one answer holds: as many whole lines as fit, and
+    // with `from` (>= 0) a page of them from that one on, "<total> <next>"
+    // first (<next> == <total>: no more).
+    std::string Scores(int from = -1)
     {
         std::lock_guard<std::mutex> g(m_mu);
-        std::string out;
+        std::vector<std::string> rows;
         for (size_t i : rankLocked())
         {
             const Slot& s = m_slots[i];
-            out += std::to_string(i) + " " + nameOfLocked(i) + " " + std::to_string(elimsOf(s)) + " " + std::to_string(deathsOf(s))
+            rows.push_back(std::to_string(i) + " " + nameOfLocked(i) + " " + std::to_string(elimsOf(s)) + " " + std::to_string(deathsOf(s))
                  + " " + std::to_string(s.hp) + " " + KartArms::Name(s.weapon) + " " + std::to_string(s.ammo)
-                 + " " + (s.dead_until < 0 ? "alive" : "out") + "\n";
+                 + " " + (s.dead_until < 0 ? "alive" : "out") + " " + std::to_string(assistsOf(s)));
         }
-        return out;
+        return pageOf(rows, from);
+    }
+    // A seat's career in this session (Careers' order: the one asked for):
+    // "<label> <rounds> <wins> <losses> <draws> <elims> <deaths> <assists>",
+    // by seat, by the name shown for it, or by its label; "-" if none.
+    std::string Career(const std::string& who)
+    {
+        std::lock_guard<std::mutex> g(m_mu);
+        if (who.empty()) return "-";
+        auto it = m_careers.find(who);
+        if (it == m_careers.end())
+        {
+            const int i = slotNamedLocked(who);
+            if (i >= 0) it = m_careers.find(m_slots[static_cast<size_t>(i)].driver);
+        }
+        if (it == m_careers.end())
+            for (auto c = m_careers.begin(); c != m_careers.end(); ++c) if (c->second.label == who) { it = c; break; }
+        return it == m_careers.end() ? std::string("-") : careerRow(it->second);
+    }
+    // Every career this session has, most wins first (then eliminations less
+    // deaths, then rounds, then label), a page from `from`: "<total> <next>\n"
+    // then Career's line for each.
+    std::string Careers(int from)
+    {
+        std::lock_guard<std::mutex> g(m_mu);
+        std::vector<const Tally*> all;
+        for (const auto& c : m_careers) all.push_back(&c.second);
+        std::stable_sort(all.begin(), all.end(), [](const Tally* a, const Tally* b) {
+            if (a->wins != b->wins) return a->wins > b->wins;
+            if (a->elims - a->deaths != b->elims - b->deaths) return a->elims - a->deaths > b->elims - b->deaths;
+            if (a->rounds != b->rounds) return a->rounds > b->rounds;
+            return a->label < b->label;
+        });
+        std::vector<std::string> rows;
+        for (const Tally* c : all) rows.push_back(careerRow(*c));
+        return pageOf(rows, from < 0 ? 0 : from);
     }
     // The maps, one name a line, in their order: none until the arena is made (Ready).
     std::string Maps()
@@ -1108,7 +1276,7 @@ public:
             st += std::to_string(c.from) + " " + std::to_string(c.turn) + "|";
         }
         for (const auto& p : m_live.pits)   { put(p.x); put(p.z); put(p.w); put(p.d); put(p.depth); st += "|"; }
-        for (const auto& s : m_live.shapes) { put(s.x); put(s.z); st += std::to_string(s.yaw) + (s.scenery ? "s " : " ") + std::to_string(s.digest) + "|"; }
+        for (const auto& s : m_live.shapes) { put(s.x); put(s.z); put(s.drop); st += std::to_string(s.yaw) + (s.scenery ? "s " : " ") + std::to_string(s.digest) + "|"; }
         for (const auto& p : m_live.spawns) { put(p.x); put(p.z); }
         for (const auto& p : m_live.pickups) { put(p.x); put(p.z); if (p.up) st += "u"; }
         char d[17];
@@ -1314,6 +1482,8 @@ private:
         Fixed       kx, kz;                        // a shockwave's throw the drive has not yet taken
         int         elims = 0, deaths = 0;         // this round's
         int         last_elims = 0, last_deaths = 0;   // the last round completed's: the lobby's
+        int         assists = 0, last_assists = 0;     // ...and its assists: another's elimination it hurt toward
+        int64_t     hurt[8] = { -1, -1, -1, -1, -1, -1, -1, -1 };   // by slot: the tick each last hurt this kart, -1 never (kAssistTicks)
         int64_t     dead_until = -1;               // the tick it comes back; -1 alive
         int64_t     ram_safe = 0;                  // rammed: not again before this tick
         int         killer = -1;                   // who took it out last
@@ -1331,6 +1501,9 @@ private:
         uint64_t    drawn_at = 0;                  // ...as of this tick (a stale one is not followed: drawnFresh)
     };
     struct Pickup { Fixed x, y, z; int64_t back = 0; ETCS::RID node = 0; };
+    // A seat's record over a session's rounds (careersLocked), or what it did
+    // in one it left (m_round_gone): the label last shown for it, and counts.
+    struct Tally { std::string label; int rounds = 0, wins = 0, losses = 0, draws = 0, elims = 0, deaths = 0, assists = 0; };
     static constexpr int kSmokePuffs = 10;         // a smoke bomb's ring
     struct Shot
     {
@@ -1363,6 +1536,13 @@ private:
     static constexpr int      kRespawn    = 3 * kHz;
     static constexpr int      kPickupBack = 8 * kHz;
     static constexpr int      kResults    = 6 * kHz;
+    // AN ASSIST: having hurt a kart in the ten seconds before someone else
+    // took it out (or the arena did).
+    static constexpr int      kAssistTicks = 10 * kHz;
+    static_assert(kMaxKarts <= 8, "Slot::hurt holds a tick per kart");
+    // The careers this battle keeps (Career): this many seats at most; past
+    // it, the one with the fewest rounds that is not seated makes room.
+    static constexpr size_t   kCareers    = 64;
     // The eye's boom behind and over the kart, and the look that swings it.
     static constexpr float    kPi         = 3.14159265f;
     static constexpr float    kBoom       = 8.32f;     // its length: 7.5 behind and 3.6 over
@@ -1654,7 +1834,8 @@ private:
                 {
                     Slot& s = m_slots[i];
                     s.driver = author;
-                    s.elims = s.deaths = s.last_elims = s.last_deaths = 0;
+                    s.elims = s.deaths = s.last_elims = s.last_deaths = s.assists = s.last_assists = 0;
+                    if (m_phase == Playing) m_round_seats.insert(author);   // in the round from here
                     spawnLocked(i);
                     noteLocked(labelLocked(author) + " drives kart " + std::to_string(i + 1));
                     if (author == m_me && !m_authority && (m_sent_t || m_sent_s || m_sent_f))
@@ -1667,6 +1848,9 @@ private:
         {
             const int i = slotOf(author);
             if (i < 0) return false;
+            // Gone from a round under way: what it did there is kept, and is
+            // a loss once the round is over (abandoned, nothing).
+            if (m_phase == Playing) goneLocked(static_cast<size_t>(i));
             pitLocked(static_cast<size_t>(i));
             return true;
         }
@@ -1788,7 +1972,9 @@ private:
             m_rng = seed;
             bakeFiresLocked(seed ^ ETCS::EpochSeed());   // fresh fire for the round
             mapLocked(m_map, m_layout);   // the boxes out afresh, the shots gone
-            for (Slot& s : m_slots) s.elims = s.deaths = 0;
+            for (Slot& s : m_slots) s.elims = s.deaths = s.assists = 0;
+            m_round_seats.clear(); m_round_gone.clear();
+            for (const Slot& s : m_slots) if (!s.driver.empty()) m_round_seats.insert(s.driver);
             for (uint8_t& b : m_in) b = 0;   // each lobby is locked into afresh
             m_phase = Playing;
             m_end = static_cast<int64_t>(m_tick) + static_cast<int64_t>(m_round_secs) * kHz;
@@ -1799,7 +1985,8 @@ private:
         if (verb == "abandon")
         {
             if (m_phase != Playing) return false;
-            for (Slot& s : m_slots) s.elims = s.deaths = 0;   // discarded: the lobby keeps the last round completed
+            for (Slot& s : m_slots) s.elims = s.deaths = s.assists = 0;   // discarded: the lobby keeps the last round completed
+            m_round_seats.clear(); m_round_gone.clear();                  // ...and no career counts it
             lobbyLocked();
             noteLocked(labelLocked(author) + " abandoned the round");
             return true;
@@ -1819,6 +2006,77 @@ private:
             return true;
         }
         return false;
+    }
+
+    // ── the careers ─────────────────────────────────────────────────────
+    //
+    // A SEAT'S RECORD ACROSS THE ROUNDS, kept from the trace as the scores
+    // are, so every runtime keeps the same: rounds, wins, losses, draws,
+    // eliminations, deaths, assists. A round counts once it is over and if two
+    // seats or more drove in it -- one alone is practice -- and an abandoned
+    // one not at all. The winner is the one ranked ahead of everyone (as the
+    // card says it); level at the top, each of those level has a draw; the
+    // rest a loss. One that left the round under way has a loss, with what it
+    // did before it went; come back before the end, it is ranked as anyone.
+    // By seat -- the key its link proved -- so a name taken by another is not
+    // their record; the label is the one last shown for it.
+
+    Tally& careerLocked(const std::string& seat)
+    {
+        auto it = m_careers.find(seat);
+        if (it != m_careers.end()) return it->second;
+        if (m_careers.size() >= kCareers)
+        {
+            // Room for one: the least played not seated (the first by seat on a tie).
+            auto out = m_careers.end();
+            for (auto c = m_careers.begin(); c != m_careers.end(); ++c)
+                if (slotOf(c->first) < 0 && (out == m_careers.end() || c->second.rounds < out->second.rounds)) out = c;
+            if (out != m_careers.end()) m_careers.erase(out);
+        }
+        return m_careers[seat];
+    }
+    // `leave` in a round: what the seat did there, kept for the round's end.
+    void goneLocked(size_t i)
+    {
+        const Slot& s = m_slots[i];
+        Tally& g = m_round_gone[s.driver];
+        g.label = nameOfLocked(i);
+        g.elims += s.elims; g.deaths += s.deaths; g.assists += s.assists;
+    }
+    // The round is over: each seat that drove in it, its outcome and its numbers.
+    void careersLocked(const std::vector<size_t>& rank, bool clear)
+    {
+        if (m_round_seats.size() >= 2)
+        {
+            const Slot* top = rank.empty() ? nullptr : &m_slots[rank[0]];
+            for (size_t k = 0; k < rank.size(); ++k)
+            {
+                const Slot& s = m_slots[rank[k]];
+                Tally& c = careerLocked(s.driver);
+                c.label = nameOfLocked(rank[k]);
+                ++c.rounds;
+                c.elims += s.elims; c.deaths += s.deaths; c.assists += s.assists;
+                if (clear) ++(k == 0 ? c.wins : c.losses);
+                else if (s.elims == top->elims && s.deaths == top->deaths) ++c.draws;
+                else ++c.losses;
+                // What it did before it left and came back is its too.
+                auto g = m_round_gone.find(s.driver);
+                if (g != m_round_gone.end()) { c.elims += g->second.elims; c.deaths += g->second.deaths; c.assists += g->second.assists; m_round_gone.erase(g); }
+            }
+            for (const auto& g : m_round_gone)
+            {
+                Tally& c = careerLocked(g.first);
+                if (c.label.empty() || !g.second.label.empty()) c.label = g.second.label;
+                ++c.rounds; ++c.losses;
+                c.elims += g.second.elims; c.deaths += g.second.deaths; c.assists += g.second.assists;
+            }
+        }
+        m_round_seats.clear(); m_round_gone.clear();
+    }
+    static std::string careerRow(const Tally& c)
+    {
+        return c.label + " " + std::to_string(c.rounds) + " " + std::to_string(c.wins) + " " + std::to_string(c.losses) + " "
+             + std::to_string(c.draws) + " " + std::to_string(c.elims) + " " + std::to_string(c.deaths) + " " + std::to_string(c.assists);
     }
 
     // ── the world ───────────────────────────────────────────────────────
@@ -1846,6 +2104,8 @@ private:
         }
         m_phase = Lobby; m_end = 0; m_round_secs = 180;
         m_rng = 0x9E3779B97F4A7C15ull;
+        // The careers are the session's lines' too: a replay makes them again.
+        m_careers.clear(); m_round_seats.clear(); m_round_gone.clear();
         bakeFiresLocked(ETCS::EpochSeed() ^ 0xF17E5EEDull);   // the lobby's: the epoch's own
         if (!m_defs.empty()) mapLocked(0, firstLayout(0));
     }
@@ -1903,6 +2163,7 @@ private:
         s.kx = s.kz = Fixed::Zero();
         freeFx(s.dagger_fx); s.dagger_fx = -1;
         s.dead_until = -1; s.ram_safe = 0;
+        for (int64_t& h : s.hurt) h = -1;   // out or parked: nobody's hurt of it counts toward the next
         verb(s.body, "SetVisible", "0");
         verb(s.body, "SetAnchored", "1");
         for (ETCS::RID w : s.wheels) verb(w, "SetVisible", "0");
@@ -1984,7 +2245,7 @@ private:
         for (const KartArena::Spot& sp : m_live.pickups)
             if (n < m_pickup_nodes.size())
             {
-                Pickup p; p.x = sp.x; p.z = sp.z; p.y = (sp.up ? topAt(sp.x, sp.z) : KartArena::Solid(m_live, sp.x, sp.z)) + F(7, 10); p.back = 0; p.node = m_pickup_nodes[n++];
+                Pickup p; p.x = sp.x; p.z = sp.z; p.y = (sp.up ? topAt(sp.x, sp.z) : groundUnderLocked(sp.x, sp.z)) + F(7, 10); p.back = 0; p.node = m_pickup_nodes[n++];
                 m_pickups.push_back(p);
                 placeNode(p.node, p.x, p.y, p.z);
                 verb(p.node, "SetVisible", "1");
@@ -2223,11 +2484,12 @@ private:
         {
             m_phase = Results;
             m_end = static_cast<int64_t>(m_tick) + kResults;
-            for (Slot& s : m_slots) { s.last_elims = s.elims; s.last_deaths = s.deaths; }
+            for (Slot& s : m_slots) { s.last_elims = s.elims; s.last_deaths = s.deaths; s.last_assists = s.assists; }
             // A winner is one ahead of everyone; level at the top is a draw.
             const std::vector<size_t> rank = rankLocked();
             const bool clear = !rank.empty() && (rank.size() == 1
                 || m_slots[rank[0]].elims != m_slots[rank[1]].elims || m_slots[rank[0]].deaths != m_slots[rank[1]].deaths);
+            careersLocked(rank, clear);
             noteLocked(rank.empty() ? "the round is over" : clear ? "the round is over -- " + nameOfLocked(rank[0]) + " wins"
                                                                  : std::string("the round is over -- a draw"));
         }
@@ -2616,6 +2878,12 @@ private:
     // ...under a shot at height y, and the top of everything at a point.
     Fixed groundAt(Fixed x, Fixed z, Fixed y) const { return KartArena::Height(m_live, x, z, y, Fixed::Zero()); }
     Fixed topAt(Fixed x, Fixed z, Fixed* gx = nullptr, Fixed* gz = nullptr) const { return KartArena::Top(m_live, x, z, gx, gz); }
+    // The ground a thing on the floor is on there: under a deck or a shape's
+    // overhang, what is under it (a box AddPickup put in a pyramid's hole).
+    Fixed groundUnderLocked(Fixed x, Fixed z) const
+    {
+        return KartArena::Height(m_live, x, z, KartArena::Solid(m_live, x, z, nullptr, nullptr, nullptr, false), climb());
+    }
 
     // What a kart touches after the step: a kart it rams.
     void touchLocked(size_t i)
@@ -3309,7 +3577,7 @@ private:
     Fixed densityAt(Fixed x, Fixed y, Fixed z)
     {
         if (solidAt(x, y, z, F(1, 10))) return F(12);                 // a wall, a block
-        if (KartArena::Solid(m_live, x, z) > y) return F(8);          // the ground
+        if (groundAt(x, z, y) > y) return F(8);                        // the ground (a shape's room under it is air)
         for (const KartArena::Deck& d : m_live.decks)                 // a deck's slab
             if (!(y > d.h) && !(y < d.h - KartArena::DeckThick()) && KartArena::DeckOver(d, x, z)) return F(8);
         return F(1);
@@ -3886,17 +4154,23 @@ private:
     }
 
     // Damage, and what it comes to: at nothing, one to whoever did it, one
-    // against the kart, and three seconds out. Only in a round.
+    // against the kart, an assist to each other kart that hurt it in the last
+    // kAssistTicks, and three seconds out. Only in a round.
     void damageLocked(size_t victim, int attacker, int amount, const char* what = "the arena")
     {
         Slot& v = m_slots[victim];
         if (!alive(v) || amount <= 0 || m_phase != Playing) return;
+        if (attacker >= 0 && attacker != static_cast<int>(victim) && attacker < 8) v.hurt[attacker] = static_cast<int64_t>(m_tick);
         v.hp -= amount;
         if (v.hp > 0) return;
         v.hp = 0;
         v.killer = attacker;
         ++v.deaths;
         if (attacker >= 0 && attacker != static_cast<int>(victim)) ++m_slots[attacker].elims;
+        for (size_t j = 0; j < m_slots.size() && j < 8; ++j)
+            if (j != victim && static_cast<int>(j) != attacker && v.hurt[j] >= 0 && !m_slots[j].driver.empty()
+                && static_cast<int64_t>(m_tick) - v.hurt[j] <= kAssistTicks)
+                ++m_slots[j].assists;
         Fixed x, y, z;
         if (where(victim, x, y, z)) blastLocked(x, y, z, F(2));
         const std::string by = attacker >= 0 && attacker != static_cast<int>(victim) ? m_slots[attacker].driver : std::string(what);
@@ -4507,6 +4781,7 @@ private:
                 + std::to_string(s.spare_ammo) + " " + std::to_string(s.slip) + " " + std::to_string(s.oil[0]) + " " + std::to_string(s.oil[1]) + " " + std::to_string(s.oil[2]) + " " + std::to_string(s.oil[3]) + " " + std::to_string(s.out_ticks) + " " + std::to_string(s.dagger) + " " + std::to_string(s.drips) + " " + std::to_string(s.drip_in) + " " + std::to_string(s.kx.raw) + " "
                 + std::to_string(s.kz.raw) + " " + std::to_string(s.elims) + " "
                 + std::to_string(s.deaths) + " " + std::to_string(s.last_elims) + " " + std::to_string(s.last_deaths) + " "
+                + std::to_string(s.assists) + " " + std::to_string(s.last_assists) + " "
                 + std::to_string(s.dead_until) + " " + std::to_string(s.ram_safe) + " " + std::to_string(s.colour) + " " + s.name
                 + " " + std::to_string(s.ride) + " " + std::to_string(s.lean.raw) + " " + std::to_string(s.lean_hold.raw);
             if (Causal_* k = causal(s.body))
@@ -4518,7 +4793,11 @@ private:
             }
             for (ETCS::RID t : s.wheels)
                 if (Causal_* c = causal(t)) st += " t" + std::to_string(c->Order4().energy.raw);
+            for (int64_t h : s.hurt) st += " h" + std::to_string(h);
         }
+        for (const auto& c : m_careers) st += "|c" + c.first + " " + careerRow(c.second);
+        for (const std::string& r : m_round_seats) st += "|r" + r;
+        for (const auto& g : m_round_gone) st += "|g" + g.first + " " + careerRow(g.second);
         for (const Shot& s : m_shots)
             st += "|s" + std::to_string(s.kind) + " " + std::to_string(s.owner) + " " + std::to_string(s.x.raw) + " "
                 + std::to_string(s.y.raw) + " " + std::to_string(s.z.raw) + " " + std::to_string(s.life) + " " + std::to_string(s.armed) + " " + std::to_string(s.reach.raw);
@@ -4647,7 +4926,8 @@ private:
             const float gap = kBoomGap * std::min(1.0f, std::hypot(qx - top[0], qz - top[2]));
             // Past the wall's inside: the wall to its top, then the rim's slope.
             const float out = std::max(std::fabs(qx), std::fabs(qz)) - inside;
-            bool b = KartArena::Solid(m_live, x, z).ToFloat() > qy - gap
+            // The ground as at that height: under an overhang, the room under it.
+            bool b = KartArena::Height(m_live, x, z, Fixed::From(qy - gap), Fixed::Zero()).ToFloat() > qy - gap
                   || (out > 0.0f && qy < wall_top + rim_slope * out + gap)
                   || blockOverLocked(qx, qz, gap) > qy - gap;
             for (size_t c = 0; !b && c < m_crags.size(); ++c)   // inside a crag's ball, a gap round it
@@ -5958,13 +6238,20 @@ private:
             {
                 if (rows.size() + 2 >= m_board.size()) break;
                 const Slot& s = m_slots[i];
-                char line[128];
+                // Its record in this session's rounds, wins-losses(-draws): as of
+                // the round's end once it is over.
+                auto c = m_careers.find(s.driver);
+                char rec[48];
+                if (c == m_careers.end()) std::snprintf(rec, sizeof rec, "-");
+                else if (c->second.draws) std::snprintf(rec, sizeof rec, "%d-%d-%d", c->second.wins, c->second.losses, c->second.draws);
+                else std::snprintf(rec, sizeof rec, "%d-%d", c->second.wins, c->second.losses);
+                char line[160];
                 if (last_round)
-                    std::snprintf(line, sizeof line, "%d. %-18s %6d %7d%s", place++, nameOfLocked(i).substr(0, 18).c_str(),
-                                  s.last_elims, s.last_deaths, s.driver == m_me ? "  <" : "");
+                    std::snprintf(line, sizeof line, "%d. %-18s %6d %7d %7d %7s%s", place++, nameOfLocked(i).substr(0, 18).c_str(),
+                                  s.last_elims, s.last_deaths, s.last_assists, rec, s.driver == m_me ? "  <" : "");
                 else
-                    std::snprintf(line, sizeof line, "%d. %-18s %6d %7d %5.1f%s", place++, nameOfLocked(i).substr(0, 18).c_str(),
-                                  s.elims, s.deaths, s.hp / 10.0, s.driver == m_me ? "  <" : "");
+                    std::snprintf(line, sizeof line, "%d. %-18s %6d %7d %7d %5.1f %7s%s", place++, nameOfLocked(i).substr(0, 18).c_str(),
+                                  s.elims, s.deaths, s.assists, s.hp / 10.0, rec, s.driver == m_me ? "  <" : "");
                 rows.push_back(line);
             }
         };
@@ -5973,8 +6260,8 @@ private:
         {
             rows.push_back(m_phase == Playing ? "ROUND  " + clock(m_end - static_cast<int64_t>(m_tick)) + " left  --  " + mapName(m_map)
                                               : "ROUND OVER  --  " + mapName(m_map));
-            char head[96];
-            std::snprintf(head, sizeof head, "   %-18s %6s %7s %5s", "driver", "elims", "deaths", "hp");
+            char head[128];
+            std::snprintf(head, sizeof head, "   %-18s %6s %7s %7s %5s %7s", "driver", "elims", "deaths", "assists", "hp", "W-L");
             rows.push_back(head);
             ranked(false);
             if (m_authority && m_phase == Playing) { rows.push_back(" "); rows.push_back("[Esc] abandon the round"); }
@@ -5998,6 +6285,27 @@ private:
 
     int elimsOf(const Slot& s) const  { return m_phase == Lobby ? s.last_elims : s.elims; }
     int deathsOf(const Slot& s) const { return m_phase == Lobby ? s.last_deaths : s.deaths; }
+    int assistsOf(const Slot& s) const { return m_phase == Lobby ? s.last_assists : s.assists; }
+    // Lines as one answer holds them (a Buffer, less its end): whole lines,
+    // a newline after each. With `from` >= 0, "<total> <next>\n" first and the
+    // lines from that one on -- <next> where the next answer starts, <total>
+    // once there are no more; one line too long alone is cut, so a reader
+    // always moves on.
+    static std::string pageOf(const std::vector<std::string>& rows, int from)
+    {
+        static constexpr size_t kCap = ETCS::Buffer::bufsize - 1;
+        const size_t total = rows.size();
+        size_t at = from < 0 ? 0 : std::min(static_cast<size_t>(from), total);
+        const size_t head = from < 0 ? 0 : 2 * std::to_string(total).size() + 2;
+        std::string body;
+        while (at < total)
+        {
+            if (head + body.size() + rows[at].size() + 1 <= kCap) { body += rows[at++] + "\n"; continue; }
+            if (body.empty() && from >= 0) { body = rows[at++].substr(0, kCap - head - 1) + "\n"; }
+            break;
+        }
+        return from < 0 ? body : std::to_string(total) + " " + std::to_string(at) + "\n" + body;
+    }
     std::vector<size_t> rankLocked() const
     {
         std::vector<size_t> out;
@@ -6427,6 +6735,57 @@ private:
         try { e->call(action, payload); } catch (...) { return false; }
         return true;
     }
+    // A verb of the hall (a Lobby, or a surface of one: a round trip), as the
+    // families say theirs (PresentBase::tellHall) -- under m_hall_mu, never m_mu.
+    static void hallSay(ETCS::RID hall, const char* name, const std::string& arg)
+    {
+        ETCS::Entity* e = hall ? ETCS::etcs_resolve_rid_anywhere(&ETCS::getLoader(), hall) : nullptr;
+        if (!e) return;
+        ETCS::Buffer a;
+        if (!a.writeString(arg.c_str())) return;
+        try { e->call(ETCS::Buffer((e->getSourceTag().toString() + "." + name).c_str()), a); } catch (...) {}
+    }
+    // Out of the hall, whatever this runtime was: the families' Absent (its
+    // line withdrawn, its roll emptied) and where it was listed forgotten.
+    void unlist()
+    {
+        std::lock_guard<std::mutex> h(m_hall_mu);
+        Absent();
+        std::lock_guard<std::mutex> g(m_mu);
+        m_hall_rid = 0; m_hall_name.clear(); m_hall_id.clear();
+    }
+    // A place, as a listing says it: an IANA zone's name (Europe/Paris,
+    // America/Argentina/Buenos_Aires, UTC), or nothing.
+    static bool zoneWord(const std::string& z)
+    {
+        if (z.empty()) return true;
+        if (z.size() > 40 || z[0] == '/' || z.find("..") != std::string::npos) return false;
+        for (char c : z)
+            if (!(std::isalnum(static_cast<unsigned char>(c)) || c == '/' || c == '_' || c == '-' || c == '+')) return false;
+        return true;
+    }
+    // This machine's zone (loc=auto): TZ, else what /etc/localtime names. A
+    // browser has neither -- its page says its own (Intl) -- so nothing there.
+    static std::string localZone()
+    {
+#if defined(__linux__) || defined(__APPLE__)
+        if (const char* tz = std::getenv("TZ"); tz && *tz)
+        {
+            std::string z = tz[0] == ':' ? tz + 1 : tz;
+            if (zoneWord(z) && z.find('/') != 0) return z;
+        }
+        char link[256];
+        const ssize_t n = ::readlink("/etc/localtime", link, sizeof link - 1);
+        if (n > 0)
+        {
+            link[n] = '\0';
+            const std::string p = link;
+            const size_t at = p.find("zoneinfo/");
+            if (at != std::string::npos && zoneWord(p.substr(at + 9))) return p.substr(at + 9);
+        }
+#endif
+        return std::string();
+    }
 
     ETCS::RID  m_world = 0, m_camera = 0, m_card = 0;
     std::vector<Slot> m_slots;
@@ -6493,6 +6852,22 @@ private:
     uint64_t m_rng = 0x9E3779B97F4A7C15ull;
     std::vector<Shot> m_shots;
     std::vector<Pickup> m_pickups;
+    // THE CAREERS, by seat (Career): the trace's like everything above, so the
+    // same on every runtime and hashed -- what a seat has done in this
+    // session's rounds, across them, however often it came and went.
+    std::map<std::string, Tally> m_careers;
+    std::set<std::string> m_round_seats;             // the seats that drove in the round under way
+    std::map<std::string, Tally> m_round_gone;      // ...what those that left it had done: a loss, once it is over
+
+    // THE LISTING (SetListing): this runtime's, as a host -- whether the hall
+    // lists its battle, and the words it adds there. Not the battle's: no line.
+    // The hall's verbs are round trips, so they are said under m_hall_mu alone
+    // (taken before the families' lock and this leaf's), never under m_mu.
+    std::mutex  m_hall_mu;
+    bool        m_listed = true;
+    std::string m_listing;                  // "loc=<zone> #tag ...", each word checked
+    ETCS::RID   m_hall_rid = 0;             // where Host listed it, and as what
+    std::string m_hall_name, m_hall_id;
 
     // This runtime's own: its keys, its eye, its card, its menu, its board.
     unsigned m_keys = 0;

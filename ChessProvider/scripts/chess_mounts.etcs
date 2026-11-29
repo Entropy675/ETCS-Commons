@@ -78,3 +78,5 @@ tree.MountFile(ChessProvider/ChessProvider/CChess/piece_images/brown/knightR.png
 tree.MountFile(ChessProvider/ChessProvider/CChess/piece_images/brown/queen.png ACE_ROOT/modules/ChessProvider/ChessProvider/CChess/piece_images/brown/queen.png)
 tree.MountFile(ChessProvider/ChessProvider/CChess/piece_images/brown/rookL.png ACE_ROOT/modules/ChessProvider/ChessProvider/CChess/piece_images/brown/rookL.png)
 tree.MountFile(shell ACE_ROOT/modules/ShellProvider/scripts/www/index.html)
+# The fullscreen button's helper (an iPhone has no Fullscreen API for a canvas).
+tree.MountFile(stage_fullscreen.js ACE_ROOT/modules/WindowProvider/scripts/www/stage_fullscreen.js)

@@ -227,16 +227,21 @@ DEFINE_WORK_FUNC_TYPED(KartBattle, AddPit, (float, x), (float, z), (float, width
     (void)ctx;
     self.AddPit(x, z, width, depth, deep);
 }
-// AddShape <@shape> <x> <z> <yaw> -- another module's shape on the map being
-// described (GeometryProvider's: a pyramid, a heap): its facets read off its
-// tag surface now, its top the ground there (KartArena's Shape). AddScenery,
-// the same drawn only, outside the walls. Answers "ok" or "refused: <why>".
+// AddShape <@shape> <x> <z> <yaw> [<drop>] -- another module's shape on the map
+// being described (GeometryProvider's: a pyramid, a heap, a shell): its facets
+// read off its tag surface now, where it is solid the ground there, the room
+// under an overhang room to drive (KartArena's Shape); sunk <drop> into its
+// floor (0 if not said). AddScenery, the same drawn only, outside the walls.
+// Answers "ok" or "refused: <why>".
 static inline void kart_add_shape(KartBattle& self, ETCS::Buffer& data, bool scenery)
 {
     ETCS::RID shape = 0;
     float x = 0, z = 0, yaw = 0;
     data >> shape >> x >> z >> yaw;
-    const std::string why = self.AddShape(shape, x, z, yaw, scenery);
+    std::string rest = data.restAsString();
+    while (!rest.empty() && (rest.front() == ' ' || rest.front() == ',')) rest.erase(0, 1);
+    const float drop = rest.empty() ? 0.0f : std::strtof(rest.c_str(), nullptr);
+    const std::string why = self.AddShape(shape, x, z, yaw, scenery, drop);
     if (!why.empty()) ETCS_LOG("KartBattle", (scenery ? "AddScenery" : "AddShape") << " refused: " << why);
     data.reset();
     data.writeString(why.empty() ? "ok" : ("refused: " + why).c_str());
@@ -394,9 +399,32 @@ DEFINE_WORK_FUNC_TYPED(KartBattle, Key, (uint32_t, code), (int32_t, down))
 }
 // "<tick> <seq> <mode> <me> <slot> <phase> <secs left> <map> <round secs> <layout>"
 DEFINE_WORK_FUNC(KartBattle, Status)    { (void)ctx; data.reset(); data.writeString(self.Status().c_str()); }
-// "<slot> <driver> <elims> <deaths> <hp> <weapon> <ammo> <alive|out>" per driver, best first
-// (in the lobby, the last round completed).
-DEFINE_WORK_FUNC(KartBattle, Scores)    { (void)ctx; data.reset(); data.writeString(self.Scores().c_str()); }
+// Scores [<from>] -- "<slot> <driver> <elims> <deaths> <hp> <weapon> <ammo> <alive|out> <assists>" per
+// driver, best first (in the lobby, the last round completed): as many whole lines as one answer holds,
+// or with <from> a page of them, "<total> <next>" first (<next> == <total>: no more).
+DEFINE_WORK_FUNC(KartBattle, Scores)
+{
+    (void)ctx;
+    int32_t from = -1;
+    if (!data.toString().empty()) data >> from;
+    data.reset(); data.writeString(self.Scores(from).c_str());
+}
+// Career <driver> -- "<label> <rounds> <wins> <losses> <draws> <elims> <deaths> <assists>": that seat's
+// record over this session's rounds (by seat, its shown name or its label), or "-".
+DEFINE_WORK_FUNC(KartBattle, Career)    { (void)ctx; std::string who; data >> who; data.reset(); data.writeString(self.Career(who).c_str()); }
+// Careers [<from>] -- every seat's record, most wins first: "<total> <next>" then Career's line each.
+DEFINE_WORK_FUNC(KartBattle, Careers)
+{
+    (void)ctx;
+    int32_t from = 0;
+    if (!data.toString().empty()) data >> from;
+    data.reset(); data.writeString(self.Careers(from).c_str());
+}
+// SetListing <public|private> [loc=<zone|auto>] [#tag ...] -- what the hall says of the battle this runtime
+// hosts, and whether it says anything; this runtime's, no line. "ok" or "refused: <why>".
+// Listing -- "<public|private> <its words>".
+DEFINE_WORK_FUNC(KartBattle, SetListing) { (void)ctx; const std::string w = data.toString(); data.reset(); data.writeString(self.SetListing(w).c_str()); }
+DEFINE_WORK_FUNC(KartBattle, Listing)    { (void)ctx; data.reset(); data.writeString(self.Listing().c_str()); }
 // The maps' names, one a line.
 DEFINE_WORK_FUNC(KartBattle, Maps)      { (void)ctx; data.reset(); data.writeString(self.Maps().c_str()); }
 // "<name> <layout> <blocks> <ramps> <hills> <spawns> <pickups> <pads> <springs> <decks> <pits>

@@ -17,9 +17,13 @@
  *
  * FRACTAL, BY DEPTH AND SCALE: each level puts, in place of a pyramid, one
  * of `scale` its size at each of its base corners (a corner of the child on
- * the corner of the parent) and one on top (its base `height * (1 - scale)`
- * up the axis). At scale 0.5 with four sides that is Sierpinski's pyramid;
- * depth 0 is the plain one. (sides + 1)^depth pyramids in all, kept at most
+ * the corner of the parent) and, on top, the parent's own top part -- the
+ * child of (1 - scale) its size whose base corners stand on the corner
+ * children's apexes, `height * scale` up the axis. At scale 0.5 with four
+ * sides that is Sierpinski's pyramid; under 0.5 the corner ones stand apart,
+ * a way through between each two at the ground and a hall under the top one
+ * (its foot `height * scale` up) -- a hole a kart drives through. Depth 0 is
+ * the plain one. (sides + 1)^depth pyramids in all, kept at most
  * kMaxPyramids -- a depth past it is refused, not shortened.
  *
  * WHAT A VERB SETS IS A VALUE (Commons readme): the five numbers are the
@@ -139,7 +143,7 @@ private:
                 const P c = GeometryFacets::Around(cx, y, cz, r, i, m_sides);
                 build(out, cx + (c.x - cx) * rest, y, cz + (c.z - cz) * rest, r * s, h * s, level - 1);
             }
-            build(out, cx, y + h * rest, cz, r * s, h * s, level - 1);
+            build(out, cx, y + h * s, cz, r * rest, h * rest, level - 1);   // the top: on the corners' apexes
             return;
         }
         const P apex{ cx, y + h, cz };

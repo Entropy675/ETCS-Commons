@@ -4,6 +4,7 @@
 #include "../../../ontology.h"
 #include "KartArms.h"
 
+#include <algorithm>
 #include <cstdint>
 #include <cstdio>
 #include <string>
@@ -106,31 +107,47 @@ namespace KartArena
      * origin, each facet wound to face out. Put at (x, z), turned to `yaw`
      * (as a ramp's), on what it stands on (`base`, a pit's floor or 0).
      *
-     * ITS GROUND IS ITS TOP: every facet facing up is ground, the highest one
-     * over a point -- a pyramid's faces are slopes, a heap's its sides, and
-     * one steeper than a kart can climb is a wall to it (KartBattle's climb
-     * and noseRise), so nothing new is needed to drive on one or to be
-     * stopped by one. What is under an overhang is not ground: a shape is
-     * solid from its top down.
+     * ITS GROUND IS WHERE IT IS SOLID. Over a point, the shape is solid in
+     * spans -- from a facet facing down (a bottom, an overhang's underside)
+     * up to the next facing up (a top) -- and a span's top is ground: a
+     * pyramid's faces are slopes, a heap's its sides, one steeper than a kart
+     * can climb a wall to it (KartBattle's climb and noseRise), so nothing new
+     * is needed to drive on one or to be stopped by one. WHAT IS UNDER AN
+     * OVERHANG IS ROOM (ShapeUnder): a kart below a span's bottom with
+     * Headroom() under it drives on beneath it -- through the hole in a
+     * Sierpinski pyramid, under a shell's coil -- as one under a deck does;
+     * with less, the span is a wall. Rising, it goes up through one, as
+     * through a deck. The top of everything (Solid, Top) is still the highest
+     * top: where a spawn or a box on top is put.
+     *
+     * Put at (x, z), turned to `yaw`, stood on what is there less `drop` --
+     * sunk that far, as a shell half in the sand.
      *
      * SCENERY is drawn only, outside the walls (the rim's company), and has
      * no ground at all.
      */
     struct Tri    { Fixed ax, ay, az, bx, by, bz, cx, cy, cz; };
-    struct Face   { Fixed ax, az, bx, bz, cx, cz, y, gx, gz; bool ccw = true; };   // a facet facing up, projected, and its plane: y at (ax, az), rise per unit
+    struct Face   { Fixed ax, az, bx, bz, cx, cz, y, gx, gz; bool ccw = true; };   // a facet facing up (or down), projected, and its plane: y at (ax, az), rise per unit
     struct Shape
     {
         Fixed x, z; int yaw = 0;
         bool scenery = false;
+        Fixed drop;                    // how far below its floor it is put
         std::vector<Tri> local;        // as read, in its own frame
         Fixed sx, cz;                  // derived: the turn (sin yaw, cos yaw)
-        Fixed base;                    // derived: what it stands on
+        Fixed base;                    // derived: what it stands on, less its drop
         std::vector<Tri> world;        // derived: in the arena
-        std::vector<Face> top;         // derived: its ground
+        std::vector<Face> top;         // derived: its facets facing up -- each a span's top
+        std::vector<Face> under;       // derived: ...and down -- each a span's bottom
         Fixed reach;                   // derived: how far out from (x, z) it goes
         Fixed x0, z0, x1, z1;          // derived: its box over the ground
+        // derived: its box in cells kCell a side, each the facets whose
+        // shadow meets it (an under facet's index with kUnder set)
+        int64_t gw = 0, gd = 0;
+        std::vector<std::vector<uint32_t>> grid;
         uint64_t digest = 0;           // of the words read: what a layout's digest says of it
     };
+    static constexpr uint32_t kUnder = 0x80000000u;
     struct Map
     {
         std::string        name;
@@ -286,23 +303,114 @@ namespace KartArena
         for (const Pit& p : m.pits) if (Over(x, z, p.x, p.z, p.w, p.d)) return &p;
         return nullptr;
     }
-    // A shape's ground at a point, and its slope there: the highest of its
+    // A shape's grid: kCell a side over its box (Prepare).
+    inline Fixed Cell() { return F(4); }
+    inline const std::vector<uint32_t>* CellAt(const Shape& s, Fixed x, Fixed z)
+    {
+        if (s.scenery || s.grid.empty() || x < s.x0 || x > s.x1 || z < s.z0 || z > s.z1) return nullptr;
+        const int64_t i = std::min<int64_t>(s.gw - 1, ((x - s.x0) / Cell()).raw >> Fixed::SHIFT);
+        const int64_t k = std::min<int64_t>(s.gd - 1, ((z - s.z0) / Cell()).raw >> Fixed::SHIFT);
+        return &s.grid[static_cast<size_t>(k * s.gw + i)];
+    }
+    // Over a facet's shadow on the ground, edges included -- each edge
+    // function on the facet's own side of it -- and its height there.
+    inline bool FaceOver(const Face& t, Fixed x, Fixed z, Fixed& y)
+    {
+        const Fixed e0 = (t.bx - t.ax) * (z - t.az) - (t.bz - t.az) * (x - t.ax);
+        const Fixed e1 = (t.cx - t.bx) * (z - t.bz) - (t.cz - t.bz) * (x - t.bx);
+        const Fixed e2 = (t.ax - t.cx) * (z - t.cz) - (t.az - t.cz) * (x - t.cx);
+        const bool in = t.ccw ? (e0.raw >= 0 && e1.raw >= 0 && e2.raw >= 0) : (e0.raw <= 0 && e1.raw <= 0 && e2.raw <= 0);
+        if (in) y = t.y + t.gx * (x - t.ax) + t.gz * (z - t.az);
+        return in;
+    }
+    // A shape's top at a point, and its slope there: the highest of its
     // facets facing up over (x, z); false off them.
     inline bool ShapeAt(const Shape& s, Fixed x, Fixed z, Fixed& h, Fixed& gx, Fixed& gz)
     {
-        if (s.scenery || x < s.x0 || x > s.x1 || z < s.z0 || z > s.z1) return false;
+        const std::vector<uint32_t>* cell = CellAt(s, x, z);
+        if (!cell) return false;
         bool on = false;
-        for (const Face& t : s.top)
+        Fixed y;
+        for (uint32_t f : *cell)
         {
-            // Inside the facet's shadow on the ground, edges included: each
-            // edge function on the facet's own side of it.
-            const Fixed e0 = (t.bx - t.ax) * (z - t.az) - (t.bz - t.az) * (x - t.ax);
-            const Fixed e1 = (t.cx - t.bx) * (z - t.bz) - (t.cz - t.bz) * (x - t.bx);
-            const Fixed e2 = (t.ax - t.cx) * (z - t.cz) - (t.az - t.cz) * (x - t.cx);
-            const bool in = t.ccw ? (e0.raw >= 0 && e1.raw >= 0 && e2.raw >= 0) : (e0.raw <= 0 && e1.raw <= 0 && e2.raw <= 0);
-            if (!in) continue;
-            const Fixed y = t.y + t.gx * (x - t.ax) + t.gz * (z - t.az);
-            if (!on || y > h) { h = y; gx = t.gx; gz = t.gz; on = true; }
+            if (f & kUnder) continue;
+            const Face& t = s.top[f];
+            if (FaceOver(t, x, z, y) && (!on || y > h)) { h = y; gx = t.gx; gz = t.gz; on = true; }
+        }
+        return on;
+    }
+    // Room enough under an overhang -- a deck, a shape's -- to drive beneath
+    // it, over the highest ground below it; less is a wall.
+    inline Fixed Headroom() { return F(3, 2); }
+    /*
+     * A SHAPE'S GROUND UNDER SOMETHING whose feet are at `feet` (as Height's):
+     * of the spans the shape is solid in over (x, z), the highest top it is
+     * on -- at or under its feet, within `reach` -- or a span its feet are in
+     * (a slope it is climbing; a wall), or, with reach, one whose bottom is
+     * over it with less than Headroom() between (no room under it). A span
+     * wholly over it with room is a roof, and no ground. A top with nothing
+     * facing down under it (the bottom not met, a facet's edge) is solid from
+     * below. False if nothing of the shape is ground for it.
+     */
+    inline bool ShapeUnder(const Shape& s, Fixed x, Fixed z, Fixed feet, Fixed reach, Fixed& h, Fixed& gx, Fixed& gz)
+    {
+        const std::vector<uint32_t>* cell = CellAt(s, x, z);
+        if (!cell) return false;
+        struct Cross { Fixed y, gx, gz; bool up; };
+        Cross c[96];
+        size_t n = 0;
+        Fixed y;
+        for (uint32_t f : *cell)
+        {
+            const bool up = !(f & kUnder);
+            const Face& t = up ? s.top[f] : s.under[f & ~kUnder];
+            if (n < 96 && FaceOver(t, x, z, y)) c[n++] = Cross{ y, t.gx, t.gz, up };
+        }
+        // Upward, in a total order -- to the slope -- so every runtime's sort,
+        // whatever its library, keeps the same one of two the same height.
+        std::sort(c, c + n, [](const Cross& a, const Cross& b) {
+            if (a.y.raw != b.y.raw) return a.y.raw < b.y.raw;
+            if (a.up != b.up) return !a.up;
+            if (a.gx.raw != b.gx.raw) return a.gx.raw < b.gx.raw;
+            return a.gz.raw < b.gz.raw;
+        });
+        // LEVELS, not facets: what is met within a hair of the same height is
+        // one level -- the facets round a vertex, on a shared edge, a
+        // diagonal's two halves -- that is a bottom, a top, or both (one
+        // solid on another: no way in between). Walking up: a bottom outside
+        // goes in; a top inside comes out, and the span between is solid; a
+        // top met outside is the solid one is in reaching higher (a coil on
+        // itself) -- the last span goes on up to it, or with none below it,
+        // the shape is solid from below.
+        const Fixed tiny = Fixed::FromRaw(Fixed::ONE >> 12);
+        struct Span { Fixed lo, hi, gx, gz; bool floored; };
+        Span sp[48];
+        size_t ns = 0;
+        bool inside = false;
+        Fixed lo;
+        for (size_t i = 0; i < n; )
+        {
+            bool down = false, up = false;
+            Fixed ugx, ugz;
+            const Fixed at = c[i].y;
+            for (; i < n && !(c[i].y - at > tiny); ++i)
+            {
+                if (c[i].up) { if (!up) { ugx = c[i].gx; ugz = c[i].gz; } up = true; }
+                else down = true;
+            }
+            if (down && up) continue;                                   // touching: inside stays in, outside stays out
+            if (down) { if (!inside) { inside = true; lo = at; } continue; }
+            if (inside) { if (ns < 48) sp[ns++] = Span{ lo, at, ugx, ugz, true }; inside = false; }
+            else if (ns > 0) { sp[ns - 1].hi = at; sp[ns - 1].gx = ugx; sp[ns - 1].gz = ugz; }
+            else sp[ns++] = Span{ Fixed::Zero(), at, ugx, ugz, false };
+        }
+        bool on = false;
+        for (size_t k = 0; k < ns; ++k)
+        {
+            const Span& q = sp[k];
+            const bool in = (!q.floored || !(q.lo > feet + tiny)) && feet + tiny < q.hi;
+            const bool low = reach.IsPositive() && q.floored && q.lo > feet + tiny && q.lo < feet + Headroom();
+            if ((in || low || !(q.hi > feet + reach)) && (!on || q.hi > h)) { h = q.hi; gx = q.gx; gz = q.gz; on = true; }
         }
         return on;
     }
@@ -368,10 +476,21 @@ namespace KartArena
     // or the highest deck over the point that it is on or above -- within
     // `reach` below a deck's top it is on it (a ramp's last step up; a fall's
     // last inch), and with no reach (rising) only above it.
+    // A shape's ground is its spans' (ShapeUnder): over an overhang's room the
+    // ground is what is under it.
     inline Fixed Height(const Map& m, Fixed x, Fixed z, Fixed feet, Fixed reach, Fixed* gx_out = nullptr,
                         Fixed* gz_out = nullptr, Surface* what = nullptr)
     {
-        Fixed best = Solid(m, x, z, gx_out, gz_out, what);
+        Fixed best = Solid(m, x, z, gx_out, gz_out, what, false);
+        Fixed h, gx, gz;
+        for (const Shape& s : m.shapes)
+            if (ShapeUnder(s, x, z, feet, reach, h, gx, gz) && h > best)
+            {
+                best = h;
+                if (gx_out) *gx_out = gx;
+                if (gz_out) *gz_out = gz;
+                if (what) *what = OnRamp;
+            }
         for (const Deck& d : m.decks)
             if (d.h > best && d.h <= feet + reach && DeckOver(d, x, z))
             {
@@ -407,8 +526,8 @@ namespace KartArena
         for (Shape& s : m.shapes)
         {
             Turn(s.yaw, s.sx, s.cz);
-            s.base = s.scenery ? Fixed::Zero() : floor(s.x, s.z);
-            s.world.clear(); s.top.clear();
+            s.base = (s.scenery ? Fixed::Zero() : floor(s.x, s.z)) - s.drop;
+            s.world.clear(); s.top.clear(); s.under.clear(); s.grid.clear(); s.gw = s.gd = 0;
             s.reach = Fixed::Zero();
             s.x0 = s.x1 = s.x; s.z0 = s.z1 = s.z;
             auto put = [&s](Fixed lx, Fixed ly, Fixed lz, Fixed& wx, Fixed& wy, Fixed& wz) {
@@ -429,17 +548,40 @@ namespace KartArena
                     s.x0 = Fixed::Min(s.x0, wx[k]); s.x1 = Fixed::Max(s.x1, wx[k]);
                     s.z0 = Fixed::Min(s.z0, wz[k]); s.z1 = Fixed::Max(s.z1, wz[k]);
                 }
-                // Up, and not so near upright its slope is a wall's anyway.
+                // Up (a top) or down (a bottom), and not so near upright that
+                // its slope is a wall's anyway -- a span is between the two.
                 const Fixed ux = w.bx - w.ax, uy = w.by - w.ay, uz = w.bz - w.az;
                 const Fixed vx = w.cx - w.ax, vy = w.cy - w.ay, vz = w.cz - w.az;
                 const Fixed nx = uy * vz - uz * vy, ny = uz * vx - ux * vz, nz = ux * vy - uy * vx;
-                if (!ny.IsPositive() || nx.Abs() > ny * F(50) || nz.Abs() > ny * F(50)) continue;
+                const Fixed ay = ny.Abs();
+                if (ny.IsZero() || nx.Abs() > ay * F(50) || nz.Abs() > ay * F(50)) continue;
                 Face top;
                 top.ax = w.ax; top.az = w.az; top.bx = w.bx; top.bz = w.bz; top.cx = w.cx; top.cz = w.cz;
                 top.y = w.ay; top.gx = -nx / ny; top.gz = -nz / ny;
                 top.ccw = ((w.bx - w.ax) * (w.cz - w.az) - (w.bz - w.az) * (w.cx - w.ax)).raw >= 0;
-                s.top.push_back(top);
+                (ny.IsPositive() ? s.top : s.under).push_back(top);
             }
+            // The grid: each facet listed in every cell its shadow's box meets.
+            if (s.scenery || (s.top.empty() && s.under.empty())) continue;
+            const int64_t kMost = 128;
+            s.gw = std::min<int64_t>(kMost, (((s.x1 - s.x0) / Cell()).raw >> Fixed::SHIFT) + 1);
+            s.gd = std::min<int64_t>(kMost, (((s.z1 - s.z0) / Cell()).raw >> Fixed::SHIFT) + 1);
+            s.grid.assign(static_cast<size_t>(s.gw * s.gd), {});
+            auto cellOf = [&s](Fixed v, Fixed lo, int64_t most) {
+                return std::max<int64_t>(0, std::min<int64_t>(most - 1, ((v - lo) / Cell()).raw >> Fixed::SHIFT));
+            };
+            auto list = [&](const std::vector<Face>& fs, uint32_t mark) {
+                for (size_t f = 0; f < fs.size(); ++f)
+                {
+                    const Face& t = fs[f];
+                    const int64_t i0 = cellOf(Fixed::Min(t.ax, Fixed::Min(t.bx, t.cx)), s.x0, s.gw), i1 = cellOf(Fixed::Max(t.ax, Fixed::Max(t.bx, t.cx)), s.x0, s.gw);
+                    const int64_t k0 = cellOf(Fixed::Min(t.az, Fixed::Min(t.bz, t.cz)), s.z0, s.gd), k1 = cellOf(Fixed::Max(t.az, Fixed::Max(t.bz, t.cz)), s.z0, s.gd);
+                    for (int64_t k = k0; k <= k1; ++k)
+                        for (int64_t i = i0; i <= i1; ++i) s.grid[static_cast<size_t>(k * s.gw + i)].push_back(static_cast<uint32_t>(f) | mark);
+                }
+            };
+            list(s.top, 0);
+            list(s.under, kUnder);
         }
         const Fixed half_root3 = F(3).Sqrt() / F(2);   // where an ellipsoid twice as wide meets the ground
         for (Hill& h : m.hills)
@@ -556,7 +698,6 @@ namespace KartArena
                 if (!molten && Nearest(m, x, z) > BareReach()) each(x, z);
             }
     }
-    inline Fixed Headroom() { return F(3, 2); }       // under a deck, over the highest ground below it
     inline Fixed HillSkirt() { return F(8, 5); }      // of a hill's radius: how far its dome runs on under the ground
     inline std::string Faults(const Map& m)
     {
@@ -689,14 +830,16 @@ namespace KartArena
                 continue;
             }
             if (s.x0 < -Half() || s.x1 > Half() || s.z0 < -Half() || s.z1 > Half()) say("shape", s.x, s.z, "past the walls");
-            bool level = Solid(m, s.x, s.z, nullptr, nullptr, nullptr, false) == s.base;
+            // Its floor: where it stands, before it is sunk.
+            const Fixed floor = s.base + s.drop;
+            bool level = Solid(m, s.x, s.z, nullptr, nullptr, nullptr, false) == floor;
             for (size_t i = 0; i < s.local.size() && level; ++i)
             {
                 const Tri& t = s.local[i];
                 const Tri& w = s.world[i];
-                if (t.ay.IsZero()) level = Solid(m, w.ax, w.az, nullptr, nullptr, nullptr, false) == s.base;
-                if (level && t.by.IsZero()) level = Solid(m, w.bx, w.bz, nullptr, nullptr, nullptr, false) == s.base;
-                if (level && t.cy.IsZero()) level = Solid(m, w.cx, w.cz, nullptr, nullptr, nullptr, false) == s.base;
+                if (t.ay.IsZero()) level = Solid(m, w.ax, w.az, nullptr, nullptr, nullptr, false) == floor;
+                if (level && t.by.IsZero()) level = Solid(m, w.bx, w.bz, nullptr, nullptr, nullptr, false) == floor;
+                if (level && t.cy.IsZero()) level = Solid(m, w.cx, w.cz, nullptr, nullptr, nullptr, false) == floor;
             }
             if (!level) say("shape", s.x, s.z, "not on level ground");
         }

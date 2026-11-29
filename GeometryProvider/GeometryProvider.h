@@ -64,6 +64,16 @@ DEFINE_WORK_FUNC(Seashell, SetParams)
     data >> a >> b >> turns;
     geom_answer(data, "Seashell::SetParams", self.SetParams(a, b, turns));
 }
+// SetForm <pitch> <growth> <flat>: which shell -- the rise a turn in tube radii
+// (0 flat, 2.2 as made, 6 a spire), the mouth over the tip (1 a spring, 4 a
+// whelk), the tube's height over its width (1 round, 0.5 a road on its top).
+DEFINE_WORK_FUNC(Seashell, SetForm)
+{
+    (void)ctx;
+    float pitch = -1, growth = 0, flat = 0;
+    data >> pitch >> growth >> flat;
+    geom_answer(data, "Seashell::SetForm", self.SetForm(pitch, growth, flat));
+}
 // Point <t>: "x y z", the tube's middle t (0 to 1) of the way along.
 DEFINE_WORK_FUNC(Seashell, Point)
 {

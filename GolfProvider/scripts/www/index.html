@@ -282,34 +282,15 @@
   }, 2000);
 })();
 </script>
+<script src="stage_fullscreen.js"></script>
 <script>
   /*
-   * FULLSCREEN THE STAGE, as Paint's page does: the button asks the browser
-   * for the stage; the same button, or Esc, gives it back.
+   * FULLSCREEN THE STAGE (WindowProvider's stage_fullscreen.js, every app
+   * page's): the browser's own where it has it; on an iPhone, which has none
+   * for anything but a video, the stage laid over the page, with a button of
+   * its own to leave by.
    */
-  (function () {
-    const stageEl = document.getElementById('stage'), fsBtn = document.getElementById('fsbtn');
-    if (!stageEl || !fsBtn) return;
-    const fsEl = function () { return document.fullscreenElement || document.webkitFullscreenElement || null; };
-    function syncFs() {
-      const on = fsEl() === stageEl;
-      fsBtn.textContent = on ? 'exit full' : 'fullscreen';
-      fsBtn.setAttribute('aria-pressed', on ? 'true' : 'false');
-    }
-    fsBtn.addEventListener('click', function () {
-      if (fsEl() === stageEl) {
-        const exit = document.exitFullscreen || document.webkitExitFullscreen;
-        if (exit) exit.call(document);
-        return;
-      }
-      const req = stageEl.requestFullscreen || stageEl.webkitRequestFullscreen;
-      if (!req) { console.warn('[etcs] fullscreen is not available in this browser'); return; }
-      Promise.resolve(req.call(stageEl)).catch(function (e) { console.warn('[etcs] fullscreen: ' + e); });
-    });
-    document.addEventListener('fullscreenchange', syncFs);
-    document.addEventListener('webkitfullscreenchange', syncFs);
-    syncFs();
-  })();
+  EtcsStageFullscreen({ stage: document.getElementById('stage'), button: document.getElementById('fsbtn') });
 </script>
 </body>
 </html>

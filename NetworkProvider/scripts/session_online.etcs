@@ -1,0 +1,28 @@
+#!/usr/bin/env etcs
+#IMPORT ACE_ROOT/modules
+# ── THE SITE'S HALL, FOR A RUNTIME WITH NO PAGE ──────────────────────────────
+#
+#     run NetworkProvider/scripts/session_online.etcs online=<Session> peer=<Peer> far=<Lobby> hall=<Lobby>
+#
+# ChessProvider/scripts/chess_hall.etcs, with the words a page fills in kept
+# by `online` instead (NetworkProvider's Session.h): its name, and its hub --
+# the first of its scopes whose hall answers (ETCS_HUBS, this machine's own
+# sites, then anticurrententropy.com: Session.h). `peer` is linked to that hall; `far` becomes the hall's
+# surface (where a host lists itself: Session.Host's <hall>) and `hall` this
+# runtime's copy of the listing (hall.Find searches it; Session.Pick picks
+# from it). The four are made by the caller, so they are its names -- a root
+# script's are the prompt's.
+#
+# With no way to the hub (no network, a site down) the peer's Connect says
+# why in the log and the rest stands: the copy is of an empty hall, and the
+# battle practises alone as before.
+
+requires online [Session]
+requires peer [Peer]
+requires far [Lobby]
+requires hall [Lobby]
+
+online.Hall(@peer)
+far.spawn(NetworkProvider::Remote rhall)
+rhall.Bind(hall @peer)
+detach ChessProvider/scripts/chess_mirror.etcs src=far dst=hall
