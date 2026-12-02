@@ -866,6 +866,10 @@ public:
         noteLocked("the battle differed from the host's -- put right");
     }
     void EndedConcrete() override { noteLocked("the battle is over -- " + m_owner + " closed it"); }
+    // The link to the host was lost, not the battle ended: it heals, and the
+    // battle goes on from where this copy is (TraceBase: ENDED IS SAID).
+    void LostConcrete() override  { noteLocked("the link to " + m_owner + " was lost -- healing it"); }
+    void BackConcrete() override  { noteLocked("back in " + m_owner + "'s battle -- the link healed"); }
     std::string OpeningConcrete() override { return "join"; }
     std::string LeavingConcrete() override { return "leave"; }
     void DiffersConcrete(uint64_t at, const std::string& mine, const std::string& theirs) override

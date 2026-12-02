@@ -6,6 +6,7 @@
 #include <memory>
 #include <mutex>
 #include <set>
+#include <algorithm>
 #include <string>
 #include <vector>
 
@@ -110,6 +111,14 @@ public:
      * cannot listen. The control link is `<url>/host`; each "open <id>" on it
      * is a guest waiting, and dialling `<url>/accept/<id>` becomes that guest's
      * socket.
+     *
+     * THE CONTROL LINK HEALS. A hub holds nothing of a room but who hosts it,
+     * so when the link to it is lost -- the site restarted, a network
+     * dropped -- this room dials `<url>/host` again, the wait between tries
+     * doubling from a second to half a minute, until it hosts there again or
+     * the room goes. Its guests' links went with the hub's; they dial again
+     * too (Peer), and are asked for here as before. A hub that has not yet
+     * seen the old link go refuses the new one, which is one more try.
      */
     bool HostVia(const std::string& url, bool insecure)
     {
@@ -120,19 +129,29 @@ public:
         ETCS_LOG("Room", "hosting through " << url << " (RID:" << getRID() << ")");
         threads_.start([this, fd, url, insecure]()
         {
-            std::string msg;
-            while (!stopping_.load())
+            int ctl = fd;
+            while (true)
             {
-                if (!etcs_ws::wait_fd(fd, POLLIN, 250)) { if (!stopping_.load()) continue; break; }
-                if (!etcs_ws::recv_frame(fd, msg, 5000)) break;
-                if (msg.compare(0, 5, "open ") != 0) continue;
-                std::string e;
-                const int ch = etcs_ws::link_dial(url + "/accept/" + msg.substr(5), insecure, e);
-                if (ch < 0) { ETCS_LOG("Room", "accept: " << e); continue; }
-                AcceptChannel(ch);
+                control(ctl, url, insecure);
+                if (stopping_.load()) return;
+                ETCS_LOG("Room", "lost its control link to " << url << " -- hosting there again.");
+                ctl = -1;
+                int wait_ms = 1000;
+                for (int tries = 1; ctl < 0; ++tries)
+                {
+                    for (int waited = 0; waited < wait_ms; waited += 250)
+                    {
+                        if (stopping_.load()) return;
+                        std::this_thread::sleep_for(std::chrono::milliseconds(250));
+                    }
+                    std::string why;
+                    ctl = etcs_ws::link_dial(url + "/host", insecure, why);
+                    if (ctl >= 0) { ETCS_LOG("Room", "hosting through " << url << " again (try " << tries << ")."); break; }
+                    wait_ms = std::min(wait_ms * 2, 30000);
+                    ETCS_LOG("Room", "hosting through " << url << " (try " << tries << "): " << why
+                             << " -- again in " << wait_ms / 1000 << " s.");
+                }
             }
-            ::close(fd);
-            ETCS_LOG("Room", "control link to " << url << " closed.");
         });
         return true;
     }
@@ -183,6 +202,25 @@ public:
     }
 
 private:
+    // One control link, for as long as it lasts: each guest it says is
+    // waiting is dialled for and taken (AcceptChannel).
+    void control(int fd, const std::string& url, bool insecure)
+    {
+        std::string msg;
+        while (!stopping_.load())
+        {
+            if (!etcs_ws::wait_fd(fd, POLLIN, 250)) { if (!stopping_.load()) continue; break; }
+            if (!etcs_ws::recv_frame(fd, msg, 5000)) break;
+            if (msg.compare(0, 5, "open ") != 0) continue;
+            std::string e;
+            const int ch = etcs_ws::link_dial(url + "/accept/" + msg.substr(5), insecure, e);
+            if (ch < 0) { ETCS_LOG("Room", "accept: " << e); continue; }
+            AcceptChannel(ch);
+        }
+        ::close(fd);
+        ETCS_LOG("Room", "control link to " << url << " closed.");
+    }
+
     void reapLocked()
     {
         for (auto it = edges_.begin(); it != edges_.end(); )

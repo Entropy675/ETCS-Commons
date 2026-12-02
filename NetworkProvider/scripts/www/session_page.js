@@ -401,6 +401,42 @@ window.EtcsSessionPage = function (cfg) {
     setTimeout(practise, 300);
   }
   function linkFor(id, owner) { return window.location.origin + window.location.pathname + '?s=' + id + '&owner=' + encodeURIComponent(owner); }
+  /*
+   * A HEAL'S RELOAD RESUMES (heal_page, core/CommandExecutor.h): the runtime
+   * runs again what this page had it run -- the hall, the host or the join --
+   * so the page takes back what it knew of them, and does not do them again.
+   * Kept for the tab as it changes; taken back only on a resume.
+   */
+  const SESSION_KEY = 'etcs-page-session';
+  // Read as the page loads: the loader takes the mark when its main() runs.
+  const PAGE_RESUMING = (function () {
+    try { return sessionStorage.getItem('etcs-resume') === '1'; }
+    catch (e) { console.warn('etcs: this tab keeps no session storage, so a healed page starts fresh (' + e + ')'); return false; }
+  })();
+  let sessionSaid = '';
+  function keepSession() {
+    const now = JSON.stringify({ n: session.n, mode: session.mode, id: session.id, owner: session.owner,
+                                 hallN: session.hallN, hallUp: session.hallUp, landed: landed, seq: templateSeq });
+    if (now === sessionSaid) return;
+    sessionSaid = now;
+    try { sessionStorage.setItem(SESSION_KEY, now); }
+    catch (e) { console.warn('etcs: the page session was not kept for a heal (' + e + ')'); }
+  }
+  function takeSessionBack() {
+    let kept = null;
+    try { if (PAGE_RESUMING) kept = JSON.parse(sessionStorage.getItem(SESSION_KEY) || 'null'); }
+    catch (e) { console.warn('etcs: the kept page session could not be read back; starting fresh (' + e + ')'); }
+    if (!kept) return;
+    session.n = kept.n || 0; session.mode = kept.mode || null; session.id = kept.id || null; session.owner = kept.owner || null;
+    session.hallN = kept.hallN || 0; session.hallUp = !!kept.hallUp; landed = !!kept.landed; templateSeq = kept.seq || 0;
+    if (session.mode) {
+      session.tick = setInterval(beat, 1000);
+      hostBtn.classList.add('hidden'); leaveBtn.classList.remove('hidden');
+      if (session.mode === 'hosting') { linkEl.textContent = linkFor(session.id, session.owner); linkEl.classList.remove('hidden'); }
+    }
+    log('[etcs] resuming: ' + (session.mode === 'hosting' ? 'hosting ' + session.id : session.mode === 'joined'
+        ? 'in ' + session.owner + "'s " + NOUN : 'in the hall') + '\n', 'ok');
+  }
   hostBtn.addEventListener('click', host);
   leaveBtn.addEventListener('click', leave);
   linkEl.addEventListener('click', function () {
@@ -725,7 +761,12 @@ window.EtcsSessionPage = function (cfg) {
   // the hall's first listing before deciding there is none.
   let hallSince = 0;
   function startPolling() {
+    takeSessionBack();
     setInterval(function () {
+      keepSession();
+      // Out of a session the game is practised alone -- after a resume too,
+      // where the hall came back without openHall.
+      if (session.hallUp && !session.mode && !session.practising && runtimeUp() && nameLive(GAME)) practise();
       if (!session.hallUp) openHall();
       else if (!hallSince) hallSince = Date.now();
       else if (!landed && Date.now() - hallSince > 8000) { if (findWorks) landFromFind(); else landFromQuery(shownHall); }

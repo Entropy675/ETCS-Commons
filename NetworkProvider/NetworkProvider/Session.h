@@ -7,7 +7,9 @@
 #include "Remote.h"
 #include "Room.h"
 
+#include <atomic>
 #include <cstdint>
+#include <memory>
 #include <cstdio>
 #include <mutex>
 #include <cstdlib>
@@ -147,6 +149,7 @@ public:
         {
             if (!p->Connect(h.url + "/hall", h.insecure)) continue;
             { std::lock_guard<std::mutex> lock(mu_); hub_ = h.url; insecure_ = h.insecure; }
+            watchHall(peer, p);
             ETCS_LOG("Session", "the hall at " << h.url);
             return "ok " + h.url;
         }
@@ -164,6 +167,7 @@ public:
         const std::string me = name(), id = mintId();
         r->SetName(me);
         tell(game, "Host", me + " " + std::to_string(hall) + " " + id, ctx);
+        { std::lock_guard<std::mutex> lock(mu_); hosting_ = game; }
         const std::string url = hub() + "/" + id;
         if (!r->HostVia(url, insecure())) return "refused: could not host through " + url;
         { std::lock_guard<std::mutex> lock(mu_); id_ = id; owner_ = me; }
@@ -229,8 +233,11 @@ public:
         return name_ + " " + hub_ + " " + (id_.empty() ? "-" : id_) + " " + (owner_.empty() ? "-" : owner_);
     }
 
+    ~Session() { alive_->store(false); }   // a callback left on a Peer finds it gone
+
     bool DeleteConcrete() override
     {
+        unwatchHall();
         std::string key = getSourceModule().toString() + ":" + getSourceTag().toString();
         return ETCS::DestroyEvent{ key.c_str(), this }();
     }
@@ -297,7 +304,39 @@ private:
         return out;
     }
 
+    /*
+     * THE HALL FORGETS A LOST LINK'S LINES (Lobby, EdgeWatch), so when the
+     * hall's Peer links again the game this runtime hosts says its line
+     * again (Present::Reannounce) -- its own words, on the healed link.
+     */
+    void watchHall(ETCS::RID peer, Peer* p)
+    {
+        unwatchHall();
+        const int k = p->onRelinked([this, alive = alive_]()
+        {
+            if (!alive->load()) return;
+            ETCS::RID game;
+            { std::lock_guard<std::mutex> lock(mu_); game = hosting_; }
+            ETCS::Entity* e = entity(game);
+            void* pr = e ? e->getInterfacePointer(ETCS::Buffer("Present")) : nullptr;
+            if (!pr) return;
+            static_cast<Present_*>(pr)->Reannounce();
+            ETCS_LOG("Session", "the hall linked again: '" << name() << "' listed there again.");
+        });
+        std::lock_guard<std::mutex> lock(mu_);
+        hall_peer_ = peer; hall_watch_ = k;
+    }
+    void unwatchHall()
+    {
+        ETCS::RID peer; int k;
+        { std::lock_guard<std::mutex> lock(mu_); peer = hall_peer_; k = hall_watch_; hall_peer_ = 0; hall_watch_ = 0; }
+        if (Peer* p = peer ? as<Peer>(peer) : nullptr) p->forgetRelinked(k);
+    }
+
     std::mutex  mu_;
+    ETCS::RID   hall_peer_ = 0, hosting_ = 0;    // the hall's Peer (watched), the game hosted
+    int         hall_watch_ = 0;
+    std::shared_ptr<std::atomic<bool>> alive_ = std::make_shared<std::atomic<bool>>(true);
     std::vector<Scope> hubs_;          // the scopes, nearest first (Hall tries them in order)
     std::string hub_ = kSiteHub;       // ...the one in use
     bool        insecure_ = false;

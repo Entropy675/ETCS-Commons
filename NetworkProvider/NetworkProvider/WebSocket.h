@@ -346,6 +346,35 @@ public:
     static Pumps& get() { static Pumps p; return p; }
     const std::atomic<bool>& stopping() const { return stop_; }
 
+    /*
+     * WHAT EVERY LINK LOOP HEARS. A link is not a call, so no caller's context
+     * reaches it: its loops heard only their own stop -- LinkHub's, an Edge's
+     * -- and those are raised by ~LinkHub and Edge::stop, which an exit does
+     * not reach before static destruction joins the threads here. The root's
+     * terminate was raised and nothing on a link could see it.
+     *
+     * Two levels, terminate only: this module's exit (raised below, before the
+     * join), then the process's (the root's terminate -- SIGTERM). Interrupt is
+     * not chained, on purpose: a REPL Ctrl+C is a pulse that ends one action
+     * and is cleared (CommandExecutor.h), and must not drop every link.
+     *
+     * Never freed: read by the threads joined here and by Edges the arena
+     * destroys after this, so it outlives static destruction.
+     */
+    static const ETCS::SignalContext& links()
+    {
+        static const ETCS::SignalContext* c = []()
+        {
+            auto* process = new ETCS::SignalContext();
+            process->terminate = ETCS::RootSignalContext().terminate;
+            auto* module = new ETCS::SignalContext();
+            module->terminate = new ETCS::SignalFlag{ 0 };
+            module->setParent(process);
+            return module;
+        }();
+        return *c;
+    }
+
     void start(std::function<void()> body)
     {
         std::lock_guard<std::mutex> lock(mu_);
@@ -356,6 +385,7 @@ public:
     ~Pumps()
     {
         stop_.store(true);
+        links().terminate->store(1, std::memory_order_release);
         std::lock_guard<std::mutex> lock(mu_);
         for (auto& t : threads_) if (t.th.joinable()) t.th.join();
     }
@@ -701,11 +731,13 @@ private:
     std::chrono::steady_clock::time_point last_rx_, last_ping_;
 };
 
-// Moves bytes both ways until either end finishes or `stop` is raised.
+// Moves bytes both ways until either end finishes, `stop` is raised, or the
+// links are terminated (Pumps::links).
 inline void pump(End& a, End& b, const std::atomic<bool>& stop)
 {
     std::string buf;
-    while (!stop.load(std::memory_order_acquire))
+    const ETCS::SignalContext& links = Pumps::links();
+    while (!stop.load(std::memory_order_acquire) && !links.isTerminated())
     {
         pollfd p[2] = { { a.fd(), POLLIN, 0 }, { b.fd(), POLLIN, 0 } };
         const int r = ::poll(p, 2, 250);

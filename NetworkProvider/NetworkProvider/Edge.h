@@ -493,7 +493,10 @@ inline std::string describe(const ETCS::Peer& p)
                                             : p.guild ? "registered, of this loader's guild" : "registered elsewhere");
 }
 
-inline bool hello_dial(int fd, const std::string& my_name, Link& link, std::string* why = nullptr)
+// `parted_out`: the link was refused because the two run in different epochs
+// (either side may say so) -- not a link to retry, but a loader to heal.
+inline bool hello_dial(int fd, const std::string& my_name, Link& link, std::string* why = nullptr,
+                       bool* parted_out = nullptr)
 {
     std::string w, word, err;
     uint8_t far_x[32], t[32];
@@ -503,7 +506,12 @@ inline bool hello_dial(int fd, const std::string& my_name, Link& link, std::stri
     if (!etcs_ws::send_frame(fd, Writer().u8('H').u8(3).str(my_name).raw(reinterpret_cast<const char*>(x.pub), 32).s)
         || !etcs_ws::recv_frame(fd, w, etcs_ws::kLive) || w.empty()) return false;
     Reader r(w, 1);
-    if (w[0] == 'N') return fail(r.str());
+    if (w[0] == 'N')
+    {
+        const std::string no = r.str();
+        if (parted_out) *parted_out = no.find("another epoch") != std::string::npos;
+        return fail(no);
+    }
     if (w[0] != 'W') return false;
     link.far_name = r.str();
     r.bytes(far_x, 32);
@@ -515,12 +523,19 @@ inline bool hello_dial(int fd, const std::string& my_name, Link& link, std::stri
     {
         std::string unsaid;
         if (parted && hello::vouch('d', t, word, unsaid)) etcs_ws::send_frame(fd, Writer().u8('P').str(word).s);
+        if (parted_out) *parted_out = parted;
         return fail(err);
     }
     if (!hello::vouch('d', t, word, err)) return fail("this loader would not vouch for the link: " + err);
     if (!etcs_ws::send_frame(fd, Writer().u8('P').str(word).s) || !etcs_ws::recv_frame(fd, w, 10000) || w.empty())
         return fail("'" + link.far_name + "' did not answer this side's word");
-    if (w[0] == 'N') { Reader n(w, 1); return fail(n.str()); }
+    if (w[0] == 'N')
+    {
+        Reader n(w, 1);
+        const std::string no = n.str();
+        if (parted_out) *parted_out = no.find("another epoch") != std::string::npos;
+        return fail(no);
+    }
     if (w[0] != 'K') return false;
     if (!hello::keys(true, x.secret, far_x, t, link)) return fail("the exchange gave no secret");
     return true;
@@ -571,6 +586,7 @@ public:
         std::memcpy(key_out_, link.out, 32);
         std::memcpy(key_in_, link.in, 32);
         ctx_.interrupt = &stop_;
+        ctx_.setParent(&etcs_ws::Pumps::links());   // what ends every link ends this one
         ctx_.peer = far_;
         out_.bindContext(ctx_);
         in_.bindContext(ctx_);
@@ -592,8 +608,21 @@ public:
 
     // Ends the reader, every channel and every half this side was running
     // for the far one, and waits for all of them.
+    /*
+     * WHAT WAS WRITTEN IS SENT. A local producer's bytes already in its pipe
+     * -- a trace's `end`, say, written just before its room went -- are
+     * forwarded before the socket closes (pumpOut drains once `closing_` is
+     * up), as a finishing pump forwards what its end delivered (WebSocket.h).
+     * Only then is the link stopped, so a link stopped here is told apart, on
+     * the far side, from one that was lost.
+     */
     void stop()
     {
+        closing_.store(true, std::memory_order_release);
+        {
+            std::unique_lock<std::mutex> lock(drain_mu_);
+            drain_cv_.wait_for(lock, std::chrono::seconds(2), [&] { return draining_ == 0 || stop_.load(); });
+        }
         stop_.store(1, std::memory_order_release);
         ::shutdown(fd_, SHUT_RDWR);
         {
@@ -990,10 +1019,18 @@ private:
     {
         char buf[kChunk];
         bool eof = false;
+        { std::lock_guard<std::mutex> lock(drain_mu_); ++draining_; }
+        struct Done
+        {
+            Edge& e;
+            ~Done() { { std::lock_guard<std::mutex> lock(e.drain_mu_); --e.draining_; } e.drain_cv_.notify_all(); }
+        } done{ *this };
         while (!c->dead.load() && !stop_.load())
         {
+            // Closing: what is in the pipe now goes, then this pump is done.
+            const bool closing = closing_.load(std::memory_order_acquire);
             pollfd p{ c->fd, POLLIN, 0 };
-            if (::poll(&p, 1, 100) <= 0) continue;
+            if (::poll(&p, 1, closing ? 0 : 100) <= 0) { if (closing) break; continue; }
             const ssize_t n = ::read(c->fd, buf, sizeof buf);
             if (n > 0) { if (!send(Writer().u8('D').u32(c->id).raw(buf, static_cast<size_t>(n)).s)) break; continue; }
             if (n == 0) { eof = true; break; }
@@ -1046,6 +1083,10 @@ private:
     ETCS::MirrorBuffer  out_, in_;
     std::mutex          send_mu_;
     std::atomic<bool>   open_{ true };      // until the reader ends
+    std::atomic<bool>   closing_{ false };  // stop() asked: local producers drain, then end (pumpOut)
+    std::mutex          drain_mu_;
+    std::condition_variable drain_cv_;
+    int                 draining_ = 0;      // pumpOuts still running
     Pending             pending_;
     Threads             threads_;
     std::mutex          ch_mu_;
