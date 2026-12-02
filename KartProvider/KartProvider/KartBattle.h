@@ -622,6 +622,20 @@ public:
     }
     // A slick of the pool: as an arc's, a node and its own mesh -- the oil
     // laid over the ground it was spilled on (drapeLocked).
+    // A slick's flames: two nodes and their meshes, the blue and the orange, for the
+    // slick node added last (kart_slick.etcs). Drawn only.
+    void AddSlickFlames(ETCS::RID blue, ETCS::RID blue_mesh, ETCS::RID orange, ETCS::RID orange_mesh)
+    {
+        std::lock_guard<std::mutex> g(m_mu);
+        if (m_slick_nodes.empty()) return;
+        m_flames.resize(m_slick_nodes.size());
+        m_flames.back() = { { blue, blue_mesh }, { orange, orange_mesh } };
+        verb(blue, "SetColor", "0.25, 0.5, 1.0, 0.55");
+        verb(blue, "SetGlow", "0.9");
+        verb(orange, "SetColor", "1.0, 0.55, 0.15, 0.85");
+        verb(orange, "SetGlow", "1.0");
+        parkNode(blue); parkNode(orange);
+    }
     void AddSlickNode(ETCS::RID node, ETCS::RID mesh)
     {
         std::lock_guard<std::mutex> g(m_mu);
@@ -680,10 +694,36 @@ public:
     void AddSparkNode(ETCS::RID r)  { std::lock_guard<std::mutex> g(m_mu); m_spark_nodes.push_back(r); parkNode(r); traceNode(r); }
     // The next of the fire's meshes, empty: the trees are baked into it (meshFireLocked).
     void AddFireMesh(ETCS::RID r)   { std::lock_guard<std::mutex> g(m_mu); m_fire_meshes.push_back(r); meshFireLocked(m_fire_meshes.size() - 1); }
+    // The tree the fires are grown by (GeometryProvider::Branching): made to the fire's
+    // form here, and the lobby's fire grown at once.
+    void AddFireTree(ETCS::RID r)
+    {
+        std::lock_guard<std::mutex> g(m_mu);
+        if (!r) return;
+        m_fire_tree = r;
+        verb(r, "Create", std::to_string(kFireBranches) + " " + std::to_string(kFireSteps));
+        bakeFiresLocked(ETCS::EpochSeed() ^ 0xF17E5EEDull);
+    }
     // The next shell's own mesh, empty: a burst's tree, bent to its ground, is copied into it (bentCopyLocked).
     void AddBurstMesh(ETCS::RID r)  { std::lock_guard<std::mutex> g(m_mu); m_burst_meshes.push_back(r); }
     // "<tree> <turn degrees> <bends> <steps> <cut> <cut unbent>": the latest burst's tree, for a test.
     std::string LastBurst()         { std::lock_guard<std::mutex> g(m_mu); return m_last_burst.empty() ? std::string("-") : m_last_burst; }
+    // The slicks on the ground, a line each: "<x> <z> <reach> <heat> <lit tick, -1 not lit>
+    // <lit x> <lit z> <flash heat>" -- its heat against what lights it (THE OIL'S FIRE).
+    // "-" when there are none.
+    std::string Slicks()
+    {
+        std::lock_guard<std::mutex> g(m_mu);
+        std::string out;
+        for (const Shot& s : m_shots)
+        {
+            if (s.kind != KartArms::OilShot) continue;
+            out += fmt3(s.x.ToFloat()) + " " + fmt3(s.z.ToFloat()) + " " + fmt3(s.reach.ToFloat()) + " " + fmt3(s.heat.ToFloat()) + " "
+                 + std::to_string(s.lit) + " " + fmt3((s.x + s.lx).ToFloat()) + " " + fmt3((s.z + s.lz).ToFloat()) + " "
+                 + fmt3((oilMassOf(s) * oilFlash()).ToFloat()) + "\n";
+        }
+        return out.empty() ? std::string("-") : out;
+    }
     void AddSmokeNode(ETCS::RID r)  { std::lock_guard<std::mutex> g(m_mu); m_smoke_nodes.push_back(r); parkNode(r); traceNode(r); }
     // The weapons' effects (fxLocked's comment): a ball each, and a ring with the mesh this battle bakes for it.
     void AddFxNode(ETCS::RID r)     { std::lock_guard<std::mutex> g(m_mu); m_fx_nodes.push_back(r); m_fx_busy.push_back(false); parkNode(r); traceNode(r); }
@@ -1517,6 +1557,13 @@ private:
         int fx = -1, ring = -1, slick = -1;        // a slick's node (flat, or draped), a shockwave's: drawn, not state
         Fixed reach;                               // a slick's: how far out it is oil
         Fixed bed;                                 // a slick's: the ground at its middle
+        // A slick's fire (THE OIL'S FIRE): the heat it holds, the tick it lit at (-1 not
+        // lit) and where, off its middle -- state, in the hash. When its flames were
+        // last drawn: drawn, not state.
+        Fixed heat;
+        int64_t lit = -1;
+        Fixed lx, lz;
+        int64_t flamed = -1;
         int cloud[kSmokePuffs];                    // a smoke's ring of puffs: drawn, not state
         Shot() { for (int& c : cloud) c = -1; }
     };
@@ -1593,6 +1640,15 @@ private:
         std::string shape = "box", material = "-";
         Fixed x, y, z, hx, hy, hz, r, g, b, a, qw = Fixed::One(), qx, qy, qz;
     };
+    // A modeller's part at the karts' scale: kept as said (a full-sized kart's
+    // metres), taken at kartScale() where it is measured, drawn or pictured.
+    static VPart atScale(const VPart& p)
+    {
+        VPart s = p;
+        s.x = p.x * kartScale(); s.y = p.y * kartScale(); s.z = p.z * kartScale();
+        s.hx = p.hx * kartScale(); s.hy = p.hy * kartScale(); s.hz = p.hz * kartScale();
+        return s;
+    }
     struct PartShape { std::string name; ETCS::RID mesh = 0; Fixed fill; };   // AddPartShape
     struct Material { std::string name; Fixed density; };                     // AddMaterial
     /*
@@ -3084,6 +3140,8 @@ private:
                     if (s.kind == HomingShot) { homeLocked(s); if (s.life % 4 == 0) wispLocked(s.x, s.y, s.z); }
                     const Fixed was_x = s.x, was_y = s.y, was_z = s.z;
                     s.x += s.vx * dt(); s.y += s.vy * dt(); s.z += s.vz * dt();
+                    // A rocket's flame, low over a slick, lights it.
+                    if (s.kind == RocketShot || s.kind == HomingShot) igniteNearLocked(s.x, s.y, s.z, F(1, 2));
                     const int hit = kartAt(s.x, s.y, s.z, s.owner, F(25, 100));
                     const bool wall = solidAt(s.x, s.y, s.z, F(2, 10));
                     const bool ground = s.y < groundAt(s.x, s.z, s.y) + (s.kind == BombShot ? F(3, 10) : F(5, 100));
@@ -3109,15 +3167,19 @@ private:
                         verb(m_shot_nodes[s.node], "SetColor", (s.life / 10) % 2 ? "1.0, 0.9, 0.2, 1.0" : "0.55, 0.08, 0.08, 1.0");
                     break;
                 case OilShot:
+                {
                     // On each tyre that touches it, whoever's -- the kart that
                     // dropped it too, once it has left it (`armed` while it has
-                    // not): a kart is oiled on as many tyres as are on it.
+                    // not): a kart is oiled on as many tyres as are on oil, hurt
+                    // on any that are on fire, and a burnt point is clean ground.
+                    Fixed took = Fixed::Zero(), most = Fixed::Zero(), hx = s.x, hz = s.z;
                     for (size_t j = 0; j < m_slots.size(); ++j)
                     {
                         Slot& o = m_slots[j];
                         if (!alive(o) || o.air) continue;
                         bool on = false;
                         int hit[4] = { 0, 0, 0, 0 };
+                        Fixed px[4], pz[4];
                         for (int t = 0; t < 4; ++t)
                         {
                             Fixed tx, ty, tz;
@@ -3126,12 +3188,54 @@ private:
                             Fixed at;
                             hit[t] = Fixed::Length(tx - s.x, Fixed::Zero(), tz - s.z) <= s.reach && slickOver(s, tx, tz, at)
                                   && (ty - (at + s.y - s.bed)).Abs() < F(1);
+                            px[t] = tx; pz[t] = tz;
                             on = on || hit[t];
                         }
                         if (static_cast<int>(j) == s.owner && s.armed) { if (!on) s.armed = 0; continue; }
-                        for (int t = 0; t < 4; ++t) if (hit[t]) o.oil[t] = kSlipTicks;
+                        Causal_* k = causal(o.body);
+                        const Fixed quarter = k ? k->MassUnder() / F(4) : Fixed::One();
+                        bool burnt = false;
+                        for (int t = 0; t < 4; ++t)
+                        {
+                            if (!hit[t]) continue;
+                            const int st = oilStateLocked(s, px[t], pz[t]);
+                            if (st == 2) continue;
+                            o.oil[t] = kSlipTicks;
+                            Causal_* w = causal(o.wheels[t]);
+                            if (st == 1)
+                            {
+                                burnt = true;
+                                if (w) { OrderVector h; h.energy = burnHeats() * quarter; w->AbsorbUnder(h); }
+                                continue;
+                            }
+                            // What this tyre shed this tick (its heat before the
+                            // interaction, less its heat now), a share into the oil,
+                            // out of the body it went to.
+                            if (!w || !k) continue;
+                            const Fixed shed = o.tyre_heat[t] - w->Order4().Heat();
+                            if (!shed.IsPositive()) continue;
+                            Fixed q = shed * oilTakes();
+                            {
+                                std::lock_guard<std::recursive_mutex> lk(k->TreeMutex());
+                                OrderVector& r = k->RowsUnder();
+                                q = Fixed::Min(q, r.Heat());
+                                r.energy -= q;
+                                k->RowsWritten();
+                            }
+                            took += q;
+                            if (q > most) { most = q; hx = px[t]; hz = pz[t]; }
+                        }
+                        if (burnt && m_tick % kBurnHurtEvery == 0) damageLocked(j, s.owner, kBurnHurt, "a burning slick");
                     }
-                    if (s.life <= 0) gone = true;
+                    s.heat += took;
+                    s.heat -= s.heat * oilCools();
+                    if (s.lit < 0 && s.heat >= oilMassOf(s) * oilFlash()) igniteLocked(s, hx, hz);
+                    if (s.lit >= 0)
+                    {
+                        if (static_cast<int64_t>(m_tick) >= burntOutLocked(s)) gone = true;
+                        else flamesLocked(s);
+                    }
+                    else if (s.life <= 0) gone = true;
                     else if ((s.life == 20 || s.life == 10) && s.fx >= 0)   // drying up
                         dressLocked(m_fx_nodes[s.fx], slickSize(s.reach.ToFloat() * s.life / 30.0f), kOilColour, 0.0f, 0.0f);
                     else if ((s.life == 20 || s.life == 10) && s.slick >= 0)
@@ -3140,6 +3244,7 @@ private:
                         verb(m_slick_nodes[s.slick].node, "Create", f + ", 1, " + f);
                     }
                     break;
+                }
                 case SmokeShot:
                     if (s.life <= 0) gone = true;
                     else smokeRingLocked(s);
@@ -3314,6 +3419,77 @@ private:
         if (n < 0 || n >= static_cast<int>(m_slick_busy.size())) return;
         m_slick_busy[n] = false;
         parkNode(m_slick_nodes[n].node);
+        if (n < static_cast<int>(m_flames.size()) && m_flames[n].blue.node)
+        {
+            parkNode(m_flames[n].blue.node); parkNode(m_flames[n].orange.node);
+        }
+    }
+    /*
+     * A SLICK'S FLAMES (drawn only): where it is burning now, as its schedule says
+     * (litAtLocked) -- the band between the circle the front has reached and the one
+     * burnt out behind it, about the point it lit, kept to the slick's own disc -- a
+     * thin blue sheet over the oil, and orange at its edges: the front running out,
+     * and the slick's own rim where the band meets it. Each mesh a ring of
+     * kFlameAround quads, its points at the ground under them; made again every
+     * kFlameEvery ticks while it burns. A drop, too small to drape, glows orange.
+     */
+    static constexpr int kFlameAround = 32, kFlameEvery = 3;
+    void flamesLocked(Shot& s)
+    {
+        if (s.lit < 0) return;
+        if (s.flamed >= 0 && static_cast<int64_t>(m_tick) - s.flamed < kFlameEvery) return;
+        s.flamed = static_cast<int64_t>(m_tick);
+        if (s.slick < 0 || s.slick >= static_cast<int>(m_flames.size()) || !m_flames[s.slick].blue.node)
+        {
+            if (s.fx >= 0) dressLocked(m_fx_nodes[s.fx], slickSize(s.reach.ToFloat()), "1.0, 0.55, 0.15, 0.85", 1.0f, 0.0f);
+            return;
+        }
+        const Flames& f = m_flames[s.slick];
+        const float age = static_cast<float>(static_cast<int64_t>(m_tick) - s.lit) / kHz;
+        const float front = flameFront().ToFloat();
+        const float outer = age * front, inner = std::max(0.0f, (age - static_cast<float>(kBurnTicks) / kHz) * front);
+        const float edge = 0.7f;   // the orange band's width, at the front
+        const float cx = s.lx.ToFloat(), cz = s.lz.ToFloat(), reach = s.reach.ToFloat();
+        // A point of the band about the lit point, kept to the slick's disc, at the ground under it.
+        auto at = [&](float rad, float ang, float lift, float& x, float& y, float& z) {
+            x = cx + rad * std::sin(ang); z = cz + rad * std::cos(ang);
+            const float d = std::sqrt(x * x + z * z);
+            if (d > reach && d > 1e-4f) { x *= reach / d; z *= reach / d; }
+            Fixed g;
+            const bool on = slickOver(s, s.x + Fixed::From(x), s.z + Fixed::From(z), g);
+            y = (on ? (g - s.bed).ToFloat() : 0.0f) + slickLift() + lift;
+        };
+        auto ring = [&](ETCS::RID mesh, float a, float b, float lift) {
+            verb(mesh, "Clear", "");
+            if (!(b > a + 0.01f)) return;
+            for (int k = 0; k <= kFlameAround; ++k)
+            {
+                const float ang = 6.2831853f * static_cast<float>(k) / kFlameAround;
+                float x, y, z;
+                at(a, ang, lift, x, y, z);
+                verb(mesh, "AddVertex", fmt3(x) + ", " + fmt3(y) + ", " + fmt3(z) + ", 0, 1, 0");
+                at(b, ang, lift, x, y, z);
+                verb(mesh, "AddVertex", fmt3(x) + ", " + fmt3(y) + ", " + fmt3(z) + ", 0, 1, 0");
+            }
+            for (int k = 0; k < kFlameAround; ++k)
+            {
+                const int i0 = 2 * k, o0 = 2 * k + 1, i1 = 2 * k + 2, o1 = 2 * k + 3;
+                verb(mesh, "AddTriangle", std::to_string(i0) + ", " + std::to_string(i1) + ", " + std::to_string(o0));
+                verb(mesh, "AddTriangle", std::to_string(o0) + ", " + std::to_string(i1) + ", " + std::to_string(o1));
+            }
+        };
+        const float split = std::max(inner, outer - edge);
+        ring(f.blue.mesh, inner, split, 0.04f);
+        // Orange at the front, and at the slick's rim within the burning band: the
+        // rim is where the band's points are kept to the disc, so a band out past
+        // the rim lies along it.
+        ring(f.orange.mesh, split, outer, 0.07f);
+        for (const MeshNode* n : { &f.blue, &f.orange })
+        {
+            poseNode(n->node, s.x, s.y, s.z, 0, Fixed::Zero(), Fixed::One());
+            verb(n->node, "Create", "1, 1, 1");
+            verb(n->node, "SetVisible", "1");
+        }
     }
     void freeRing(int n) { if (n >= 0 && n < static_cast<int>(m_ring_busy.size())) { m_ring_busy[n] = false; undressLocked(m_ring_nodes[n]); } }
     static std::string slickSize(float reach) { const std::string d = fmt1(2.0f * reach); return d + ", 0.08, " + d; }
@@ -3351,6 +3527,67 @@ private:
     // (slickStep) of the ground the slick lies on -- so where it is drawn
     // (drapeLocked) is where it oils.
     static Fixed slickStep() { return F(1); }
+    /*
+     * THE OIL'S FIRE. A slick holds heat over its mass -- its area at oilPerArea(),
+     * in a quarter-kart's units, as a tyre's heat is reckoned (markOf) -- and lights
+     * when that is oilFlash() a unit of it: hot is a temperature, the unordered
+     * energy over what holds it. A tyre on it gives it oilTakes() of what the tyre
+     * shed that tick, out of the kart's body that shed would have warmed, so nothing
+     * is made: a long spin on the slick heats it until it lights. It cools by
+     * oilCools() of its heat a tick. Fire lights it outright: a burst whose tree
+     * reaches it (reachedBy, the burst's own measure of its energy at a place), a
+     * rocket low over it.
+     *
+     * LIT, ITS BURNING IS DECIDED: from the point it lit, the fire runs out over it at
+     * flameFront() and each point burns kBurnTicks -- so a point's lighting and its
+     * going out are ticks known the moment it lights (litAtLocked), the same on every
+     * runtime, and the slick is gone when its farthest point is burnt (burntOutLocked),
+     * a few seconds where unlit it lies twelve. A tyre on a burning point is hurt and
+     * heated; on a burnt one it is on clean ground.
+     */
+    static Fixed oilPerArea()  { return F(1, 20); }
+    static Fixed oilFlash()    { return F(1, 2); }
+    static Fixed oilTakes()    { return F(1, 2); }
+    static Fixed oilCools()    { return F(1, 100); }
+    static Fixed flameFront()  { return F(12); }
+    static constexpr int kBurnTicks = 3 * kHz;
+    static constexpr int kBurnHurtEvery = 5, kBurnHurt = 1;   // 10 a second on fire
+    static Fixed burnHeats()   { return F(1, 10); }   // into a tyre on a burning point, a tick, of a quarter-kart
+    static Fixed oilMassOf(const Shot& s) { return Fixed::Pi() * s.reach * s.reach * oilPerArea(); }
+    int64_t litAtLocked(const Shot& s, Fixed x, Fixed z) const
+    {
+        if (s.lit < 0) return -1;
+        const Fixed d = Fixed::Length(x - (s.x + s.lx), Fixed::Zero(), z - (s.z + s.lz));
+        return s.lit + static_cast<int64_t>((d * F(kHz) / flameFront()).ToInt());
+    }
+    // A point of a slick: 0 oil, 1 burning, 2 burnt clean.
+    int oilStateLocked(const Shot& s, Fixed x, Fixed z) const
+    {
+        const int64_t at = litAtLocked(s, x, z);
+        if (at < 0 || static_cast<int64_t>(m_tick) < at) return 0;
+        return static_cast<int64_t>(m_tick) < at + kBurnTicks ? 1 : 2;
+    }
+    int64_t burntOutLocked(const Shot& s) const
+    {
+        const Fixed far = Fixed::Length(s.lx, Fixed::Zero(), s.lz) + s.reach;
+        return s.lit + static_cast<int64_t>((far * F(kHz) / flameFront()).ToInt()) + kBurnTicks;
+    }
+    void igniteLocked(Shot& s, Fixed x, Fixed z)
+    {
+        if (s.lit >= 0) return;
+        Fixed dx = x - s.x, dz = z - s.z;
+        const Fixed d = Fixed::Length(dx, Fixed::Zero(), dz);
+        if (d > s.reach && d.IsPositive()) { dx = dx * s.reach / d; dz = dz * s.reach / d; }
+        s.lit = static_cast<int64_t>(m_tick); s.lx = dx; s.lz = dz;
+    }
+    // Every unlit slick a fire at (x, y, z) is within `r` of, and low enough over: lit there.
+    void igniteNearLocked(Fixed x, Fixed y, Fixed z, Fixed r)
+    {
+        for (Shot& s : m_shots)
+            if (s.kind == KartArms::OilShot && s.lit < 0 && (y - s.y).Abs() < F(3, 2)
+                && Fixed::Length(x - s.x, Fixed::Zero(), z - s.z) <= s.reach + r)
+                igniteLocked(s, x, z);
+    }
     bool slickOver(const Shot& o, Fixed x, Fixed z, Fixed& at)
     {
         at = KartArena::Height(m_live, x, z, o.bed + slickStep(), climb());
@@ -3359,12 +3596,15 @@ private:
     /*
      * THE OIL OVER THE GROUND: a disc of kSlickRings rings by kSlickSpokes
      * spokes about its middle, each point at the ground under it, so a slick
-     * curves along an arc, over a hill and round a lip. A spoke stops where
-     * the ground steps by more than slickStep() -- the rest of it stays on
-     * the last point that was on the slick's own ground, and none of it
-     * hangs down a wall.
+     * curves along an arc, over a hill and round a lip. A spoke ends where
+     * the ground steps by more than slickStep() -- found by halving between
+     * the last point on the slick's own ground and the first off it, so the
+     * oil runs right up to the lip -- and the rest of it stays there: none of
+     * it hangs down a wall. Lifted a hair off the ground it lies on (drawn
+     * only), so the two never fight for the same depth.
      */
-    static constexpr int kSlickRings = 4, kSlickSpokes = 16;
+    static constexpr int kSlickRings = 8, kSlickSpokes = 32;
+    static float slickLift() { return 0.02f; }
     void drapeLocked(ETCS::RID mesh, const Shot& o)
     {
         verb(mesh, "Clear", "");
@@ -3377,7 +3617,7 @@ private:
         };
         Fixed gx = Fixed::Zero(), gz = Fixed::Zero();
         KartArena::Height(m_live, o.x, o.z, o.bed + slickStep(), climb(), &gx, &gz);
-        add(0.0f, 0.0f, 0.0f, gx, gz);
+        add(0.0f, slickLift(), 0.0f, gx, gz);
         for (int k = 0; k < kSlickSpokes; ++k)
         {
             Fixed sn, cs;
@@ -3393,8 +3633,20 @@ private:
                     KartArena::Height(m_live, o.x + out * sn, o.z + out * cs, o.bed + slickStep(), climb(), &px, &pz);
                     lx = out * sn; lz = out * cs; ly = at - o.bed; lgx = px; lgz = pz;
                 }
-                else held = false;
-                add(lx.ToFloat(), ly.ToFloat(), lz.ToFloat(), lgx, lgz);
+                else if (held)
+                {
+                    // The lip, between the last point on and this one off: halved six times.
+                    Fixed on = o.reach * F(r - 1, kSlickRings), off = out;
+                    for (int h = 0; h < 6; ++h)
+                    {
+                        const Fixed mid = (on + off) * Fixed::Half();
+                        Fixed am;
+                        if (slickOver(o, o.x + mid * sn, o.z + mid * cs, am)) { on = mid; lx = mid * sn; lz = mid * cs; ly = am - o.bed; }
+                        else off = mid;
+                    }
+                    held = false;
+                }
+                add(lx.ToFloat(), ly.ToFloat() + slickLift(), lz.ToFloat(), lgx, lgz);
             }
         }
         // Vertex 0 the middle; spoke k's ring r at 1 + k * kSlickRings + (r - 1).
@@ -3608,57 +3860,46 @@ private:
         x = x / l; y = y / l; z = z / l;
     }
     /*
-     * THE TREES, grown from `seed` at a reach of one: kFireBranches first
-     * branches round the point, then one step of every live branch in turn
-     * (so they grow together) until kFireSteps -- each step a fifth of the
-     * reach, turned a little, costing what it goes (air: a unit a unit), and
-     * now and then a fork off its way with most of what it has.
+     * THE TREES, grown from `seed` at a reach of one -- by GeometryProvider's
+     * Branching (AddFireTree), the module whose shape a tree is: kFireBranches
+     * first branches round the point, one step of every live branch in turn
+     * until kFireSteps, each a fifth of the reach, turned a little, forking now
+     * and then. Each of the kFires grown from its own seed, drawn from this
+     * one's dice, and read back off the tree's tag surface ("branches", in the
+     * rows' integers) -- so every runtime has the same fire. Without a tree the
+     * fires are empty: a burst still hurts at its point, and draws its core.
      */
     void bakeFiresLocked(uint64_t seed)
     {
         m_fires.assign(kFires, Fire());
         uint64_t r = seed | 1;
-        auto unit = [&r]() { return F(static_cast<int64_t>(KartArms::Next(r) % 2001) - 1000, 1000); };   // -1..1
+        ETCS::Entity* tree = m_fire_tree ? ETCS::etcs_resolve_rid_anywhere(&ETCS::getLoader(), m_fire_tree) : nullptr;
         for (Fire& fire : m_fires)
         {
-            struct Tip { Fixed x, y, z, dx, dy, dz, e, d; int depth, from; };
-            std::deque<Tip> tips;
-            const Fixed step = F(1, 5);
-            for (int k = 0; k < kFireBranches; ++k)
+            // 48 bits: a seed said as a verb's text comes back exactly.
+            const uint64_t s = KartArms::Next(r) & 0xFFFFFFFFFFFFull;
+            if (!tree) continue;
+            verb(m_fire_tree, "Grow", std::to_string(s));
+            std::string v;
+            if (!tree->valueOf(ETCS::Buffer("branches"), v)) continue;
+            size_t at = 0;
+            int64_t n = 0;
+            if (v.size() < 8) continue;
+            ETCS::Entity::getWord(v, at, n);
+            if (n < 0 || v.size() < 8 + static_cast<size_t>(n) * 80 + 8) continue;
+            fire.steps.resize(static_cast<size_t>(n));
+            for (FireStep& st : fire.steps)
             {
-                Fixed sn, cs;
-                const Fixed bearing = Fixed::TwoPi() * (F(k) + unit() * F(3, 10)) / F(kFireBranches);
-                bearing.SinCos(sn, cs);
-                fire.az.push_back(bearing);
-                Tip t{ Fixed::Zero(), Fixed::Zero(), Fixed::Zero(), sn, F(1, 10) + (unit() + Fixed::One()) * F(3, 10), cs, Fixed::One(), Fixed::Zero(), 0, -1 };
-                unitize(t.dx, t.dy, t.dz);
-                tips.push_back(t);
+                int64_t w[10];
+                for (int64_t& x : w) ETCS::Entity::getWord(v, at, x);
+                st.x0 = Fixed::FromRaw(w[0]); st.y0 = Fixed::FromRaw(w[1]); st.z0 = Fixed::FromRaw(w[2]);
+                st.x1 = Fixed::FromRaw(w[3]); st.y1 = Fixed::FromRaw(w[4]); st.z1 = Fixed::FromRaw(w[5]);
+                st.e0 = Fixed::FromRaw(w[6]); st.e1 = Fixed::FromRaw(w[7]); st.d0 = Fixed::FromRaw(w[8]);
+                st.from = static_cast<int>(w[9]);
             }
-            while (!tips.empty() && static_cast<int>(fire.steps.size()) < kFireSteps)
-            {
-                Tip t = tips.front(); tips.pop_front();
-                Fixed dx = t.dx + unit() * F(35, 100), dy = t.dy + unit() * F(25, 100), dz = t.dz + unit() * F(35, 100);
-                unitize(dx, dy, dz);
-                const Fixed go = Fixed::Min(step, t.e);
-                FireStep st;
-                st.x0 = t.x; st.y0 = t.y; st.z0 = t.z;
-                t.x += dx * go; t.y += dy * go; t.z += dz * go;
-                st.x1 = t.x; st.y1 = t.y; st.z1 = t.z;
-                st.e0 = t.e; st.e1 = t.e - go; st.d0 = t.d; st.from = t.from;
-                fire.steps.push_back(st);
-                t.e -= go; t.d += go; t.dx = dx; t.dy = dy; t.dz = dz; t.from = static_cast<int>(fire.steps.size()) - 1;
-                if (!t.e.IsPositive()) continue;
-                if (t.depth < 3 && t.e > F(1, 4) && static_cast<int>(KartArms::Next(r) % 100) < 30 - t.depth * 8)
-                {
-                    Tip c = t;
-                    c.depth = t.depth + 1;
-                    c.e = t.e * F(7, 10);
-                    c.dx = t.dx + unit() * F(9, 10); c.dy = t.dy + unit() * F(6, 10); c.dz = t.dz + unit() * F(9, 10);
-                    unitize(c.dx, c.dy, c.dz);
-                    tips.push_back(c);
-                }
-                tips.push_back(t);
-            }
+            int64_t k = 0;
+            ETCS::Entity::getWord(v, at, k);
+            for (int64_t i = 0; i < k && at + 8 <= v.size(); ++i) { int64_t b; ETCS::Entity::getWord(v, at, b); fire.az.push_back(Fixed::FromRaw(b)); }
         }
         for (size_t m = 0; m < m_fire_meshes.size(); ++m) meshFireLocked(m);
     }
@@ -3890,6 +4131,11 @@ private:
     {
         Burst& b = blastLocked(x, y, z, radius);
         b.tint = tint;
+        // Its fire lights every slick it reaches (the same measure as its harm), at the
+        // slick's point nearest the burst.
+        for (Shot& s : m_shots)
+            if (s.kind == KartArms::OilShot && s.lit < 0 && reachedBy(b, s.x, s.y, s.z, s.reach) > b.reach / F(20))
+                igniteLocked(s, x, z);
         for (size_t j = 0; j < m_slots.size(); ++j)
         {
             if (static_cast<int>(j) == owner || !alive(m_slots[j])) continue;
@@ -4819,7 +5065,8 @@ private:
         for (const auto& g : m_round_gone) st += "|g" + g.first + " " + careerRow(g.second);
         for (const Shot& s : m_shots)
             st += "|s" + std::to_string(s.kind) + " " + std::to_string(s.owner) + " " + std::to_string(s.x.raw) + " "
-                + std::to_string(s.y.raw) + " " + std::to_string(s.z.raw) + " " + std::to_string(s.life) + " " + std::to_string(s.armed) + " " + std::to_string(s.reach.raw);
+                + std::to_string(s.y.raw) + " " + std::to_string(s.z.raw) + " " + std::to_string(s.life) + " " + std::to_string(s.armed) + " " + std::to_string(s.reach.raw)
+                + " " + std::to_string(s.heat.raw) + " " + std::to_string(s.lit) + " " + std::to_string(s.lx.raw) + " " + std::to_string(s.lz.raw);
         for (const Pickup& p : m_pickups) st += "|p" + std::to_string(p.back);
         char buf[17];
         std::snprintf(buf, sizeof buf, "%016llx", static_cast<unsigned long long>(XXH3_64bits(st.data(), st.size())));
@@ -5823,8 +6070,7 @@ private:
         for (const VPart& p : v.parts)
         {
             out += " " + p.shape + " " + p.material;
-            for (Fixed f : { fullSized(p.x), fullSized(p.y), fullSized(p.z), fullSized(p.hx), fullSized(p.hy), fullSized(p.hz),
-                             p.r, p.g, p.b, p.a, p.qw, p.qx, p.qy, p.qz }) out += " " + std::to_string(f.raw);
+            for (Fixed f : { p.x, p.y, p.z, p.hx, p.hy, p.hz, p.r, p.g, p.b, p.a, p.qw, p.qx, p.qy, p.qz }) out += " " + std::to_string(f.raw);
         }
         return out;
     }
@@ -5859,8 +6105,7 @@ private:
                 {
                     const VPart& p = v->parts[i];
                     out << "add " << i << " " << p.shape;
-                    for (Fixed f : { fullSized(p.x), fullSized(p.y), fullSized(p.z), fullSized(p.hx), fullSized(p.hy), fullSized(p.hz),
-                                     p.r, p.g, p.b, p.a, p.qw, p.qx, p.qy, p.qz }) out << " " << raw(f);
+                    for (Fixed f : { p.x, p.y, p.z, p.hx, p.hy, p.hz, p.r, p.g, p.b, p.a, p.qw, p.qx, p.qy, p.qz }) out << " " << raw(f);
                     if (p.material != "-") out << " " << p.material;
                     out << "\n";
                 }
@@ -6150,8 +6395,9 @@ private:
         const std::string team = hexOf(colourOfLocked(i));
         struct Box { float x, z, y, w, h; std::string hex; };
         std::vector<Box> boxes;
-        for (const VPart& p : v.parts)
+        for (const VPart& said : v.parts)
         {
+            const VPart p = atScale(said);
             Fixed m[9];
             turnOf(p, m);
             const float ey = (m[3].Abs() * p.hx + m[4].Abs() * p.hy + m[5].Abs() * p.hz).ToFloat();
@@ -6487,9 +6733,10 @@ private:
     {
         if (pt.shape != "box" && !partShapeLocked(pt.shape)) return false;
         if (pt.material != "-" && densityOfLocked(pt.material).IsZero()) return false;
-        // In a full-sized kart's metres, taken at kartScale(), as every vehicle's numbers are.
-        pt.x = n[0] * kartScale(); pt.y = n[1] * kartScale(); pt.z = n[2] * kartScale();
-        pt.hx = n[3] * kartScale(); pt.hy = n[4] * kartScale(); pt.hz = n[5] * kartScale();
+        // Kept as said, in a full-sized kart's metres -- so a build's text says back
+        // exactly what was read (partsText) and every runtime holds the same part;
+        // taken at kartScale() where a part is used (atScale).
+        pt.x = n[0]; pt.y = n[1]; pt.z = n[2]; pt.hx = n[3]; pt.hy = n[4]; pt.hz = n[5];
         pt.r = n[6]; pt.g = n[7]; pt.b = n[8]; pt.a = n[9]; pt.qw = n[10]; pt.qx = n[11]; pt.qy = n[12]; pt.qz = n[13];
         if (!pt.hx.IsPositive() || !pt.hy.IsPositive() || !pt.hz.IsPositive()) return false;
         for (Fixed c : { pt.r, pt.g, pt.b, pt.a }) if (c.raw < 0 || c > Fixed::One()) return false;
@@ -6536,8 +6783,9 @@ private:
         Fixed bx = F(1, 20), by = F(1, 20), bz = F(1, 20), weight;
         colours.assign(1, std::array<Fixed, 4>{ m_key[0], m_key[1], m_key[2], Fixed::One() });
         group.clear();
-        for (const VPart& p : v.parts)
+        for (const VPart& said : v.parts)
         {
+            const VPart p = atScale(said);
             Fixed m[9];
             turnOf(p, m);
             const Fixed ex = m[0].Abs() * p.hx + m[1].Abs() * p.hy + m[2].Abs() * p.hz;
@@ -6590,7 +6838,7 @@ private:
             for (size_t i = 0; i < v.parts.size(); ++i)
             {
                 if (group[i] != k) continue;
-                const VPart& p = v.parts[i];
+                const VPart p = atScale(v.parts[i]);
                 const PartShape* sh = partShapeLocked(p.shape);
                 verb(mesh, "AddPart", std::to_string(sh ? sh->mesh : 0) + " " + exact(p.x.ToFloat()) + " " + exact((p.y - v.ride).ToFloat())
                      + " " + exact(p.z.ToFloat()) + " " + exact(p.hx.ToFloat()) + " " + exact(p.hy.ToFloat()) + " " + exact(p.hz.ToFloat())
@@ -6844,6 +7092,8 @@ private:
     std::vector<uint64_t> m_shape_baked;    // ...each one's mesh holds the shape of this digest (0: none yet)
     std::vector<ETCS::RID> m_shape_named;   // ...and the mesh each node draws with now (its own, or another's of the same shape)
     std::vector<bool> m_slick_busy;
+    struct Flames { MeshNode blue, orange; };
+    std::vector<Flames> m_flames;   // a slick node's flames, by its index (AddSlickFlames): drawn only
     std::vector<ETCS::RID> m_pickup_nodes, m_shot_nodes, m_blast_nodes, m_mark_nodes;
     std::vector<Traced>    m_traced;   // drawn between ticks (traceNode)
     std::map<ETCS::RID, uint32_t> m_berths;   // a pooled node's parking place (parkNode)
@@ -6859,6 +7109,7 @@ private:
     std::vector<ETCS::RID> m_spark_nodes;   // the bursts' shells: kBursts x kShells, glowing
     std::vector<ETCS::RID> m_fire_meshes;   // the trees' meshes: kFires x kShells, baked here
     std::vector<Fire>      m_fires;         // the trees: from the epoch, then each round's seed and the epoch
+    ETCS::RID              m_fire_tree = 0; // what grows them (AddFireTree): GeometryProvider's Branching
     std::vector<ETCS::RID> m_burst_meshes;  // each shell's own bent copy: kBursts x kShells
     std::string            m_last_burst;    // "<tree> <turn> <bends> <steps> <cut> <cut unbent>", for a test
     std::vector<ETCS::RID> m_smoke_nodes;   // ...and their smoke: kBursts x kPuffs

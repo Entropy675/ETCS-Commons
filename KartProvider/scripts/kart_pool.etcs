@@ -135,6 +135,10 @@ run kart_ring.etcs world=world battle=battle ring=hoop
 # shells' own nine, bent to the ground round it (KartBattle.h, a burst); the
 # smoke is on one ember shape, a ball smooth enough to read as round at a
 # puff's size.
+# The tree the fires are grown by: GeometryProvider's Branching, made to the fire's
+# form by the battle, regrown from each round's seed.
+spawn GeometryProvider::Branching fire_tree
+battle.AddFireTree(@fire_tree)
 run kart_fire_meshes.etcs world=world battle=battle
 run kart_fire_meshes.etcs world=world battle=battle
 run kart_fire_meshes.etcs world=world battle=battle

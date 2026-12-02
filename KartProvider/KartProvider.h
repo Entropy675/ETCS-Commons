@@ -266,6 +266,8 @@ DEFINE_WORK_FUNC_TYPED(KartBattle, AddWedgeNode, (ETCS::RID, node))      { (void
 DEFINE_WORK_FUNC_TYPED(KartBattle, AddDomeNode, (ETCS::RID, node))       { (void)ctx; self.AddDomeNode(node); }
 DEFINE_WORK_FUNC_TYPED(KartBattle, AddArcNode, (ETCS::RID, node), (ETCS::RID, mesh))   { (void)ctx; self.AddArcNode(node, mesh); }
 DEFINE_WORK_FUNC_TYPED(KartBattle, AddSlickNode, (ETCS::RID, node), (ETCS::RID, mesh)) { (void)ctx; self.AddSlickNode(node, mesh); }
+// AddSlickFlames <blue> <blue mesh> <orange> <orange mesh> -- the last slick node's flames: drawn only.
+DEFINE_WORK_FUNC_TYPED(KartBattle, AddSlickFlames, (ETCS::RID, blue), (ETCS::RID, blue_mesh), (ETCS::RID, orange), (ETCS::RID, orange_mesh)) { (void)ctx; self.AddSlickFlames(blue, blue_mesh, orange, orange_mesh); }
 DEFINE_WORK_FUNC_TYPED(KartBattle, AddShapeNode, (ETCS::RID, node), (ETCS::RID, mesh)) { (void)ctx; self.AddShapeNode(node, mesh); }
 DEFINE_WORK_FUNC_TYPED(KartBattle, AddPickupNode, (ETCS::RID, node))     { (void)ctx; self.AddPickupNode(node); }
 DEFINE_WORK_FUNC_TYPED(KartBattle, AddShotNode, (ETCS::RID, node))       { (void)ctx; self.AddShotNode(node); }
@@ -274,6 +276,8 @@ DEFINE_WORK_FUNC_TYPED(KartBattle, AddBlastNode, (ETCS::RID, node))      { (void
 DEFINE_WORK_FUNC_TYPED(KartBattle, AddSparkNode, (ETCS::RID, node))      { (void)ctx; self.AddSparkNode(node); }
 // AddFireMesh <mesh> -- the next of the fire's meshes, empty: the battle bakes a part of one of its trees into it.
 DEFINE_WORK_FUNC_TYPED(KartBattle, AddFireMesh, (ETCS::RID, mesh))       { (void)ctx; self.AddFireMesh(mesh); }
+// AddFireTree <tree> -- the GeometryProvider::Branching its trees of fire are grown by.
+DEFINE_WORK_FUNC_TYPED(KartBattle, AddFireTree, (ETCS::RID, tree))       { (void)ctx; self.AddFireTree(tree); }
 // AddBurstMesh <mesh> -- the next of a burst's shells' own meshes, empty: its tree, bent to the ground round it, is copied in.
 DEFINE_WORK_FUNC_TYPED(KartBattle, AddBurstMesh, (ETCS::RID, mesh))      { (void)ctx; self.AddBurstMesh(mesh); }
 // AddSmokeNode <node> -- a puff of the bursts' smoke: see-through, swelled, raised and thinned by the battle.
@@ -476,6 +480,8 @@ DEFINE_WORK_FUNC(KartBattle, Livery)    { (void)ctx; data.reset(); data.writeStr
 // LastBurst -- "<tree> <turn degrees> <bends> <steps> <cut> <cut unbent>": the latest burst's tree, the ground's
 // bends of it, its steps cut, and how many the same turn would have lost unbent.
 DEFINE_WORK_FUNC(KartBattle, LastBurst) { (void)ctx; data.reset(); data.writeString(self.LastBurst().c_str()); }
+// Slicks -- the slicks on the ground, a line each: position, reach, heat, lit tick and point, the heat that lights it.
+DEFINE_WORK_FUNC(KartBattle, Slicks) { (void)ctx; data.reset(); data.writeString(self.Slicks().c_str()); }
 DEFINE_WORK_FUNC(KartBattle, Here)      { (void)ctx; data.reset(); data.writeString(self.Here().c_str()); }
 DEFINE_WORK_FUNC(KartBattle, Delete)    { (void)ctx; (void)data; data.writeString(self.Delete() ? "deleted" : "FAILED"); }
 
