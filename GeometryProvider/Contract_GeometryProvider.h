@@ -7,6 +7,7 @@
 #include "GeometryProvider/Grain.h"
 #include "GeometryProvider/GrainSet.h"
 #include "GeometryProvider/Pyramid.h"
+#include "GeometryProvider/Branching.h"
 
 #define GEOMETRYPROVIDER_CONTRACT__
 

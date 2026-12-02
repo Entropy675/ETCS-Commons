@@ -186,4 +186,25 @@ DEFINE_WORK_FUNC(Pyramid, Bake)     { (void)ctx; geom_bake(data, "Pyramid::Bake"
 DEFINE_WORK_FUNC(Pyramid, Describe) { (void)ctx; geom_reply(data, self.Describe()); }
 DEFINE_WORK_FUNC(Pyramid, Delete)   { (void)ctx; geom_answer(data, "Pyramid::Delete", self.Delete() ? "" : "already deleted"); }
 
+// ── Branching ──────────────────────────────────────────────
+
+// Create <branches> <steps>: the first branches round the point, and the steps grown at most.
+DEFINE_WORK_FUNC(Branching, Create)
+{
+    (void)ctx;
+    int64_t branches = 0, steps = 0;
+    data >> branches >> steps;
+    geom_answer(data, "Branching::Create", self.Create(branches, steps));
+}
+// Grow <seed>: the same form, grown from this seed (the value behind "branches" follows).
+DEFINE_WORK_FUNC(Branching, Grow)
+{
+    (void)ctx;
+    uint64_t seed = 0;
+    data >> seed;
+    geom_answer(data, "Branching::Grow", self.Grow(seed));
+}
+DEFINE_WORK_FUNC(Branching, Describe) { (void)ctx; geom_reply(data, self.Describe()); }
+DEFINE_WORK_FUNC(Branching, Delete)   { (void)ctx; geom_answer(data, "Branching::Delete", self.Delete() ? "" : "already deleted"); }
+
 #endif // GEOMETRYPROVIDER_H__

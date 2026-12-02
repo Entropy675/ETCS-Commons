@@ -6,7 +6,7 @@
 // belongs to whatever places it (a Scene3D node, a kart map line). Each
 // shape's facets are the value bound behind "surface", in the rows' own
 // integers; Bake writes them into a Mesh.
-ETCS_MODULE_EXPORT_MAIN(GeometryProvider, "Seashell Grain GrainSet Pyramid")
+ETCS_MODULE_EXPORT_MAIN(GeometryProvider, "Seashell Grain GrainSet Pyramid Branching")
 
 ETCS_TAG_BLOCK_BASIC(Seashell,
     Create, SetParams, SetForm, Point, Bake, Describe, Delete)
@@ -19,3 +19,6 @@ ETCS_TAG_BLOCK_BASIC(GrainSet,
 
 ETCS_TAG_BLOCK_BASIC(Pyramid,
     Create, SetFractal, PathOnFace, Bake, Describe, Delete)
+
+// Branching (GeometryProvider/Branching.h): a tree grown from a seed, read off its tag surface.
+ETCS_TAG_BLOCK_BASIC(Branching, Create, Grow, Describe, Delete)
