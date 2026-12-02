@@ -15,8 +15,9 @@
 
 spawn DDNSProvider::Namecheap nc
 nc.SetDomain(anticurrententropy.com)
+# Only the apex: www has no record at Namecheap, so holding it was a refusal every
+# sweep (Namecheap updates only a host record that exists).
 nc.Hold(@)
-nc.Hold(www)
 
 spawn NetworkProvider::HttpsRelation registrar
 registrar.Origin(https://dynamicdns.park-your-domain.com)
