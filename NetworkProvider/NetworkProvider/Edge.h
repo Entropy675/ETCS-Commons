@@ -265,16 +265,17 @@ private:
 
 /*
  * WHO IS ASKING, while a request from the far side runs here: the edge it
- * arrived on and the name that side gave when it said hello. A Record's
- * author and a Directory entry's liveness are this, not a field the caller
- * wrote (Ledger.h, Lobby.h). Empty for anything run locally.
+ * arrived on, the name that side gave when it said hello, and what it proved
+ * there (credit). A Record's author is what it proved and a Directory
+ * entry's liveness its edge, never a field the caller wrote (Ledger.h,
+ * Lobby.h). Empty for anything run locally.
  */
-struct Caller { uint64_t edge = 0; std::string name; };
+struct Caller { uint64_t edge = 0; std::string name; ETCS::Peer peer{}; };
 inline Caller& caller() { static thread_local Caller c; return c; }
 struct CallerScope
 {
     Caller saved;
-    CallerScope(uint64_t e, const std::string& n) : saved(caller()) { caller() = Caller{ e, n }; }
+    CallerScope(uint64_t e, const std::string& n, const ETCS::Peer& p) : saved(caller()) { caller() = Caller{ e, n, p }; }
     ~CallerScope() { caller() = saved; }
 };
 
@@ -431,14 +432,15 @@ inline bool recognize(char side, const uint8_t t[32], const std::string& word, c
     if (other) { why = "'" + name + "' runs in " + q.out; return false; }
     if (!ok) { why = "'" + name + "' did not prove itself: " + q.out; return false; }
     std::istringstream in(q.out);
-    std::string ident;
-    int registered = 0, guild = 0;
-    in >> ident >> registered >> guild;
+    std::string ident, ace;
+    int registered = 0, guild = 0, lent = 0;
+    in >> ident >> registered >> guild >> ace >> lent;
     far = ETCS::Peer{};
-    if (!unhex(word.substr(0, 64), far.key, 32) || !unhex(ident, far.identity, 32))
+    if (!unhex(word.substr(0, 64), far.key, 32) || !unhex(ident, far.identity, 32) || !unhex(ace, far.ace, 32))
     { why = "'" + name + "' answered with an unreadable word"; return false; }
     far.registered = registered ? 1 : 0;
     far.guild = guild ? 1 : 0;
+    far.lent = lent ? 1 : 0;
     std::strncpy(far.name, name.c_str(), sizeof far.name - 1);
     return true;
 }
@@ -479,18 +481,43 @@ struct Exchange
 };
 } // namespace hello
 
-// "<key> <identity> <registered> <guild>", hex and 0/1 -- for a script to read.
+// "<key> <identity> <registered> <guild> <ace> <lent>", hex and 0/1 -- for a script to read.
 inline std::string who(const ETCS::Peer& p)
 {
-    return hex(p.key, 32) + " " + hex(p.identity, 32) + " " + (p.registered ? "1" : "0") + " " + (p.guild ? "1" : "0");
+    return hex(p.key, 32) + " " + hex(p.identity, 32) + " " + (p.registered ? "1" : "0") + " " + (p.guild ? "1" : "0")
+         + " " + hex(p.ace, 32) + " " + (p.lent ? "1" : "0");
+}
+/*
+ * WHAT A LINE FROM THIS PEER IS CREDITED TO (a Record's author): what it
+ * proved, never the name it said.
+ *
+ *   a:<ace>       a registered key: its ACE identity's first eight bytes --
+ *                 the same for a member and the tabs it lends its standing to
+ *   d:<ace>       the same ACE identity's, on a key it LENT its standing to:
+ *                 a browser tab signed in at the portal -- degraded
+ *   k:<key>       a local identity: its key's
+ *
+ * Empty for a peer that proved nothing (a request run in this runtime).
+ */
+inline std::string credit(const ETCS::Peer& p)
+{
+    if (!p.known()) return std::string();
+    char fp[17];
+    p.aceprint(fp);
+    return std::string(!p.registered ? "k:" : p.lent ? "d:" : "a:") + fp;
 }
 // "key 1a2b...: registered, of this guild" -- for a log line.
 inline std::string describe(const ETCS::Peer& p)
 {
     char fp[17];
     p.fingerprint(fp);
+    char ac[17];
+    p.aceprint(ac);
     return std::string("key ") + fp + ": " + (!p.registered ? "a local identity"
-                                            : p.guild ? "registered, of this loader's guild" : "registered elsewhere");
+                                            : (p.lent ? std::string("lent a member's standing (degraded), ")
+                                                      : std::string())
+                                              + (p.guild ? "registered, of this loader's guild" : "registered elsewhere")
+                                              + std::string(", ACE identity ") + ac);
 }
 
 // `parted_out`: the link was refused because the two run in different epochs
@@ -909,7 +936,7 @@ private:
         if (m.written) buf.writeRaw(m.buf, m.written);
         try
         {
-            CallerScope who(id_, far_name_);
+            CallerScope who(id_, far_name_, far_);
             node->call(ETCS::Buffer(conj.c_str()), buf, ctx_);     // ctx_.peer: who asked
         }
         catch (const std::exception& ex) { return w.u8(0).raw(ex.what(), std::strlen(ex.what())).s; }
@@ -950,13 +977,14 @@ private:
         if (!config.empty()) cfg.write(config.c_str());
         const ETCS::RID rid = node->getRID();
         const std::string who = far_name_;
+        const ETCS::Peer proved = far_;
         ETCS_LOG("Edge", "'" << who << "' opened " << name << "." << verb
                  << (produces ? " (producing here)" : " (consuming here)") << " on channel " << ch);
-        threads_.start([this, rid, conj, cfg, mine, produces, who]()
+        threads_.start([this, rid, conj, cfg, mine, produces, who, proved]()
         {
             ETCS::Entity* n = ETCS::etcs_resolve_rid_anywhere(&ETCS::getLoader(), rid);
             if (!n) { ::close(mine); return; }
-            CallerScope scope(id_, who);
+            CallerScope scope(id_, who, proved);
             if (produces) n->produceOnto(ETCS::Buffer(conj.c_str()), cfg, mine, ctx_);
             else          n->consumeFrom(ETCS::Buffer(conj.c_str()), cfg, mine, ctx_);
         });

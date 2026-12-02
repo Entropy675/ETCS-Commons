@@ -771,7 +771,17 @@ DEFINE_WORK_FUNC(Room, Admit)
     const bool ok = self.Admit(bar);
     data.reset(); data << ok;
 }
-// Who <guest> -- what that guest's link proved: "<key> <identity> <registered> <guild>",
+// Allow <ace> -- admit keys this ACE identity certified (64 hex: a Who's last word); once
+// any is allowed, only the allowed link here, whatever Admit says.
+DEFINE_WORK_FUNC(Room, Allow)
+{
+    (void)ctx;
+    std::string ace;
+    data >> ace;
+    const bool ok = self.Allow(ace);
+    data.reset(); data << ok;
+}
+// Who <guest> -- what that guest's link proved: "<key> <identity> <registered> <guild> <ace> <lent>",
 // or "-" if it is not linked here.
 DEFINE_WORK_FUNC(Room, Who)
 {
@@ -814,7 +824,7 @@ DEFINE_WORK_FUNC(Peer, Unpublish)
     data.reset(); data << ok;
 }
 DEFINE_WORK_FUNC(Peer, Close)  { (void)ctx; (void)data; self.Close(); }
-// Who -- what the far side of this link proved: "<key> <identity> <registered> <guild>", or "-".
+// Who -- what the far side of this link proved: "<key> <identity> <registered> <guild> <ace> <lent>", or "-".
 DEFINE_WORK_FUNC(Peer, Who)
 {
     (void)ctx;
@@ -1034,6 +1044,16 @@ DEFINE_WORK_FUNC(Ledger, Since)
     const std::string s = self.Since(seq, ETCS::Buffer::bufsize - 1 - 96);
     data.reset(); data.write(s.c_str());
 }
+// Compare <seq> <chain hex> -- another copy's Head against this one: same, ahead <n>,
+// behind <n>, forked, or unknown (Ledger::Compare).
+DEFINE_WORK_FUNC(Ledger, Compare)
+{
+    (void)ctx;
+    std::string seq, chain;
+    data >> seq >> chain;
+    const std::string r = self.Compare(std::strtoull(seq.c_str(), nullptr, 10), std::strtoull(chain.c_str(), nullptr, 16));
+    data.reset(); data.write(r.c_str());
+}
 // Checkpoint <seq> -- the lines before <seq> are dropped (ontology/Record.h).
 DEFINE_WORK_FUNC(Ledger, Checkpoint)
 {
@@ -1046,6 +1066,65 @@ DEFINE_WORK_FUNC(Ledger, Checkpoint)
 }
 // Author <name> -- what local appends are authored as (a link's are the link's).
 DEFINE_WORK_FUNC(Ledger, Author) { (void)ctx; std::string n; data >> n; self.Author(n); data.reset(); }
+// ── Mailbox (Mailbox.h) ────────────────────────────────────────────────────
+// Create <record> <me> -- read that Record's lines as me's mail, from its head now on.
+DEFINE_WORK_FUNC(Mailbox, Create)
+{
+    (void)ctx;
+    ETCS::RID record = 0;
+    std::string me;
+    data >> record >> me;
+    const bool ok = self.Create(record, me);
+    data.reset(); data << ok;
+}
+// Remind <when> <text...> -- a line to the reader itself, due at <when> (unix seconds, or +<seconds>).
+DEFINE_WORK_FUNC(Mailbox, Remind)
+{
+    (void)ctx;
+    std::string when;
+    data >> when;
+    std::string text = data.restAsString();
+    while (!text.empty() && text[0] == ' ') text.erase(0, 1);
+    const uint64_t seq = self.Remind(when, text);
+    data.reset();
+    if (seq != UINT64_MAX) data << seq;
+}
+// Due -- "<seq> <author> <text>" per line: what has come and is due, not yet taken.
+DEFINE_WORK_FUNC(Mailbox, Due)
+{
+    (void)ctx;
+    std::string out;
+    for (const Mailbox::Mail& m : self.Due())
+    {
+        std::string l = std::to_string(m.seq) + " " + m.author + " " + m.text + "\n";
+        if (out.size() + l.size() >= ETCS::Buffer::bufsize - 1) break;
+        out += l;
+    }
+    data.reset(); data.write(out.c_str());
+}
+// Take <seq> -- the reader has that line.
+DEFINE_WORK_FUNC(Mailbox, Take)
+{
+    (void)ctx;
+    std::string seq;
+    data >> seq;
+    const bool ok = !seq.empty() && self.Take(std::strtoull(seq.c_str(), nullptr, 10));
+    data.reset(); data << ok;
+}
+// Frontier -- "<frontier> <taken above it> <due now>".
+DEFINE_WORK_FUNC(Mailbox, Frontier) { (void)ctx; const std::string f = self.Frontier(); data.reset(); data.write(f.c_str()); }
+// Await <seconds> -- how many are due as soon as any are, or 0 when the seconds are up.
+DEFINE_WORK_FUNC(Mailbox, Await)
+{
+    std::string secs;
+    data >> secs;
+    const size_t n = self.Await(static_cast<uint32_t>(std::strtoul(secs.c_str(), nullptr, 10)), ctx);
+    data.reset(); data.writeString(std::to_string(n).c_str());
+}
+DEFINE_WORK_FUNC(Mailbox, Delete) { (void)ctx; (void)data; self.Delete(); }
+
+// Credit <name|proof> -- what a linked line is authored as: the name its link said, or what it proved.
+DEFINE_WORK_FUNC(Ledger, Credit) { (void)ctx; std::string b; data >> b; const bool ok = self.Credit(b); data.reset(); data << ok; }
 // Feed <rid> -- appends to this ledger go to that record instead.
 DEFINE_WORK_FUNC(Ledger, Feed)
 {

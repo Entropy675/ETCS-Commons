@@ -16,7 +16,8 @@
  *
  * A guest appends through its surface (`book.Append(...)` runs HERE), so
  * every line from every guest is ordered by this one runtime, and its author
- * is the link it came over (etcs_link::caller), not a name the guest typed.
+ * is the link it came over (etcs_link::caller), not a name the guest typed --
+ * the name its link said, or, under Credit(proof), what the link proved.
  *
  * FOLLOWING IS A STREAM. `book.Follow(<seq>) -> copy.Mirror()` sends the
  * lines from <seq> and then each new one as it is appended, for as long as
@@ -77,6 +78,21 @@ public:
 
     // What a line appended here, not over a link, is authored as.
     void Author(const std::string& name) { author_ = name; }
+    /*
+     * WHAT A LINKED LINE IS CREDITED TO: `name`, the name its link said at
+     * the hello (the default -- a game seats its players by it), or `proof`,
+     * what the link proved there (etcs_link::credit): "a:<ace>" for a
+     * registered key, its ACE identity -- a member and the tabs it lends its
+     * standing to write as one author -- and
+     * "k:<key>" for a local identity. A record whose author has to mean a
+     * person or an agent -- a mailbox -- credits by proof.
+     */
+    bool Credit(const std::string& by)
+    {
+        if (by != "name" && by != "proof") { ETCS_LOG("Ledger", "Credit: name or proof -- not '" << by << "'"); return false; }
+        by_proof_ = by == "proof";
+        return true;
+    }
     // This ledger is a door onto `rid`'s (0: its own again).
     bool Feed(ETCS::RID rid)
     {
@@ -96,7 +112,8 @@ public:
             if (!rec) { ETCS_LOG("Ledger", "Feed: the record this feeds is gone."); return UINT64_MAX; }
             return static_cast<Record_*>(rec)->Append(author, line);   // the link's author, on this thread
         }
-        const std::string& remote = etcs_link::caller().name;
+        const etcs_link::Caller& c = etcs_link::caller();
+        const std::string remote = by_proof_ && c.peer.known() ? etcs_link::credit(c.peer) : c.name;
         std::string who = !remote.empty() ? remote : !author.empty() ? author : !author_.empty() ? author_ : "local";
         if (who.size() > kAuthor) who.resize(kAuthor);
         for (char& c : who) if (c == ' ' || c == '\n') c = '_';
@@ -121,6 +138,28 @@ public:
         while (i < next() && body.size() + at(i).size() + 1 <= budget) body += at(i++) + "\n";
         return lead + std::to_string(seq) + " " + std::to_string(i) + " " + hex(chainAt(i)) + "\n" + body;
     }
+    /*
+     * AGREEMENT, AS ANOTHER COPY SAYS ITS HEAD ("<next> <chain hex>", Head):
+     *
+     *   same          this copy holds that history, and no more
+     *   ahead <n>     it holds that history and goes on to <n>
+     *   behind <n>    the other goes past this copy's <n>: nothing to judge yet
+     *   forked        at that point the chains differ: one history, or the
+     *                 other, has a line the other has not -- two identities now
+     *   unknown       that point is before this copy's checkpoint
+     *
+     * What an active identity's copies ask each other continuously (each line,
+     * each beat), and a human's once an epoch: the slowest only sets the floor.
+     */
+    std::string Compare(uint64_t seq, uint64_t chain_at) const
+    {
+        std::lock_guard<std::mutex> lock(mu_);
+        if (seq > next()) return "behind " + std::to_string(next());
+        if (seq < base_) return "unknown";
+        if (chainAt(seq) != chain_at) return "forked";
+        return seq == next() ? std::string("same") : "ahead " + std::to_string(next());
+    }
+
     // The ordering authority's alone: a line arriving over a link is a
     // guest's, and a guest does not shorten what everyone else reads.
     bool CheckpointConcrete(uint64_t seq) override
@@ -247,6 +286,7 @@ private:
     uint64_t                 base_chain_ = 0;
     ETCS::RID                feeds_      = 0;
     std::string              author_;
+    bool                     by_proof_ = false;
     bool                     closed_ = false;
 };
 

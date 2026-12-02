@@ -71,6 +71,26 @@ public:
         return true;
     }
 
+    /*
+     * A ROOM FOR NAMED IDENTITIES: once any ACE identity is allowed, a guest
+     * links only if it is a registered key certified by one of them -- a
+     * member's loader, or a browser tab that member lent its standing to
+     * (core/Trust.h: the ACE identity is the
+     * identity that certified the key). Every agreeing runtime of one
+     * identity is one guest's worth of admission; a stranger is not let in to
+     * be refused later.
+     */
+    bool Allow(const std::string& ace)
+    {
+        uint8_t a[32];
+        if (ace.size() != 64 || !etcs_link::unhex(ace, a, 32))
+        { ETCS_LOG("Room", "Allow: an ACE identity is 64 hex digits (Who's last word)"); return false; }
+        std::lock_guard<std::mutex> lock(mu_);
+        allowed_.insert(etcs_link::hex(a, 32));
+        ETCS_LOG("Room", "'" << name_ << "' allows ACE identity " << ace.substr(0, 16));
+        return true;
+    }
+
     // A guest's socket, from any source: said hello to, then an edge.
     void AcceptChannel(int fd)
     {
@@ -87,6 +107,11 @@ public:
                 const int bar = admit_.load();
                 if (bar >= 1 && !who.registered) return "'" + name_ + "' admits registered identities only";
                 if (bar >= 2 && !who.guild) return "'" + name_ + "' admits its own guild only";
+                {
+                    std::lock_guard<std::mutex> lock(mu_);
+                    if (!allowed_.empty() && (!who.registered || !allowed_.count(etcs_link::hex(who.ace, 32))))
+                        return "'" + name_ + "' admits the identities it allows only";
+                }
                 auto old = edgeOf(link.far_name);
                 if (!old) return std::string();
                 if (std::memcmp(old->far().key, who.key, 32) == 0) { stale = old; return std::string(); }
@@ -242,6 +267,7 @@ private:
     std::string                                   via_url_;
     std::atomic<bool>                             stopping_{ false };
     std::atomic<int>                              admit_{ 0 };      // 0 anyone, 1 registered, 2 guild
+    std::set<std::string>                         allowed_;         // ACE identities, hex; empty: Admit alone decides
     etcs_link::Threads                            threads_;
 };
 
