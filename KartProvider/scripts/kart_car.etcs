@@ -11,7 +11,9 @@ requires world [Drawable3D]
 requires battle [KartBattle]
 requires tyre [Mesh]
 world.spawn(RenderProvider::Scene3D kart)
-kart.Create(1.1, 0.4, 2.0)
+# A full-sized kart's 1.1 x 0.4 x 2.0, at KartBattle::kartScale() (0.7): the maps are the
+# same size, so every road is wider to the kart.
+kart.Create(0.77, 0.28, 1.4)
 kart.SetShape(sphere)
 kart.SetSolid(0.35, 0.0)
 kart.SetDamping(0.0)

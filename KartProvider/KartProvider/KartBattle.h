@@ -1549,13 +1549,13 @@ private:
     static constexpr size_t   kCareers    = 64;
     // The eye's boom behind and over the kart, and the look that swings it.
     static constexpr float    kPi         = 3.14159265f;
-    static constexpr float    kBoom       = 8.32f;     // its length: 7.5 behind and 3.6 over
+    static constexpr float    kBoom       = 8.32f * 0.7f;   // its length: 7.5 behind and 3.6 over a full-sized kart, at kartScale()
     static constexpr float    kBoomRise   = 0.4475f;   // and that angle over the ground
     static constexpr int      kBoomSteps  = 32;        // the points along it tried against the ground: a quarter unit apart
     static constexpr double   kEyeInMs = 60.0, kEyeOutMs = 250.0;   // the boom's clear share eased in, and back out
     static constexpr float    kBoomGap    = 0.25f;     // the least it keeps over the ground, or off a deck
     static constexpr float    kBoomLeast  = 0.05f;     // of its length, however little is clear (its foot is over the kart)
-    static constexpr float    kBoomFoot   = 0.9f;      // where it starts over the kart's middle: its top
+    static constexpr float    kBoomFoot   = 0.9f * 0.7f;    // where it starts over the kart's middle: its top, at kartScale()
     static constexpr float    kClearInPerMs = 1.0f / 200.0f;   // the most of it the eye comes in a millisecond: never a jolt
     static constexpr float    kBoomFew    = 0.4f;      // less clear than this, and the boom lifts instead...
     static constexpr float    kLiftMost   = 1.1f;      // ...by up to this (radians: from straight over the kart)
@@ -1632,7 +1632,22 @@ private:
     // wheelbase) stays near 1.7 to 1.9 rad/s from 16 u/s up instead of
     // growing with it. A long hold doubles it.
     static Fixed lockAt(const Vehicle& c, Fixed speed) { return c.lock / (Fixed::One() + speed.Abs() / F(10)); }
-    static Fixed wheelbase() { return F(16, 10); }
+    /*
+     * THE KART'S SCALE, against the world it drives in. Every vehicle's own
+     * numbers (Tune's body, tyre, tyres, wheelbase, reach; a modeller's parts)
+     * are said in a full-sized kart's metres and taken at this share, and so
+     * are the defaults below; the pool's bodies and wheels are made at it
+     * (kart_car.etcs, kart_wheel.etcs). So the maps are as they were -- every
+     * jump, gap and deck tuned to the karts' speeds in the world's units still
+     * is -- and every road, ramp and tunnel is wider to a kart by its inverse.
+     * Speeds, weapons and the world are not scaled.
+     */
+    static Fixed kartScale() { return F(7, 10); }
+    // ...and back: a length as a vehicle keeps it, said again in a full-sized kart's metres --
+    // what every writer of a vehicle's numbers says (tuneValuesOf, partsText, the builder's
+    // lines), so reading them again does not take the share twice.
+    static Fixed fullSized(Fixed f) { return f / kartScale(); }
+    static Fixed wheelbase() { return F(16, 10) * kartScale(); }
     // The tyres across: the most they pull a slide out (u/s/s), and less
     // with the brake on -- past it the kart slides. A full lock at 16 u/s
     // asks ~28, at the top ~42, so it drifts; at 12 u/s it still bites.
@@ -1669,9 +1684,9 @@ private:
         int   tyres = 4;                       // 2: in line, the front pair and the rear pair one each
         Fixed side = tyreSide(), ahead = tyreAhead();
         std::string body, tyre;                // "w, h, d" Created on the body and each tyre; empty: as the pool made them
-        Fixed tyre_d = F(46, 100), tyre_w = F(24, 100);   // the tyre's diameter and width, as `tyre` said
+        Fixed tyre_d = F(46, 100) * kartScale(), tyre_w = F(24, 100) * kartScale();   // the tyre's diameter and width, as `tyre` said
         Fixed volume;                          // the body's; it weighs its share of the pool's (0: the pool's own)
-        Fixed drop = F(3, 100);                // the tyres' centres below the body's
+        Fixed drop = F(3, 100) * kartScale(); // the tyres' centres below the body's
         Fixed ride = kartY();                  // the body's centre over the ground: on its tyres
         Fixed reach = kartR();                 // how far from its centre a shot meets it
         Fixed mass;                            // what it weighs, from its parts; 0: its body's volume at the kart's density
@@ -1724,8 +1739,8 @@ private:
     static Fixed padArrow()  { return F(9, 10); }    // an arrow's length
     static constexpr int padBeat() { return 40; }
     // The tyres at the body's corners, in its frame: across, ahead.
-    static Fixed tyreSide()  { return F(70, 100); }
-    static Fixed tyreAhead() { return F(64, 100); }
+    static Fixed tyreSide()  { return F(70, 100) * kartScale(); }
+    static Fixed tyreAhead() { return F(64, 100) * kartScale(); }
     // A MARK, from the heat a tyre sheds per unit of road (a force: its
     // share of the friction against its speed) over its quarter of the
     // kart's mass -- a deceleration. Nothing below markFrom(); full black
@@ -1741,8 +1756,8 @@ private:
     static Fixed markRunMax(){ return F(4); }       // ...at most this
     static Fixed markTurn()  { return F(99, 100); } // a way turned past ~8 degrees ends a segment...
     static Fixed markMin()   { return F(1, 4); }    // ...this long at least
-    static Fixed kartY()     { return F(25, 100); }   // the kart's ride height: its body's centre over the ground
-    static Fixed kartR()     { return F(1); }          // the kart's reach a shot meets
+    static Fixed kartY()     { return F(25, 100) * kartScale(); }   // the kart's ride height: its body's centre over the ground
+    static Fixed kartR()     { return kartScale(); }   // the kart's reach a shot meets
     static Fixed gravity()   { return F(10); }        // light: half of what it was -- air is where the fun is
     static Fixed climb()     { return F(35, 100); }   // more ground than this in one step is a wall
     static Fixed noseRise()  { return F(7, 10); }     // ...and this much under the nose (a slope of ~0.75)
@@ -5302,13 +5317,14 @@ private:
             const float frac = static_cast<float>(s.hp) / kFullHp;
             const float shift = -0.85f * (1.0f - frac);
             const float rx = fz, rz = -fx;
+            // A unit over the body's middle: clear of a kart at kartScale(), and the bar kept its size, to be read.
             {
                 std::lock_guard<std::recursive_mutex> lk(back->TreeMutex());
                 OrderVector& b = back->RowsUnder();
-                b.PlaceAt(Fixed::From(px), Fixed::From(py + 1.35f), Fixed::From(pz));
+                b.PlaceAt(Fixed::From(px), Fixed::From(py + 1.0f), Fixed::From(pz));
                 b.Orient(Fixed::Zero(), Fixed::One(), Fixed::Zero(), Fixed::From(yaw));
                 OrderVector& f = fill->RowsUnder();
-                f.PlaceAt(Fixed::From(px + rx * shift), Fixed::From(py + 1.35f), Fixed::From(pz + rz * shift));
+                f.PlaceAt(Fixed::From(px + rx * shift), Fixed::From(py + 1.0f), Fixed::From(pz + rz * shift));
                 f.Orient(Fixed::Zero(), Fixed::One(), Fixed::Zero(), Fixed::From(yaw));
             }
             back->RowsWritten(); fill->RowsWritten();
@@ -5774,12 +5790,12 @@ private:
         if (what == "reverse") return { v.rev_acc, v.rev_top };
         if (what == "coast") return { v.coast };
         if (what == "steer") return { v.lock, v.jump, v.ease, v.back };
-        if (what == "wheelbase") return { v.base };
+        if (what == "wheelbase") return { fullSized(v.base) };
         if (what == "grip") return { v.grip, v.brake_grip };
         if (what == "slide") return { v.slide_free, v.slide_least };
-        if (what == "tyres") return { F(v.tyres), v.side, v.ahead };
-        if (what == "tyre") return { v.tyre_d, v.tyre_w, v.drop };
-        if (what == "reach") return { v.reach };
+        if (what == "tyres") return { F(v.tyres), fullSized(v.side), fullSized(v.ahead) };
+        if (what == "tyre") return { fullSized(v.tyre_d), fullSized(v.tyre_w), fullSized(v.drop) };
+        if (what == "reach") return { fullSized(v.reach) };
         if (what == "lean") return { v.lean };
         if (what == "ram") return { F(v.ram) };
         return {};
@@ -5807,7 +5823,8 @@ private:
         for (const VPart& p : v.parts)
         {
             out += " " + p.shape + " " + p.material;
-            for (Fixed f : { p.x, p.y, p.z, p.hx, p.hy, p.hz, p.r, p.g, p.b, p.a, p.qw, p.qx, p.qy, p.qz }) out += " " + std::to_string(f.raw);
+            for (Fixed f : { fullSized(p.x), fullSized(p.y), fullSized(p.z), fullSized(p.hx), fullSized(p.hy), fullSized(p.hz),
+                             p.r, p.g, p.b, p.a, p.qw, p.qx, p.qy, p.qz }) out += " " + std::to_string(f.raw);
         }
         return out;
     }
@@ -5833,8 +5850,8 @@ private:
             if (v->parts.empty())
             {
                 Fixed w, h, d;
-                if (!extentWords(v->body.empty() ? m_slots[static_cast<size_t>(me)].made_body : v->body, w, h, d)) { w = F(11, 10); h = F(4, 10); d = F(2); }
-                out << "add 0 box 0 " << raw(v->ride) << " 0 " << raw(w / F(2)) << " " << raw(h / F(2)) << " " << raw(d / F(2)) << " "
+                if (!extentWords(v->body.empty() ? m_slots[static_cast<size_t>(me)].made_body : v->body, w, h, d)) { w = F(11, 10) * kartScale(); h = F(4, 10) * kartScale(); d = F(2) * kartScale(); }
+                out << "add 0 box 0 " << raw(fullSized(v->ride)) << " 0 " << raw(fullSized(w / F(2))) << " " << raw(fullSized(h / F(2))) << " " << raw(fullSized(d / F(2))) << " "
                     << raw(m_key[0]) << " " << raw(m_key[1]) << " " << raw(m_key[2]) << " " << raw(Fixed::One()) << " " << raw(Fixed::One()) << " 0 0 0\n";
             }
             else
@@ -5842,7 +5859,8 @@ private:
                 {
                     const VPart& p = v->parts[i];
                     out << "add " << i << " " << p.shape;
-                    for (Fixed f : { p.x, p.y, p.z, p.hx, p.hy, p.hz, p.r, p.g, p.b, p.a, p.qw, p.qx, p.qy, p.qz }) out << " " << raw(f);
+                    for (Fixed f : { fullSized(p.x), fullSized(p.y), fullSized(p.z), fullSized(p.hx), fullSized(p.hy), fullSized(p.hz),
+                                     p.r, p.g, p.b, p.a, p.qw, p.qx, p.qy, p.qz }) out << " " << raw(f);
                     if (p.material != "-") out << " " << p.material;
                     out << "\n";
                 }
@@ -6143,7 +6161,7 @@ private:
         }
         if (boxes.empty())
         {
-            Fixed w = F(11, 10), h = F(4, 10), d = F(2);
+            Fixed w = F(11, 10) * kartScale(), h = F(4, 10) * kartScale(), d = F(2) * kartScale();
             extentWords(v.body.empty() ? s.made_body : v.body, w, h, d);
             boxes.push_back({ 0.0f, 0.0f, v.ride.ToFloat(), d.ToFloat(), h.ToFloat(), team });
         }
@@ -6432,6 +6450,9 @@ private:
         if (what == "reverse" && need(2) && positive(2)) { v.rev_acc = n[0]; v.rev_top = n[1]; return true; }
         if (what == "coast" && need(1) && n[0].raw >= 0) { v.coast = n[0]; return true; }
         if (what == "steer" && need(4) && positive(4)) { v.lock = n[0]; v.jump = n[1]; v.ease = n[2]; v.back = n[3]; return true; }
+        // Geometry is said in a full-sized kart's metres, taken at kartScale().
+        if (what == "wheelbase" || what == "tyres" || what == "body" || what == "tyre" || what == "reach")
+            for (size_t i = (what == "tyres" ? 1 : 0); i < n.size(); ++i) n[i] = n[i] * kartScale();   // tyres: its count is not a length
         if (what == "wheelbase" && need(1) && positive(1)) { v.base = n[0]; return true; }
         if (what == "grip" && need(2) && positive(2)) { v.grip = n[0]; v.brake_grip = n[1]; return true; }
         if (what == "slide" && need(2) && positive(2) && n[0] < Fixed::One() && n[1] <= Fixed::One()) { v.slide_free = n[0]; v.slide_least = n[1]; return true; }
@@ -6442,13 +6463,13 @@ private:
         }
         if (what == "body" && need(3) && positive(3))
         {
-            v.body = said[0] + ", " + said[1] + ", " + said[2]; v.volume = n[0] * n[1] * n[2];
+            v.body = exact(n[0].ToFloat()) + ", " + exact(n[1].ToFloat()) + ", " + exact(n[2].ToFloat()); v.volume = n[0] * n[1] * n[2];
             return true;
         }
         // A tyre stands on the ground: the body rides its radius and the drop over it.
         if (what == "tyre" && need(3) && positive(2) && (n[0] / F(2) + n[2]).IsPositive())
         {
-            v.tyre = said[0] + ", " + said[1] + ", " + said[0]; v.drop = n[2]; v.ride = n[0] / F(2) + n[2];
+            v.tyre = exact(n[0].ToFloat()) + ", " + exact(n[1].ToFloat()) + ", " + exact(n[0].ToFloat()); v.drop = n[2]; v.ride = n[0] / F(2) + n[2];
             v.tyre_d = n[0]; v.tyre_w = n[1];
             return true;
         }
@@ -6466,7 +6487,9 @@ private:
     {
         if (pt.shape != "box" && !partShapeLocked(pt.shape)) return false;
         if (pt.material != "-" && densityOfLocked(pt.material).IsZero()) return false;
-        pt.x = n[0]; pt.y = n[1]; pt.z = n[2]; pt.hx = n[3]; pt.hy = n[4]; pt.hz = n[5];
+        // In a full-sized kart's metres, taken at kartScale(), as every vehicle's numbers are.
+        pt.x = n[0] * kartScale(); pt.y = n[1] * kartScale(); pt.z = n[2] * kartScale();
+        pt.hx = n[3] * kartScale(); pt.hy = n[4] * kartScale(); pt.hz = n[5] * kartScale();
         pt.r = n[6]; pt.g = n[7]; pt.b = n[8]; pt.a = n[9]; pt.qw = n[10]; pt.qx = n[11]; pt.qy = n[12]; pt.qz = n[13];
         if (!pt.hx.IsPositive() || !pt.hy.IsPositive() || !pt.hz.IsPositive()) return false;
         for (Fixed c : { pt.r, pt.g, pt.b, pt.a }) if (c.raw < 0 || c > Fixed::One()) return false;
