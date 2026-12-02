@@ -30,7 +30,9 @@
  * fields is the consumer's to skip and count (`-> run` does).
  *
  * The path is the stream's config, read as the edge opens: a Table holds no
- * state of its own, so one Table can be read from any number of files.
+ * state of its own, so one Table can be read from any number of files. Not
+ * there, a path below modules/ is tried where a page stages it: from the
+ * modules folder's own place (the page's working directory).
  */
 class Table : public DeletableBase<Table>
 {
@@ -47,6 +49,12 @@ public:
     {
         sent = 0; dropped = 0;
         std::ifstream in(path);
+        // As a script name is found: a page stages a module's files under their
+        // place below modules/ (www/modules.json), and that is where it runs --
+        // so ACE_ROOT/modules/<Module>/data/x.tsv, the build machine's path, is
+        // <Module>/data/x.tsv there.
+        const size_t mods = path.rfind("/modules/");
+        if (!in && mods != std::string::npos) in.open(path.substr(mods + 9));
         if (!in) return "cannot open '" + path + "'";
         std::string line;
         bool header = false;
