@@ -1,0 +1,16 @@
+#!/usr/bin/env etcs
+# THE HOVER: it floats on its thrusters -- almost no grip at all, so it glides, slides
+# far and keeps its speed through a turn, and it is slow to stop. Nothing else
+# drives like it. Its tyres are its thrusters, small, under its skirt.
+#   run kart_vehicle_hover.etcs battle=<KartBattle> world=<Scene3D>
+# Its numbers and its look are rows (data_matrix): data/hover_tune.tsv, data/hover_look.tsv.
+requires battle [KartBattle]
+requires world [Drawable3D]
+battle.AddVehicle(hover)
+spawn DatabaseProvider::Table hover_rows
+hover_rows.RowProduce(ACE_ROOT/modules/KartProvider/data/hover_tune.tsv) -> run kart_tune.etcs battle=battle
+world.spawn(RenderProvider::Mesh hover_look)
+hover_look.Create()
+hover_look.Clear()
+hover_rows.RowProduce(ACE_ROOT/modules/KartProvider/data/hover_look.tsv) -> run kart_look_box.etcs look=hover_look
+battle.VehicleLook(@hover_look)

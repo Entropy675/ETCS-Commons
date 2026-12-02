@@ -1,0 +1,16 @@
+#!/usr/bin/env etcs
+# THE TANK: the heaviest thing in the arena -- slow to its top, slow to turn and to
+# stop, gripping like a track and hardly sliding, and over five karts' weight: it
+# shoves everything aside and its ram hurts most. The biggest target there is.
+#   run kart_vehicle_tank.etcs battle=<KartBattle> world=<Scene3D>
+# Its numbers and its look are rows (data_matrix): data/tank_tune.tsv, data/tank_look.tsv.
+requires battle [KartBattle]
+requires world [Drawable3D]
+battle.AddVehicle(tank)
+spawn DatabaseProvider::Table tank_rows
+tank_rows.RowProduce(ACE_ROOT/modules/KartProvider/data/tank_tune.tsv) -> run kart_tune.etcs battle=battle
+world.spawn(RenderProvider::Mesh tank_look)
+tank_look.Create()
+tank_look.Clear()
+tank_rows.RowProduce(ACE_ROOT/modules/KartProvider/data/tank_look.tsv) -> run kart_look_box.etcs look=tank_look
+battle.VehicleLook(@tank_look)

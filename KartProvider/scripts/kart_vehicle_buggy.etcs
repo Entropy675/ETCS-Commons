@@ -1,0 +1,16 @@
+#!/usr/bin/env etcs
+# THE BUGGY: big soft wheels on a long frame, light for its size -- quick off the
+# line and over the bumps, a lot of air off a ramp, and it lands on its tyres. A
+# middling target, a middling ram.
+#   run kart_vehicle_buggy.etcs battle=<KartBattle> world=<Scene3D>
+# Its numbers and its look are rows (data_matrix): data/buggy_tune.tsv, data/buggy_look.tsv.
+requires battle [KartBattle]
+requires world [Drawable3D]
+battle.AddVehicle(buggy)
+spawn DatabaseProvider::Table buggy_rows
+buggy_rows.RowProduce(ACE_ROOT/modules/KartProvider/data/buggy_tune.tsv) -> run kart_tune.etcs battle=battle
+world.spawn(RenderProvider::Mesh buggy_look)
+buggy_look.Create()
+buggy_look.Clear()
+buggy_rows.RowProduce(ACE_ROOT/modules/KartProvider/data/buggy_look.tsv) -> run kart_look_box.etcs look=buggy_look
+battle.VehicleLook(@buggy_look)

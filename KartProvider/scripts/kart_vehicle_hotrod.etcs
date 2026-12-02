@@ -1,0 +1,15 @@
+#!/usr/bin/env etcs
+# THE HOTROD: a big engine in front -- the strongest boost of all, a high top, and a
+# rear end that lets go: it drifts readily and keeps its speed through a slide.
+#   run kart_vehicle_hotrod.etcs battle=<KartBattle> world=<Scene3D>
+# Its numbers and its look are rows (data_matrix): data/hotrod_tune.tsv, data/hotrod_look.tsv.
+requires battle [KartBattle]
+requires world [Drawable3D]
+battle.AddVehicle(hotrod)
+spawn DatabaseProvider::Table hotrod_rows
+hotrod_rows.RowProduce(ACE_ROOT/modules/KartProvider/data/hotrod_tune.tsv) -> run kart_tune.etcs battle=battle
+world.spawn(RenderProvider::Mesh hotrod_look)
+hotrod_look.Create()
+hotrod_look.Clear()
+hotrod_rows.RowProduce(ACE_ROOT/modules/KartProvider/data/hotrod_look.tsv) -> run kart_look_box.etcs look=hotrod_look
+battle.VehicleLook(@hotrod_look)

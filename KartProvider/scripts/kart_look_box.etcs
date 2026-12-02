@@ -1,0 +1,5 @@
+#!/usr/bin/env etcs
+# ONE BOX of a vehicle's look (data/<vehicle>_look.tsv), in its body's unit box.
+# Columns: x y z w h d (the box's middle and its size, as Mesh.AddBox takes them).
+requires look [Mesh]
+look.AddBox({{x}}, {{y}}, {{z}}, {{w}}, {{h}}, {{d}})

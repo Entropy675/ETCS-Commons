@@ -1,0 +1,18 @@
+# hotrod: its look (kart_look_box.etcs runs a row each), boxes in its body's unit box --
+# 1.2 across, 0.45 up, 2.4 along: a box at (x, y, z) sized (w, h, d) in metres is
+# x/1.2 y/0.45 z/2.4 w/1.2 h/0.45 d/2.4.
+x	y	z	w	h	d
+# the body, long
+0.0000	-0.1111	-0.0417	0.8333	0.6667	0.8750
+# the cab, set back
+0.0000	0.4889	-0.1875	0.7500	0.6222	0.3333
+# the engine block out through the bonnet
+0.0000	0.4444	0.2292	0.4167	0.5556	0.2500
+# its two stacks
+0.1500	1.0000	0.2292	0.0667	0.5556	0.0333
+-0.1500	1.0000	0.2292	0.0667	0.5556	0.0333
+# the grille
+0.0000	-0.0444	0.4667	0.5000	0.5556	0.0250
+# the rear fenders, wide
+0.4583	0.0000	-0.3125	0.1250	0.6667	0.2500
+-0.4583	0.0000	-0.3125	0.1250	0.6667	0.2500

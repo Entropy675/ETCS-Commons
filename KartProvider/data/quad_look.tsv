@@ -1,0 +1,16 @@
+# quad: its look (kart_look_box.etcs runs a row each), boxes in its body's unit box --
+# 0.9 across, 0.5 up, 1.4 along: a box at (x, y, z) sized (w, h, d) in metres is
+# x/0.9 y/0.5 z/1.4 w/0.9 h/0.5 d/1.4.
+x	y	z	w	h	d
+# the frame and engine
+0.0000	-0.2000	0.0000	0.6667	0.6000	0.8571
+# the fenders over each pair of wheels
+0.0000	0.2000	0.3929	1.1111	0.1600	0.3214
+0.0000	0.2000	-0.3929	1.1111	0.1600	0.3214
+# the seat
+0.0000	0.3000	-0.0714	0.3889	0.3000	0.4286
+# the bars
+0.0000	0.7000	0.2500	0.8889	0.1000	0.0357
+# the rider: a body and a helmet
+0.0000	1.1000	-0.0357	0.4444	1.0000	0.1786
+0.0000	1.8000	0.0000	0.2778	0.4400	0.1786

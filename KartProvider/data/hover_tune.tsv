@@ -1,0 +1,19 @@
+# hover: its tunings (kart_tune.etcs runs a row each), in a full-sized kart's metres;
+# KartBattle takes the lengths at its kartScale(). The kart's own: kart_vehicle_moto.etcs.
+what	values
+top	25
+boost	34 18
+push	2.2 9 1.8
+brake	8
+reverse	4 5
+coast	0.3
+steer	0.45 0.5 1.5 3
+wheelbase	1.5
+grip	7 4
+slide	0.4 0.08
+tyres	4 0.7 0.7
+body	1.3 0.35 1.9
+tyre	0.22 0.14 0.25
+reach	1.0
+lean	0
+ram	16

@@ -1,0 +1,19 @@
+# buggy: its look (kart_look_box.etcs runs a row each), boxes in its body's unit box --
+# 1.3 across, 0.5 up, 2.1 along: a box at (x, y, z) sized (w, h, d) in metres is
+# x/1.3 y/0.5 z/2.1 w/1.3 h/0.5 d/2.1.
+x	y	z	w	h	d
+# the floor pan, low
+0.0000	-0.3000	0.0000	0.8462	0.2000	0.9048
+# the seat in the middle
+0.0000	0.1000	-0.0714	0.3846	0.6000	0.2381
+# the roll cage: four posts
+0.3462	0.7000	0.1667	0.0462	1.4000	0.0286
+-0.3462	0.7000	0.1667	0.0462	1.4000	0.0286
+0.3462	0.7000	-0.2619	0.0462	1.4000	0.0286
+-0.3462	0.7000	-0.2619	0.0462	1.4000	0.0286
+# ...and its roof bars
+0.0000	1.4000	-0.0476	0.7385	0.1200	0.4571
+# the engine at the back, open
+0.0000	0.2000	-0.4048	0.5385	0.7000	0.1667
+# the nose bar ahead
+0.0000	-0.1000	0.4762	0.7692	0.2400	0.0476

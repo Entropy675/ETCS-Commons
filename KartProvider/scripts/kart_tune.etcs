@@ -1,0 +1,6 @@
+#!/usr/bin/env etcs
+# ONE TUNING of a vehicle's table (data/<vehicle>_tune.tsv): `what` and its
+# numbers, as KartBattle::Tune reads them, for the vehicle being described.
+# Columns: what values.
+requires battle [KartBattle]
+battle.Tune({{what}} {{values}})

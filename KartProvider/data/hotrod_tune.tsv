@@ -1,0 +1,19 @@
+# hotrod: its tunings (kart_tune.etcs runs a row each), in a full-sized kart's metres;
+# KartBattle takes the lengths at its kartScale(). The kart's own: kart_vehicle_moto.etcs.
+what	values
+top	27
+boost	42 26
+push	3.5 13 2.5
+brake	18
+reverse	5 6
+coast	0.5
+steer	0.42 0.5 1.5 3
+wheelbase	1.9
+grip	15 8
+slide	0.5 0.12
+tyres	4 0.7 0.8
+body	1.2 0.45 2.4
+tyre	0.56 0.3 0.02
+reach	1.05
+lean	0
+ram	22

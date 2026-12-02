@@ -1,0 +1,19 @@
+# buggy: its tunings (kart_tune.etcs runs a row each), in a full-sized kart's metres;
+# KartBattle takes the lengths at its kartScale(). The kart's own: kart_vehicle_moto.etcs.
+what	values
+top	26
+boost	34 20
+push	3 12 2.5
+brake	18
+reverse	5 6
+coast	0.5
+steer	0.45 0.5 1.4 3
+wheelbase	1.8
+grip	16 8
+slide	0.55 0.2
+tyres	4 0.8 0.72
+body	1.3 0.5 2.1
+tyre	0.7 0.3 0.05
+reach	1.1
+lean	0.2
+ram	16

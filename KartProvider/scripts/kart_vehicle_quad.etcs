@@ -1,0 +1,15 @@
+#!/usr/bin/env etcs
+# THE QUAD: short and nimble -- the tightest turn there is, on a short base and a
+# quick wheel, leaning into its turns as its rider does; a light ram, a small target.
+#   run kart_vehicle_quad.etcs battle=<KartBattle> world=<Scene3D>
+# Its numbers and its look are rows (data_matrix): data/quad_tune.tsv, data/quad_look.tsv.
+requires battle [KartBattle]
+requires world [Drawable3D]
+battle.AddVehicle(quad)
+spawn DatabaseProvider::Table quad_rows
+quad_rows.RowProduce(ACE_ROOT/modules/KartProvider/data/quad_tune.tsv) -> run kart_tune.etcs battle=battle
+world.spawn(RenderProvider::Mesh quad_look)
+quad_look.Create()
+quad_look.Clear()
+quad_rows.RowProduce(ACE_ROOT/modules/KartProvider/data/quad_look.tsv) -> run kart_look_box.etcs look=quad_look
+battle.VehicleLook(@quad_look)

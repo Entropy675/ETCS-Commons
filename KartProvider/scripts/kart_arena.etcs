@@ -87,8 +87,14 @@ run kart_looks.etcs world=anchor battle=battle
 # of its numbers and its look (kart_vehicle_*.etcs) ─────────────────────────
 run kart_vehicle_moto.etcs battle=battle world=anchor
 run kart_vehicle_bike.etcs battle=battle
-run kart_vehicle_pickup.etcs battle=battle world=anchor
+run kart_vehicle_pickup.etcs battle=battle
 run kart_vehicle_truck.etcs battle=battle
+run kart_vehicle_buggy.etcs battle=battle world=anchor
+run kart_vehicle_racer.etcs battle=battle world=anchor
+run kart_vehicle_tank.etcs battle=battle world=anchor
+run kart_vehicle_quad.etcs battle=battle world=anchor
+run kart_vehicle_hotrod.etcs battle=battle world=anchor
+run kart_vehicle_hover.etcs battle=battle world=anchor
 
 # ── then the first map out ─────────────────────────────────────────────────
 battle.Ready()

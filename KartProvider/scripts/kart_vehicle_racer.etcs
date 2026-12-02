@@ -1,0 +1,16 @@
+#!/usr/bin/env etcs
+# THE RACER: low, long and narrow -- the highest top of the cars and a tyre that
+# grips hard, a slide it keeps little of; quick to stop. Light and fragile: a
+# small target and a weak ram.
+#   run kart_vehicle_racer.etcs battle=<KartBattle> world=<Scene3D>
+# Its numbers and its look are rows (data_matrix): data/racer_tune.tsv, data/racer_look.tsv.
+requires battle [KartBattle]
+requires world [Drawable3D]
+battle.AddVehicle(racer)
+spawn DatabaseProvider::Table racer_rows
+racer_rows.RowProduce(ACE_ROOT/modules/KartProvider/data/racer_tune.tsv) -> run kart_tune.etcs battle=battle
+world.spawn(RenderProvider::Mesh racer_look)
+racer_look.Create()
+racer_look.Clear()
+racer_rows.RowProduce(ACE_ROOT/modules/KartProvider/data/racer_look.tsv) -> run kart_look_box.etcs look=racer_look
+battle.VehicleLook(@racer_look)
