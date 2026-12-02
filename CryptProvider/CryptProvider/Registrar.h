@@ -38,6 +38,11 @@
  *   POST <mount>/portal/admit     "<token> <key> <sig>": the key's Join word, naming the member;
  *                                 the session stands for the member's Admit word
  *   POST <mount>/portal/retire    "<token> <key>": the session stands for the member's word
+ *   POST <mount>/portal/lend      "<token> <key> <epoch>": the member's standing LENT to the
+ *                                 page's own session key (the key its links vouch with), for that
+ *                                 epoch -> the chain, hex: a Lent certificate by the member's ACE
+ *                                 identity, then that identity's and the chain above. A link the
+ *                                 page makes is then the member's, marked lent -- degraded
  *   POST <mount>/portal/close     "<token>"
  *
  * A session ends when it closes, when its member is retired, or after
@@ -641,6 +646,7 @@ private:
             if (!agreed) return "refused: that key's word does not name this member, in an epoch this registrar serves\n";
             return admit(x.member, key);
         }
+        if (verb == "lend" && w.size() == 3) return lend(x.member, w[1], w[2]);
         if (verb == "retire" && w.size() == 2)
         {
             ETCS::sig::Key key{};
@@ -651,6 +657,42 @@ private:
             return said;
         }
         return "refused: not the words portal/" + verb + " takes\n";
+    }
+
+    /*
+     * THE MEMBER'S STANDING, LENT: the member's ACE identity -- derived from its
+     * key, as at its registration -- certifies `key_hex` as Lent, for `epoch`.
+     * The key is the page's own (a tab's session key, made for the tab and
+     * forgotten with it); the session stands for the member's word, as it
+     * does for admit and retire. A Lent key vouches for links and issues
+     * nothing (core/Signature.h), and the lending ends with the epoch.
+     */
+    std::string lend(const ETCS::sig::Key& member, const std::string& key_hex, const std::string& epoch_hex)
+    {
+        ETCS::sig::Key key{};
+        ETCS::sig::Epoch epoch{};
+        if (!etcs_crypt::unhex(key_hex, key.data(), 32) || !etcs_crypt::unhex(epoch_hex, epoch.data(), 32))
+            return "refused: not a key and an epoch\n";
+        if (!epochs_.count(epoch)) return "refused: an epoch this registrar does not serve\n";
+        if (key == member) return "refused: a member's own key needs no lending\n";
+        Keypair* k = etcs_crypt::as<Keypair>(keypair_);
+        uint8_t seed[32], secret[64];
+        ETCS::sig::Certificate ident, leaf;
+        if (!k || !k->Holds() || !derive("ETCSACE1", member, seed)) return "refused: the registrar's key or secret is gone\n";
+        etcs_crypt::mc::crypto_ed25519_key_pair(secret, ident.subject.data(), seed);   // wipes seed
+        ident.role = ETCS::sig::Role::Identity; ident.issuer = pub_; ident.epochs = { epoch };
+        const std::string ipart = ETCS::sig::signed_part(ident);
+        k->Sign(reinterpret_cast<const uint8_t*>(ipart.data()), ipart.size(), ident.signature);
+        leaf.role = ETCS::sig::Role::Lent; leaf.subject = key; leaf.issuer = ident.subject; leaf.epochs = { epoch };
+        const std::string lpart = ETCS::sig::signed_part(leaf);
+        etcs_crypt::mc::crypto_ed25519_sign(leaf.signature, secret, reinterpret_cast<const uint8_t*>(lpart.data()), lpart.size());
+        etcs_crypt::wipe(secret, sizeof secret);
+        std::vector<ETCS::sig::Certificate> chain{ leaf, ident };
+        chain.insert(chain.end(), above_.begin(), above_.end());
+        const std::string bytes = ETCS::sig::encode_chain(chain);
+        ETCS_LOG("Registrar", "a member's standing lent to a page's key, under ACE identity "
+                 << etcs_crypt::hex(ident.subject.data(), 8));
+        return etcs_crypt::hex(reinterpret_cast<const uint8_t*>(bytes.data()), bytes.size()) + "\n";
     }
 
     // The oldest session `of` picks goes: one not signed in before one that is.
