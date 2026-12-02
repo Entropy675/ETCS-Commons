@@ -102,3 +102,33 @@ battle.AddPickupUp(88.5, -88.5)
 battle.AddPickupUp(-88.5, -88.5)
 battle.AddPickup(15.0, -15.0)
 battle.AddPickup(-15.0, 15.0)
+
+# ── shells (GeometryProvider::Seashell: a coiled tube; SetForm <pitch> <growth> <flat>) ──
+# At three scales, as on the desert: small ones scattered where the floor is open,
+# a mound or a spiral ramp where there is room for one, and past the rim a landmark.
+# Here the open floor is lava: the shells stand on its floor as islands to jump across.
+# an ammonite, a flat coil 19 across standing on the lava floor, its top half a unit over the shore: an island.
+spawn GeometryProvider::Seashell lava_ne
+lava_ne.Create(8.0, 2.2, 2.0)
+lava_ne.SetForm(0.0, 3.0, 0.8)
+battle.AddShape(@lava_ne, 38.0, 38.0, 0.0, 0.0)
+# an ammonite, a flat coil 19 across standing on the lava floor, its top half a unit over the shore: an island.
+spawn GeometryProvider::Seashell lava_sw
+lava_sw.Create(8.0, 2.2, 2.0)
+lava_sw.SetForm(0.0, 3.0, 0.8)
+battle.AddShape(@lava_sw, -38.0, -38.0, 180.0, 0.0)
+# an ammonite, a flat coil 19 across standing on the lava floor, its top half a unit over the shore: an island.
+spawn GeometryProvider::Seashell lava_se
+lava_se.Create(8.0, 2.2, 2.0)
+lava_se.SetForm(0.0, 3.0, 0.8)
+battle.AddShape(@lava_se, 38.0, -38.0, 90.0, 0.0)
+# an ammonite, a flat coil 19 across standing on the lava floor, its top half a unit over the shore: an island.
+spawn GeometryProvider::Seashell lava_nw
+lava_nw.Create(8.0, 2.2, 2.0)
+lava_nw.SetForm(0.0, 3.0, 0.8)
+battle.AddShape(@lava_nw, -38.0, 38.0, 270.0, 0.0)
+# Past the rim: a conch, 73 across and 26 high.
+spawn GeometryProvider::Seashell lava_far
+lava_far.Create(30.0, 9.0, 2.5)
+lava_far.SetForm(1.4, 4.2, 0.38)
+battle.AddScenery(@lava_far, 0.0, -150.0, 180.0)

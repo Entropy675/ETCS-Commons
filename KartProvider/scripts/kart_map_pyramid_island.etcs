@@ -87,3 +87,33 @@ battle.AddPickup(22.0, 8.0)
 battle.AddPickup(-22.0, -8.0)
 battle.AddPickup(8.0, -22.0)
 battle.AddPickup(-8.0, 22.0)
+
+# ── shells (GeometryProvider::Seashell: a coiled tube; SetForm <pitch> <growth> <flat>) ──
+# At three scales, as on the desert: small ones scattered where the floor is open,
+# a mound or a spiral ramp where there is room for one, and past the rim a landmark.
+# Here the open floor is lava: the shells stand on its floor as islands to jump across.
+# an ammonite, a flat coil 19 across standing on the lava floor, its top half a unit over the shore: an island.
+spawn GeometryProvider::Seashell pyramid_island_e
+pyramid_island_e.Create(8.0, 2.2, 2.0)
+pyramid_island_e.SetForm(0.0, 3.0, 0.8)
+battle.AddShape(@pyramid_island_e, 62.0, 0.0, 0.0, 0.0)
+# an ammonite, a flat coil 19 across standing on the lava floor, its top half a unit over the shore: an island.
+spawn GeometryProvider::Seashell pyramid_island_w
+pyramid_island_w.Create(8.0, 2.2, 2.0)
+pyramid_island_w.SetForm(0.0, 3.0, 0.8)
+battle.AddShape(@pyramid_island_w, -62.0, 0.0, 180.0, 0.0)
+# an ammonite, a flat coil 19 across standing on the lava floor, its top half a unit over the shore: an island.
+spawn GeometryProvider::Seashell pyramid_island_n
+pyramid_island_n.Create(8.0, 2.2, 2.0)
+pyramid_island_n.SetForm(0.0, 3.0, 0.8)
+battle.AddShape(@pyramid_island_n, 0.0, 62.0, 270.0, 0.0)
+# an ammonite, a flat coil 19 across standing on the lava floor, its top half a unit over the shore: an island.
+spawn GeometryProvider::Seashell pyramid_island_s
+pyramid_island_s.Create(8.0, 2.2, 2.0)
+pyramid_island_s.SetForm(0.0, 3.0, 0.8)
+battle.AddShape(@pyramid_island_s, 0.0, -62.0, 90.0, 0.0)
+# Past the rim: an auger spire, 27 across and 75 high.
+spawn GeometryProvider::Seashell pyramid_island_far
+pyramid_island_far.Create(10.0, 4.0, 5.0)
+pyramid_island_far.SetForm(5.0, 3.0, 1.0)
+battle.AddScenery(@pyramid_island_far, 0.0, 150.0, 0.0)

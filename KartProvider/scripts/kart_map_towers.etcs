@@ -121,3 +121,37 @@ battle.AddPickupUp(48.0, 88.0)
 battle.AddPickup(64.0, -88.0)
 battle.AddHill(80.0, 72.0, 6.0, 1.4)
 battle.AddPad(88.0, -72.0, 0.0)
+
+# ── shells (GeometryProvider::Seashell: a coiled tube; SetForm <pitch> <growth> <flat>) ──
+# At three scales, as on the desert: small ones scattered where the floor is open,
+# a mound or a spiral ramp where there is room for one, and past the rim a landmark.
+# a corkscrew, 18 across: a spiral ramp, 1 in 6.4, to 8.5 up.
+spawn GeometryProvider::Seashell towers_ramp_n
+towers_ramp_n.Create(7.0, 2.5, 1.25)
+towers_ramp_n.SetForm(2.4, 1.5, 0.45)
+battle.AddShape(@towers_ramp_n, 22.0, 64.0, 0.0, 0.3)
+# a corkscrew, 18 across: a spiral ramp, 1 in 6.4, to 8.5 up.
+spawn GeometryProvider::Seashell towers_ramp_s
+towers_ramp_s.Create(7.0, 2.5, 1.25)
+towers_ramp_s.SetForm(2.4, 1.5, 0.45)
+battle.AddShape(@towers_ramp_s, -22.0, -64.0, 180.0, 0.3)
+# a snail, tip up and mouth in the floor, 8 across and 3 high.
+spawn GeometryProvider::Seashell towers_a
+towers_a.Create(2.6, 1.6, 2.5)
+towers_a.SetForm(-0.7, 3.8, 0.92)
+battle.AddShape(@towers_a, 22.0, -58.0, 90.0, 0.4)
+# a snail, tip up and mouth in the floor, 8 across and 3 high.
+spawn GeometryProvider::Seashell towers_b
+towers_b.Create(2.6, 1.6, 2.5)
+towers_b.SetForm(-0.7, 3.8, 0.92)
+battle.AddShape(@towers_b, -22.0, 58.0, 270.0, 0.4)
+# Past the rim: an auger spire, 27 across and 75 high.
+spawn GeometryProvider::Seashell towers_far_ne
+towers_far_ne.Create(10.0, 4.0, 5.0)
+towers_far_ne.SetForm(5.0, 3.0, 1.0)
+battle.AddScenery(@towers_far_ne, 130.0, 130.0, 0.0)
+# Past the rim: an auger spire, 27 across and 75 high.
+spawn GeometryProvider::Seashell towers_far_sw
+towers_far_sw.Create(10.0, 4.0, 5.0)
+towers_far_sw.SetForm(5.0, 3.0, 1.0)
+battle.AddScenery(@towers_far_sw, -130.0, -130.0, 180.0)

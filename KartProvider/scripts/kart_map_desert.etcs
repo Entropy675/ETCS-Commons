@@ -65,28 +65,31 @@ battle.AddShape(@dune, 56.0, -56.0, 270.0)
 # ── the shells (Seashell: a coiled tube; SetForm <pitch> <growth> <flat>) ──
 #
 # Embedded deeper into the sand floor so lower flanks and under-coils seat
-# firmly while keeping top roads and rounded crowns drivable.
+# firmly while keeping top roads and rounded crowns drivable. Sized to stand
+# clear of the wall lanes, where the pads are (the funnel 83 across and 38
+# high, the corkscrew 75 across and 76 high, the snail 34 across): bigger, and
+# their coils came down over the pads and past the walls.
 spawn GeometryProvider::Seashell funnel
-funnel.Create(62.0, 18.0, 2.5)
+funnel.Create(35.0, 10.0, 2.5)
 funnel.SetForm(2.0, 4.5, 0.35)
 battle.AddShape(@funnel, 38.0, 38.0, 0.0, 9.0)
 
 spawn GeometryProvider::Seashell corkscrew
-corkscrew.Create(40.0, 10.5, 3.0)
+corkscrew.Create(30.0, 7.9, 3.0)
 corkscrew.SetForm(3.2, 1.2, 0.42)
 battle.AddShape(@corkscrew, -38.0, 38.0, 0.0, 5.5)
 battle.AddPickupUp(-33.3, 36.3)
 
 spawn GeometryProvider::Seashell snail
-snail.Create(12.5, 11.0, 2.5)
+snail.Create(10.0, 8.8, 2.5)
 snail.SetForm(-0.7, 3.8, 0.92)
-battle.AddShape(@snail, 72.0, -20.0, 45.0, 2.2)
+battle.AddShape(@snail, 66.0, -12.0, 45.0, 1.8)
 
 # Past the rim: single outer scenery shell.
 spawn GeometryProvider::Seashell conch
 conch.Create(48.0, 14.5, 2.5)
 conch.SetForm(1.4, 4.2, 0.38)
-battle.AddScenery(@conch, 0.0, 134.0, 0.0)
+battle.AddScenery(@conch, 0.0, 150.0, 0.0)
 
 battle.AddSpawn(-80.0, -80.0)
 battle.AddSpawn(80.0, 80.0)
