@@ -1,0 +1,25 @@
+# pickup: its parts (kart_part.etcs runs a row each), in a full-sized kart's metres, y 0 the
+# ground, +z ahead; KartBattle takes them at its kartScale(). The boxes are its look as it was
+# (1.5 x 0.55 x 2.6 riding at 0.3), each now a part at the kart's own density: 2.30 karts all told,
+# the 2.44 its one body gave it. Painted the livery key (0.85 0.18 0.22), drawn in the driver's colour.
+shape	material	x	y	z	hx	hy	hz	r	g	b	a	qw	qx	qy	qz
+# the chassis
+box	-	0.0000	0.3000	0.0000	0.7500	0.1250	1.3000	0.85	0.18	0.22	1	1	0	0	0
+# the cab
+box	-	0.0000	0.7250	0.4501	0.7000	0.3000	0.4501	0.85	0.18	0.22	1	1	0	0	0
+# the bonnet
+box	-	0.0000	0.5250	1.0800	0.7000	0.1000	0.1801	0.85	0.18	0.22	1	1	0	0	0
+# the bed's sides
+box	-	-0.6900	0.5750	-0.6500	0.0600	0.1500	0.6500	0.85	0.18	0.22	1	1	0	0	0
+box	-	0.6900	0.5750	-0.6500	0.0600	0.1500	0.6500	0.85	0.18	0.22	1	1	0	0	0
+# the tailgate
+box	-	0.0000	0.5750	-1.2501	0.6900	0.1500	0.0501	0.85	0.18	0.22	1	1	0	0	0
+# the bumpers
+box	-	0.0000	0.2500	1.3299	0.7500	0.0800	0.0501	0.85	0.18	0.22	1	1	0	0	0
+box	-	0.0000	0.2500	-1.3299	0.7500	0.0800	0.0501	0.85	0.18	0.22	1	1	0	0	0
+# the lamp bar on the roof
+box	-	0.0000	1.0550	0.6001	0.4500	0.0300	0.0501	0.85	0.18	0.22	1	1	0	0	0
+# the hat: Claude's -- a soft rubber cowboy hat, which is a pen cap, given by Sibte and hung on
+# a standoff of the Pi Claude runs on (2026-12-01). Orange, on the cab's roof behind the lamps,
+# turned a little; its strap hangs down the cab as it hangs down the board.
+hat	rubber	0.0500	1.1180	0.4001	0.3000	0.0930	0.2640	1.0	0.45	0.28	1	0.9914	0	0.1305	0

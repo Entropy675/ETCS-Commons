@@ -26,12 +26,18 @@ battle.AddPartShape(pyramid @part_pyramid 0.3333)
 world.spawn(RenderProvider::Mesh part_wedge)
 run ../../RenderProvider/scripts/mesh_wedge.etcs shape=part_wedge
 battle.AddPartShape(wedge @part_wedge 0.5)
+# The hat (kart_hat_shape.etcs): a fifth of its box, a thin brim and a hollow crown. The
+# pickup wears it; a modeller's own build may, by the name.
+world.spawn(RenderProvider::Mesh part_hat)
+run kart_hat_shape.etcs shape=part_hat
+battle.AddPartShape(hat @part_hat 0.2)
 
 battle.AddMaterial(steel 3)
 battle.AddMaterial(alloy 1.5)
 battle.AddMaterial(plastic 0.8)
 battle.AddMaterial(wood 0.6)
 battle.AddMaterial(foam 0.2)
+battle.AddMaterial(rubber 0.5)
 
 # The modeller's red swatch (paint_model_bar.etcs).
 battle.LiveryKey(0.85, 0.18, 0.22)

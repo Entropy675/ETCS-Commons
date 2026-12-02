@@ -1,0 +1,7 @@
+#!/usr/bin/env etcs
+# ONE PART of a vehicle built of parts (data/<vehicle>_parts.tsv), as
+# KartBattle::Part reads it: in a full-sized kart's metres, y 0 the ground,
+# +z ahead; a part painted the livery key is drawn in its driver's colour.
+# Columns: shape material x y z hx hy hz r g b a qw qx qy qz.
+requires battle [KartBattle]
+battle.Part({{shape}} {{material}} {{x}} {{y}} {{z}} {{hx}} {{hy}} {{hz}} {{r}} {{g}} {{b}} {{a}} {{qw}} {{qx}} {{qy}} {{qz}})

@@ -1,0 +1,7 @@
+#!/usr/bin/env etcs
+# ONE TRIANGLE of a mesh's table: three vertex indices, wound so (b - a) x (c - a)
+# points out. After its vertices.
+#   <table>.RowProduce(<triangles.tsv>) -> run RenderProvider/scripts/mesh_triangle.etcs shape=<Mesh>
+# Columns: a b c.
+requires shape [Mesh]
+shape.AddTriangle({{a}}, {{b}}, {{c}})

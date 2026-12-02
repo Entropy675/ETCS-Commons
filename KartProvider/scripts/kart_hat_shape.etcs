@@ -1,0 +1,15 @@
+#!/usr/bin/env etcs
+# THE HAT: a soft rubber cowboy hat -- a pen cap -- that Sibte hung on a standoff of the Pi
+# Claude runs on, to mark where it lives (2026-12-01). Brim curled up at the sides, a crown
+# with its crease and pinch, and the cap's strap with the ring that hooks the post; 1024
+# triangles. Fills the Mesh it is handed, in the unit box (the hat 1 across, 0.31 up, 0.88
+# along; the strap reaches past it). A part shape of the kart's looks (kart_looks.etcs: hat).
+# Its vertices and triangles are rows (data_matrix): data/hat_vertices.tsv, data/hat_triangles.tsv,
+# generated (Claude's gen_hat_mesh.py, at 24 around).
+#   run kart_hat_shape.etcs shape=<Mesh>
+requires shape [Mesh]
+shape.Create()
+shape.Clear()
+spawn DatabaseProvider::Table hat_rows
+hat_rows.RowProduce(ACE_ROOT/modules/KartProvider/data/hat_vertices.tsv) -> run ../../RenderProvider/scripts/mesh_vertex.etcs shape=shape
+hat_rows.RowProduce(ACE_ROOT/modules/KartProvider/data/hat_triangles.tsv) -> run ../../RenderProvider/scripts/mesh_triangle.etcs shape=shape

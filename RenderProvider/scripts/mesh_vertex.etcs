@@ -1,0 +1,7 @@
+#!/usr/bin/env etcs
+# ONE VERTEX of a mesh's table, a row at a time (data_matrix): where, and which way
+# its face looks. Rows in order: a vertex's index is its row's.
+#   <table>.RowProduce(<vertices.tsv>) -> run RenderProvider/scripts/mesh_vertex.etcs shape=<Mesh>
+# Columns: x y z nx ny nz.
+requires shape [Mesh]
+shape.AddVertex({{x}}, {{y}}, {{z}}, {{nx}}, {{ny}}, {{nz}})
