@@ -470,6 +470,30 @@ DEFINE_WORK_FUNC(Persistence, Forget)  { (void)ctx; (void)data; self.Forget(); }
 DEFINE_WORK_FUNC(Persistence, Info)    { (void)ctx; (void)data; self.Info(); }
 DEFINE_WORK_FUNC(Persistence, Delete)  { (void)ctx; (void)data; self.DeleteConcrete(); }
 
+// --- Table ----------------------------------------------------------------------
+
+DEFINE_WORK_FUNC(Table, Delete) { (void)ctx; (void)data; self.DeleteConcrete(); }
+
+// RowProduce <path>  ->  the file's rows, in LocalDatabase.RowProduce's frames.
+DEFINE_STREAM_FUNC_PRODUCE(Table, RowProduce)
+{
+    (void)data; (void)self;
+    const std::string path = stream.getConfig().restAsString();
+    long rows = 0, dropped = 0;
+    bool gone = false;
+    const std::string why = Table::Rows(path, ETCS::Buffer::bufsize, [&](const std::string& frame) {
+        if (ctx.isInterrupted() || ctx.isTerminated()) return false;
+        ETCS::Buffer slot;
+        slot.writeString(frame.c_str());
+        if (!stream.writeRaw(slot)) { gone = true; return false; }
+        return true;
+    }, rows, dropped);
+    if (!why.empty()) { ETCS_LOG("Table", "RowProduce: " << why << "."); return; }
+    ETCS_LOG("Table", "RowProduce: " << rows << " row(s) sent from '" << path << "'"
+             << (dropped ? (", " + std::to_string(dropped) + " DROPPED (wider than one frame)") : "")
+             << (gone ? " -- the consumer went first" : ""));
+}
+
 // --- Keystore -------------------------------------------------------------------
 // No verb takes or answers the secret: it moves between Private types only.
 DEFINE_WORK_FUNC_TYPED(Keystore, Connect, (std::string, name))

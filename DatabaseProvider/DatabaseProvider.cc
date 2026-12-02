@@ -1,7 +1,7 @@
 #include "DatabaseProvider.h"
 
 
-ETCS_MODULE_EXPORT_MAIN(DatabaseProvider, "LocalDatabase Persistence Keystore") // "LocalDatabase RemoteDatabase" once the postgres leaf lands
+ETCS_MODULE_EXPORT_MAIN(DatabaseProvider, "LocalDatabase Persistence Keystore Table") // "LocalDatabase RemoteDatabase" once the postgres leaf lands
 // Make sure to create your tag types exported functions in the DatabaseProvider.h included above, with one of: 
 //  - DEFINE_WORK_FUNC_TYPED(Type, FuncName, (Type, VarName),(Type, VarName), ...)
 //  - DEFINE_WORK_FUNC(Type, FuncName)
@@ -37,6 +37,13 @@ ETCS_TAG_BLOCK_BASIC(Persistence, Save, Restore, Resume, Finish, Forget, Info, D
 
 // Keystore (OS/KeystoreDatabase.h): Connect names one secret; Forget erases it.
 ETCS_TAG_BLOCK_BASIC(Keystore, Connect, Disconnect, Holds, Forget, Delete)
+
+// Table (DatabaseProvider/Table.h): a TSV file's rows as a stream, RowProduce's frames.
+ETCS_TAG_BLOCK_HYBRID(
+    Table,
+    (Delete),
+    (RowProduce)
+)
 
 /*
  * The postgres tag, when its leaf exists (Contract_DatabaseProvider.h).

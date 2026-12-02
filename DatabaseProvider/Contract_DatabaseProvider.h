@@ -50,6 +50,13 @@
     typedef KeystoreDatabase Keystore;
 
     /*
+     * TABLE -- rows from a tab-separated file, in RowProduce's frames: typed data a
+     * data_matrix edge runs a fragment over (DatabaseProvider/Table.h). A file is a
+     * file on every platform, and the tag is the class.
+     */
+    #include "DatabaseProvider/Table.h"
+
+    /*
      * The postgres leaf goes here, exported alongside rather than instead of:
      *
      *     #include "OS/PostgresRemoteDatabase.h"
