@@ -1,0 +1,5 @@
+# spire: past its rim, drawn only (kart_shell_far.etcs runs a row each).
+name	a	b	turns	pitch	growth	flat	x	z	yaw
+# a tall auger to the north-east, and a nautilus to the south-west
+spire_far_ne	10.0	4.0	5.0	5.0	3.0	1.0	140.0	140.0	0.0
+spire_far_sw	22.0	12.0	1.5	0.6	8.0	0.7	-150.0	-150.0	200.0

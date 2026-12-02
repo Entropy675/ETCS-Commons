@@ -1,0 +1,52 @@
+#!/usr/bin/env etcs
+# REEF: the floor of a sea gone dry, its shells where they lay. Four arches stand
+# across the lanes -- a coil rising over the last, so a kart goes under one on the
+# floor or over it on its road -- the wreck of a great shell in the middle with a road
+# round it to a box at its mouth, a ledge along the north wall 4.81 up that only
+# its corkscrew reaches, and low ammonite discs to go round. The shells are rows
+# (data_matrix): data/reef_shells.tsv, data/reef_far.tsv (Claude's gen_map_reef.py).
+#   run kart_map_reef.etcs battle=<KartBattle>
+requires battle [KartBattle]
+battle.AddMap(reef)
+
+spawn DatabaseProvider::Table reef_rows
+reef_rows.RowProduce(ACE_ROOT/modules/KartProvider/data/reef_shells.tsv) -> run kart_shell.etcs battle=battle
+reef_rows.RowProduce(ACE_ROOT/modules/KartProvider/data/reef_far.tsv) -> run kart_shell_far.etcs battle=battle
+
+# A box on the wreck's mouth, 6.22 up.
+battle.AddPickupUp(-18.0, 0.0)
+
+# The shelf: a ledge along the north wall 4.81 up, its edge sheer -- up only by its corkscrew.
+battle.AddRamp(-6.0, 85.0, 90.0, 18.0, 0.0, 88.0, 0.0, 4.81)
+battle.AddPickupUp(-20.0, 86.0)
+battle.AddPickupUp(20.0, 86.0)
+
+# Sand banked in the south-west corner and against the west wall.
+battle.AddHill(-78.0, -78.0, 12.0, 1.6)
+battle.AddHill(-82.0, 36.0, 9.0, 1.2)
+battle.AddHill(-80.0, 80.0, 10.0, 1.4)
+battle.AddHill(-36.0, -78.0, 11.0, 1.5)
+battle.AddHill(78.0, -76.0, 12.0, 1.6)
+battle.AddHill(84.0, 84.0, 9.0, 1.2)
+battle.AddHill(86.0, -32.0, 7.0, 1.0)
+
+# The floor: spawns between the arches, pads down the lanes, springs to the side,
+# boxes on the open floor.
+battle.AddSpawn(30.0, 0.0)
+battle.AddSpawn(-30.0, 0.0)
+battle.AddSpawn(0.0, 30.0)
+battle.AddSpawn(0.0, -30.0)
+battle.AddSpawn(74.0, -74.0)
+battle.AddSpawn(-74.0, 74.0)
+battle.AddSpawn(74.0, 74.0)
+battle.AddSpawn(-74.0, -74.0)
+battle.AddPad(80.0, 0.0, 180.0)
+battle.AddPad(-80.0, 0.0, 0.0)
+battle.AddPad(0.0, -80.0, 90.0)
+battle.AddPad(40.0, -80.0, 90.0)
+battle.AddSpring(54.0, -40.0)
+battle.AddSpring(-54.0, 40.0)
+battle.AddPickup(54.0, 24.0)
+battle.AddPickup(-54.0, -24.0)
+battle.AddPickup(24.0, -56.0)
+battle.AddPickup(-24.0, 56.0)

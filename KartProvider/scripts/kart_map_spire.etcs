@@ -1,0 +1,53 @@
+#!/usr/bin/env etcs
+# SPIRE: three levels, and only shells between them. On the floor, the pads and the
+# boxes and the open lanes; along every wall a ring road 4.75 up, its sides sheer,
+# reached only by the corkscrew in each corner, whose road winds up to the ring's
+# corner platform; and in the middle a great corkscrew, two and a half turns round
+# itself, its mouth 9.82 up the summit, with a box on it. Fall off the ring and
+# it is a corkscrew again. The shells are rows (data_matrix): data/spire_shells.tsv on
+# the floor, data/spire_far.tsv past the rim (generated: Claude's gen_map_spire.py).
+#   run kart_map_spire.etcs battle=<KartBattle>
+requires battle [KartBattle]
+battle.AddMap(spire)
+
+# The summit is the great corkscrew's own mouth, 9.82 up: a box on its road's end.
+battle.AddPickupUp(-13.8, -2.1)
+
+# The ring: a road 4.75 up along every wall, its sides sheer -- up only by a corner's corkscrew.
+battle.AddRamp(0.0, 86.0, 90.0, 12.0, 0.0, 128.0, 0.0, 4.75)
+battle.AddRamp(0.0, -86.0, 90.0, 12.0, 0.0, 128.0, 0.0, 4.75)
+battle.AddRamp(86.0, 0.0, 0.0, 12.0, 0.0, 128.0, 0.0, 4.75)
+battle.AddRamp(-86.0, 0.0, 0.0, 12.0, 0.0, 128.0, 0.0, 4.75)
+battle.AddRamp(75.0, 75.0, 0.0, 22.0, 0.0, 22.0, 0.0, 4.75)
+battle.AddPickupUp(79.0, 79.0)
+battle.AddRamp(-75.0, 75.0, 0.0, 22.0, 0.0, 22.0, 0.0, 4.75)
+battle.AddPickupUp(-79.0, 79.0)
+battle.AddRamp(-75.0, -75.0, 0.0, 22.0, 0.0, 22.0, 0.0, 4.75)
+battle.AddPickupUp(-79.0, -79.0)
+battle.AddRamp(75.0, -75.0, 0.0, 22.0, 0.0, 22.0, 0.0, 4.75)
+battle.AddPickupUp(79.0, -79.0)
+
+spawn DatabaseProvider::Table spire_rows
+spire_rows.RowProduce(ACE_ROOT/modules/KartProvider/data/spire_shells.tsv) -> run kart_shell.etcs battle=battle
+spire_rows.RowProduce(ACE_ROOT/modules/KartProvider/data/spire_far.tsv) -> run kart_shell_far.etcs battle=battle
+
+# The floor: spawns round the middle, pads along the lanes sending a kart round,
+# springs to the side, boxes where the lanes cross.
+battle.AddSpawn(0.0, 52.0)
+battle.AddSpawn(0.0, -52.0)
+battle.AddSpawn(52.0, 0.0)
+battle.AddSpawn(-52.0, 0.0)
+battle.AddSpawn(30.0, 62.0)
+battle.AddSpawn(-30.0, -62.0)
+battle.AddSpawn(62.0, -30.0)
+battle.AddSpawn(-62.0, 30.0)
+battle.AddPad(0.0, 68.0, 270.0)
+battle.AddPad(68.0, 0.0, 180.0)
+battle.AddPad(0.0, -68.0, 90.0)
+battle.AddPad(-68.0, 0.0, 0.0)
+battle.AddSpring(26.0, -48.0)
+battle.AddSpring(-26.0, 48.0)
+battle.AddPickup(0.0, 36.0)
+battle.AddPickup(36.0, 0.0)
+battle.AddPickup(0.0, -36.0)
+battle.AddPickup(-36.0, 0.0)

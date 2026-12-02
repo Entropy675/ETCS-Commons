@@ -1,0 +1,19 @@
+# reef: its shells (kart_shell.etcs runs a row each). Seashell: Create a b turns; SetForm pitch
+# growth flat; AddShape x z yaw drop. Each road sunk to start at the floor (Claude's gen_map_reef.py).
+name	a	b	turns	pitch	growth	flat	x	z	yaw	drop
+# the wreck in the middle: a road a turn and a half round it, to a box 6.22 up at its mouth
+reef_wreck	18	5	1.5	0.5	3	0.55	0.0	0.0	0.0	1.78
+# four arches across the lanes, a coil rising over the last: a way under on the floor, a way over on the road
+reef_arch0	12	2	1.25	3	1	0.5	54	0	0	1.95
+reef_arch1	12	2	1.25	3	1	0.5	-54	0	180	1.95
+reef_arch2	8	1.6	1.25	3.6	1	0.5	0	56	90	1.55
+reef_arch3	8	1.6	1.25	3.6	1	0.5	0	-56	270	1.55
+# the shelf's corkscrew: its road ends at the shelf's edge, 4.81 up
+reef_shelfcork	9	2.4	1.25	1.6	1.2	0.45	38.3	76.1	8.6	1.75
+# ammonite discs, low on the floor: a bump to go round
+reef_disc0	5	1.5	2	0	3	0.5	30.0	30.0	0.0	0.4
+reef_disc1	5	1.5	2	0	3	0.5	-30.0	-32.0	90.0	0.4
+reef_disc2	5	1.5	2	0	3	0.5	32.0	-34.0	200.0	0.4
+reef_disc3	5	1.5	2	0	3	0.5	-34.0	30.0	300.0	0.4
+reef_disc4	5	1.5	2	0	3	0.5	70.0	46.0	45.0	0.4
+reef_disc5	5	1.5	2	0	3	0.5	-70.0	-46.0	225.0	0.4

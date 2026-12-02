@@ -74,6 +74,8 @@ run kart_map_lava.etcs battle=battle
 run kart_map_towers.etcs battle=battle
 run kart_map_serpent.etcs battle=battle
 run kart_map_desert.etcs battle=battle
+run kart_map_spire.etcs battle=battle
+run kart_map_reef.etcs battle=battle
 battle.AddRandomMap(random)
 
 # ── the pools ──────────────────────────────────────────────────────────────

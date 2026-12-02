@@ -1,0 +1,16 @@
+# spire: its shells (kart_shell.etcs runs a row each) -- the ways up. Seashell: Create a b turns;
+# SetForm pitch growth flat; AddShape x z yaw drop. Each sunk by its tip's height, so its road
+# starts at the floor; placed so its mouth's road meets a plateau's edge (Claude's gen_map_spire.py).
+name	a	b	turns	pitch	growth	flat	x	z	yaw	drop
+# the great corkscrew in the middle: two and a half turns up, its mouth the summit
+spire_great	14	3	2.5	1.4	1.4	0.45	0.0	0.0	8.6	1.88
+# the corners' corkscrews: a turn and a half up to the ring's corner platforms
+spire_c0	8	2.6	1.5	1.2	1.3	0.45	58.6	69.7	143.6	1.75
+spire_c1	8	2.6	1.5	1.2	1.3	0.45	-69.7	58.6	233.6	1.75
+spire_c2	8	2.6	1.5	1.2	1.3	0.45	-58.6	-69.7	323.6	1.75
+spire_c3	8	2.6	1.5	1.2	1.3	0.45	69.7	-58.6	53.6	1.75
+# snails on the floor, between the corners and the middle
+spire_s0	2.6	1.6	2.5	-0.7	3.8	0.92	44.0	44.0	45.0	0.4
+spire_s1	2.6	1.6	2.5	-0.7	3.8	0.92	-44.0	44.0	135.0	0.4
+spire_s2	2.6	1.6	2.5	-0.7	3.8	0.92	-44.0	-44.0	225.0	0.4
+spire_s3	2.6	1.6	2.5	-0.7	3.8	0.92	44.0	-44.0	315.0	0.4
