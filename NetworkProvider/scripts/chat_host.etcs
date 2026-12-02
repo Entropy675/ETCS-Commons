@@ -1,0 +1,29 @@
+#!/usr/bin/env etcs
+#IMPORT ACE_ROOT/modules
+
+# ── THE KEEPER'S SIDE OF A PAIR'S LEDGER ─────────────────────────────────────
+#
+#     run NetworkProvider/scripts/chat_host.etcs book=<Ledger> reader=<entity> me=<author>
+#                                               room=<name> hub=<wss://site/link> allow=<ace>
+#
+# The runtime that keeps the pair's ledger -- a resident store, behind NAT --
+# publishes it in a room hosted THROUGH the site's hub (Room.HostVia: it dials
+# out, nothing dials in), lets only the ACE identity it is told link (Room.
+# Allow: the member's loaders, and the browser tabs that member lends its
+# standing to), and credits each line by what its link proved. The reader's
+# mailbox (Mailbox.h) is its place in the ledger: what the other side wrote,
+# and its own reminders, as they come due.
+
+requires book [Record]
+
+book.Credit(proof)
+book.Author({{me}})
+
+spawn NetworkProvider::Room pairroom
+pairroom.SetName({{me}})
+pairroom.Allow({{allow}})
+pairroom.Publish(pair @book Head Since Follow Append)
+pairroom.HostVia({{hub}}/{{room}})
+
+reader.spawn(NetworkProvider::Mailbox inbox)
+inbox.Create(@book {{me}})

@@ -1,0 +1,18 @@
+#!/usr/bin/env etcs
+#IMPORT ACE_ROOT/modules
+
+# ── THE CHAT PAGE'S FILES, for any server that hosts it ────────────────────
+#
+#     tree.SetMountPrefix(chat)
+#     run NetworkProvider/scripts/chat_mounts.etcs tree=tree
+#     tree.SetMountPrefix()
+#
+# The page and what it stages (www/chat/modules.json). The runtime (/wasm/)
+# and the registrar (/pki/) are the site's, mounted once for every page.
+
+requires tree [FileHtmlPage]
+
+tree.MountFile(index.html ACE_ROOT/modules/NetworkProvider/scripts/www/chat/index.html)
+tree.MountFile(modules.json ACE_ROOT/modules/NetworkProvider/scripts/www/chat/modules.json)
+tree.MountFile(boot_chat.etcs ACE_ROOT/modules/NetworkProvider/scripts/www/chat/boot_chat.etcs)
+tree.MountFile(NetworkProvider/scripts/chat_join.etcs ACE_ROOT/modules/NetworkProvider/scripts/chat_join.etcs)

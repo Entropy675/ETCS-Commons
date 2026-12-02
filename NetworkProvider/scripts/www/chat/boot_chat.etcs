@@ -1,0 +1,6 @@
+#!/usr/bin/env etcs
+#IMPORT ACE_ROOT/modules
+
+# THE CHAT PAGE'S BOOT (index.html beside this): nothing to build before the
+# page has signed in -- the link and the ledger's surface are the filled
+# NetworkProvider/scripts/chat_join.etcs, run once the page knows who it is.

@@ -1,0 +1,8 @@
+{
+  "_comment": ["THE CHAT PAGE'S INCLUDE LIST: the network (the link, the ledger's surface) and the shell",
+               "the page's filled template runs through. No window: the page is HTML."],
+  "modules": ["NetworkProvider.wasm", "ShellProvider.wasm"],
+  "scripts": ["boot_chat.etcs", "NetworkProvider/scripts/chat_join.etcs"],
+  "boot": "boot_chat.etcs",
+  "glue": "etcs.js"
+}

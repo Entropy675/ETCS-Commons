@@ -1,0 +1,20 @@
+#!/usr/bin/env etcs
+#IMPORT ACE_ROOT/modules
+
+# ── A PAGE'S SIDE OF A PAIR'S LEDGER ─────────────────────────────────────────
+#
+# A TEMPLATE, filled by the chat page (www/chat/index.html): {{name}} (what this
+# tab says it is), {{hub}} (the site's hub, wss://site/link) and {{room}} (the
+# pair's room, hosted through the hub by the runtime that keeps the ledger).
+# One link, and a surface of the host's ledger: its Append and Since run
+# THERE, so every line is ordered by the one runtime that keeps it, and
+# credited to what this tab's link proved (Ledger.Credit proof) -- the
+# member's standing lent to it at the portal, or its key alone.
+
+spawn NetworkProvider::Peer peer
+peer.SetName({{name}})
+peer.Connect({{hub}}/{{room}})
+
+spawn NetworkProvider::Ledger pair
+pair.spawn(NetworkProvider::Remote rpair)
+rpair.Bind(pair @peer)
