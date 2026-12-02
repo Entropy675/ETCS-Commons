@@ -1,0 +1,10 @@
+# bowl: the shells on its floor (kart_shell.etcs runs a row each). Seashell: Create a b turns; SetForm pitch growth flat; AddShape x z yaw drop.
+name	a	b	turns	pitch	growth	flat	x	z	yaw	drop
+# a snail, tip up and mouth in the floor, 8 across and 3 high.
+bowl_ne	2.6	1.6	2.5	-0.7	3.8	0.92	62.0	62.0	45.0	0.4
+# a snail, tip up and mouth in the floor, 8 across and 3 high.
+bowl_sw	2.6	1.6	2.5	-0.7	3.8	0.92	-62.0	-62.0	225.0	0.4
+# a snail, tip up and mouth in the floor, 8 across and 3 high.
+bowl_se	2.6	1.6	2.5	-0.7	3.8	0.92	48.0	-64.0	135.0	0.4
+# a snail, tip up and mouth in the floor, 8 across and 3 high.
+bowl_nw	2.6	1.6	2.5	-0.7	3.8	0.92	-44.0	64.0	315.0	0.4

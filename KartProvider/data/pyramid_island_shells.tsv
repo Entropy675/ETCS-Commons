@@ -1,0 +1,10 @@
+# pyramid_island: the shells on its floor (kart_shell.etcs runs a row each). Seashell: Create a b turns; SetForm pitch growth flat; AddShape x z yaw drop.
+name	a	b	turns	pitch	growth	flat	x	z	yaw	drop
+# an ammonite, a flat coil 19 across standing on the lava floor, its top half a unit over the shore: an island.
+pyramid_island_e	8.0	2.2	2.0	0.0	3.0	0.8	62.0	0.0	0.0	0.0
+# an ammonite, a flat coil 19 across standing on the lava floor, its top half a unit over the shore: an island.
+pyramid_island_w	8.0	2.2	2.0	0.0	3.0	0.8	-62.0	0.0	180.0	0.0
+# an ammonite, a flat coil 19 across standing on the lava floor, its top half a unit over the shore: an island.
+pyramid_island_n	8.0	2.2	2.0	0.0	3.0	0.8	0.0	62.0	270.0	0.0
+# an ammonite, a flat coil 19 across standing on the lava floor, its top half a unit over the shore: an island.
+pyramid_island_s	8.0	2.2	2.0	0.0	3.0	0.8	0.0	-62.0	90.0	0.0

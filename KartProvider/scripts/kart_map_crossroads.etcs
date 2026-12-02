@@ -100,33 +100,7 @@ battle.AddPickup(-48.0, -86.0)
 # ── shells (GeometryProvider::Seashell: a coiled tube; SetForm <pitch> <growth> <flat>) ──
 # At three scales, as on the desert: small ones scattered where the floor is open,
 # a mound or a spiral ramp where there is room for one, and past the rim a landmark.
-# a corkscrew, 18 across: a spiral ramp, 1 in 6.4, to 8.5 up.
-spawn GeometryProvider::Seashell crossroads_ramp
-crossroads_ramp.Create(7.0, 2.5, 1.25)
-crossroads_ramp.SetForm(2.4, 1.5, 0.45)
-battle.AddShape(@crossroads_ramp, 12.0, -62.0, 90.0, 0.3)
-# a whelk, 18 across and 6.5 high: a mound with a road round it to the top.
-spawn GeometryProvider::Seashell crossroads_mound
-crossroads_mound.Create(6.0, 3.5, 2.5)
-crossroads_mound.SetForm(-0.7, 3.8, 0.9)
-battle.AddShape(@crossroads_mound, -68.0, -76.0, 30.0, 0.6)
-# a snail, tip up and mouth in the floor, 8 across and 3 high.
-spawn GeometryProvider::Seashell crossroads_a
-crossroads_a.Create(2.6, 1.6, 2.5)
-crossroads_a.SetForm(-0.7, 3.8, 0.92)
-battle.AddShape(@crossroads_a, 90.0, 90.0, 0.0, 0.4)
-# a snail, tip up and mouth in the floor, 8 across and 3 high.
-spawn GeometryProvider::Seashell crossroads_b
-crossroads_b.Create(2.6, 1.6, 2.5)
-crossroads_b.SetForm(-0.7, 3.8, 0.92)
-battle.AddShape(@crossroads_b, -90.0, 90.0, 90.0, 0.4)
-# a snail, tip up and mouth in the floor, 8 across and 3 high.
-spawn GeometryProvider::Seashell crossroads_c
-crossroads_c.Create(2.6, 1.6, 2.5)
-crossroads_c.SetForm(-0.7, 3.8, 0.92)
-battle.AddShape(@crossroads_c, -46.0, -18.0, 200.0, 0.4)
-# Past the rim: a nautilus, 58 across and 23 high.
-spawn GeometryProvider::Seashell crossroads_far
-crossroads_far.Create(22.0, 12.0, 1.5)
-crossroads_far.SetForm(0.6, 8.0, 0.7)
-battle.AddScenery(@crossroads_far, 0.0, -150.0, 180.0)
+# The shells are rows (data_matrix): data/crossroads_shells.tsv on the floor, data/crossroads_far.tsv past the rim.
+spawn DatabaseProvider::Table crossroads_rows
+crossroads_rows.RowProduce(ACE_ROOT/modules/KartProvider/data/crossroads_shells.tsv) -> run kart_shell.etcs battle=battle
+crossroads_rows.RowProduce(ACE_ROOT/modules/KartProvider/data/crossroads_far.tsv) -> run kart_shell_far.etcs battle=battle

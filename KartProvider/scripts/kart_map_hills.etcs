@@ -87,33 +87,7 @@ battle.AddHill(-32.0, 88.0, 4.0, 0.7)
 # ── shells (GeometryProvider::Seashell: a coiled tube; SetForm <pitch> <growth> <flat>) ──
 # At three scales, as on the desert: small ones scattered where the floor is open,
 # a mound or a spiral ramp where there is room for one, and past the rim a landmark.
-# a whelk, 18 across and 6.5 high: a mound with a road round it to the top.
-spawn GeometryProvider::Seashell hills_mound
-hills_mound.Create(6.0, 3.5, 2.5)
-hills_mound.SetForm(-0.7, 3.8, 0.9)
-battle.AddShape(@hills_mound, -38.0, 22.0, 60.0, 0.6)
-# a corkscrew, 18 across: a spiral ramp, 1 in 6.4, to 8.5 up.
-spawn GeometryProvider::Seashell hills_ramp
-hills_ramp.Create(7.0, 2.5, 1.25)
-hills_ramp.SetForm(2.4, 1.5, 0.45)
-battle.AddShape(@hills_ramp, -84.0, 84.0, 315.0, 0.3)
-# a snail, tip up and mouth in the floor, 8 across and 3 high.
-spawn GeometryProvider::Seashell hills_a
-hills_a.Create(2.6, 1.6, 2.5)
-hills_a.SetForm(-0.7, 3.8, 0.92)
-battle.AddShape(@hills_a, -54.0, 90.0, 0.0, 0.4)
-# a snail, tip up and mouth in the floor, 8 across and 3 high.
-spawn GeometryProvider::Seashell hills_b
-hills_b.Create(2.6, 1.6, 2.5)
-hills_b.SetForm(-0.7, 3.8, 0.92)
-battle.AddShape(@hills_b, -14.0, 90.0, 180.0, 0.4)
-# a snail, tip up and mouth in the floor, 8 across and 3 high.
-spawn GeometryProvider::Seashell hills_c
-hills_c.Create(2.6, 1.6, 2.5)
-hills_c.SetForm(-0.7, 3.8, 0.92)
-battle.AddShape(@hills_c, -90.0, 16.0, 90.0, 0.4)
-# Past the rim: a conch, 73 across and 26 high.
-spawn GeometryProvider::Seashell hills_far
-hills_far.Create(30.0, 9.0, 2.5)
-hills_far.SetForm(1.4, 4.2, 0.38)
-battle.AddScenery(@hills_far, 150.0, 0.0, 90.0)
+# The shells are rows (data_matrix): data/hills_shells.tsv on the floor, data/hills_far.tsv past the rim.
+spawn DatabaseProvider::Table hills_rows
+hills_rows.RowProduce(ACE_ROOT/modules/KartProvider/data/hills_shells.tsv) -> run kart_shell.etcs battle=battle
+hills_rows.RowProduce(ACE_ROOT/modules/KartProvider/data/hills_far.tsv) -> run kart_shell_far.etcs battle=battle

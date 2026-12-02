@@ -110,28 +110,7 @@ battle.AddPickupUp(88.0, 64.0)
 # ── shells (GeometryProvider::Seashell: a coiled tube; SetForm <pitch> <growth> <flat>) ──
 # At three scales, as on the desert: small ones scattered where the floor is open,
 # a mound or a spiral ramp where there is room for one, and past the rim a landmark.
-# a corkscrew, 18 across: a spiral ramp, 1 in 6.4, to 8.5 up.
-spawn GeometryProvider::Seashell pillars_ramp
-pillars_ramp.Create(7.0, 2.5, 1.25)
-pillars_ramp.SetForm(2.4, 1.5, 0.45)
-battle.AddShape(@pillars_ramp, 72.0, -22.0, 0.0, 0.3)
-# a whelk, 18 across and 6.5 high: a mound with a road round it to the top.
-spawn GeometryProvider::Seashell pillars_mound
-pillars_mound.Create(6.0, 3.5, 2.5)
-pillars_mound.SetForm(-0.7, 3.8, 0.9)
-battle.AddShape(@pillars_mound, -40.0, -72.0, 200.0, 0.6)
-# a snail, tip up and mouth in the floor, 8 across and 3 high.
-spawn GeometryProvider::Seashell pillars_a
-pillars_a.Create(2.6, 1.6, 2.5)
-pillars_a.SetForm(-0.7, 3.8, 0.92)
-battle.AddShape(@pillars_a, -70.0, 20.0, 30.0, 0.4)
-# a snail, tip up and mouth in the floor, 8 across and 3 high.
-spawn GeometryProvider::Seashell pillars_b
-pillars_b.Create(2.6, 1.6, 2.5)
-pillars_b.SetForm(-0.7, 3.8, 0.92)
-battle.AddShape(@pillars_b, 18.0, 70.0, 120.0, 0.4)
-# Past the rim: an auger spire, 27 across and 75 high.
-spawn GeometryProvider::Seashell pillars_far
-pillars_far.Create(10.0, 4.0, 5.0)
-pillars_far.SetForm(5.0, 3.0, 1.0)
-battle.AddScenery(@pillars_far, 150.0, -150.0, 0.0)
+# The shells are rows (data_matrix): data/pillars_shells.tsv on the floor, data/pillars_far.tsv past the rim.
+spawn DatabaseProvider::Table pillars_rows
+pillars_rows.RowProduce(ACE_ROOT/modules/KartProvider/data/pillars_shells.tsv) -> run kart_shell.etcs battle=battle
+pillars_rows.RowProduce(ACE_ROOT/modules/KartProvider/data/pillars_far.tsv) -> run kart_shell_far.etcs battle=battle

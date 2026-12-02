@@ -1,0 +1,4 @@
+# crossroads: the shells past its rim, drawn only (kart_shell_far.etcs runs a row each).
+name	a	b	turns	pitch	growth	flat	x	z	yaw
+# Past the rim: a nautilus, 58 across and 23 high.
+crossroads_far	22.0	12.0	1.5	0.6	8.0	0.7	0.0	-150.0	180.0

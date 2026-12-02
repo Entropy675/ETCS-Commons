@@ -1,0 +1,4 @@
+# hills: the shells past its rim, drawn only (kart_shell_far.etcs runs a row each).
+name	a	b	turns	pitch	growth	flat	x	z	yaw
+# Past the rim: a conch, 73 across and 26 high.
+hills_far	30.0	9.0	2.5	1.4	4.2	0.38	150.0	0.0	90.0

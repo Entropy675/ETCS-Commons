@@ -1,0 +1,4 @@
+# pillars: the shells past its rim, drawn only (kart_shell_far.etcs runs a row each).
+name	a	b	turns	pitch	growth	flat	x	z	yaw
+# Past the rim: an auger spire, 27 across and 75 high.
+pillars_far	10.0	4.0	5.0	5.0	3.0	1.0	150.0	-150.0	0.0

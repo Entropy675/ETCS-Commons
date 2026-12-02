@@ -1,0 +1,4 @@
+# desert: the shells past its rim, drawn only (kart_shell_far.etcs runs a row each).
+name	a	b	turns	pitch	growth	flat	x	z	yaw
+# Past the rim: single outer scenery shell.
+conch	48.0	14.5	2.5	1.4	4.2	0.38	0.0	150.0	0.0

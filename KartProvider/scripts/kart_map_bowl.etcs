@@ -94,28 +94,7 @@ battle.AddPickup(-40.5, 18.0)
 # ── shells (GeometryProvider::Seashell: a coiled tube; SetForm <pitch> <growth> <flat>) ──
 # At three scales, as on the desert: small ones scattered where the floor is open,
 # a mound or a spiral ramp where there is room for one, and past the rim a landmark.
-# a snail, tip up and mouth in the floor, 8 across and 3 high.
-spawn GeometryProvider::Seashell bowl_ne
-bowl_ne.Create(2.6, 1.6, 2.5)
-bowl_ne.SetForm(-0.7, 3.8, 0.92)
-battle.AddShape(@bowl_ne, 62.0, 62.0, 45.0, 0.4)
-# a snail, tip up and mouth in the floor, 8 across and 3 high.
-spawn GeometryProvider::Seashell bowl_sw
-bowl_sw.Create(2.6, 1.6, 2.5)
-bowl_sw.SetForm(-0.7, 3.8, 0.92)
-battle.AddShape(@bowl_sw, -62.0, -62.0, 225.0, 0.4)
-# a snail, tip up and mouth in the floor, 8 across and 3 high.
-spawn GeometryProvider::Seashell bowl_se
-bowl_se.Create(2.6, 1.6, 2.5)
-bowl_se.SetForm(-0.7, 3.8, 0.92)
-battle.AddShape(@bowl_se, 48.0, -64.0, 135.0, 0.4)
-# a snail, tip up and mouth in the floor, 8 across and 3 high.
-spawn GeometryProvider::Seashell bowl_nw
-bowl_nw.Create(2.6, 1.6, 2.5)
-bowl_nw.SetForm(-0.7, 3.8, 0.92)
-battle.AddShape(@bowl_nw, -44.0, 64.0, 315.0, 0.4)
-# Past the rim: a conch, 73 across and 26 high.
-spawn GeometryProvider::Seashell bowl_far
-bowl_far.Create(30.0, 9.0, 2.5)
-bowl_far.SetForm(1.4, 4.2, 0.38)
-battle.AddScenery(@bowl_far, 0.0, 150.0, 0.0)
+# The shells are rows (data_matrix): data/bowl_shells.tsv on the floor, data/bowl_far.tsv past the rim.
+spawn DatabaseProvider::Table bowl_rows
+bowl_rows.RowProduce(ACE_ROOT/modules/KartProvider/data/bowl_shells.tsv) -> run kart_shell.etcs battle=battle
+bowl_rows.RowProduce(ACE_ROOT/modules/KartProvider/data/bowl_far.tsv) -> run kart_shell_far.etcs battle=battle

@@ -1,0 +1,10 @@
+#!/usr/bin/env etcs
+# ONE SHELL PAST THE RIM, of a map's table (data/<map>_far.tsv): as
+# kart_shell.etcs, but scenery -- drawn only, wholly outside the walls.
+#   <table>.RowProduce(ACE_ROOT/modules/KartProvider/data/<map>_far.tsv) -> run kart_shell_far.etcs battle=battle
+# Columns: name a b turns pitch growth flat x z yaw.
+requires battle [KartBattle]
+spawn GeometryProvider::Seashell {{name}}
+{{name}}.Create({{a}}, {{b}}, {{turns}})
+{{name}}.SetForm({{pitch}}, {{growth}}, {{flat}})
+battle.AddScenery(@{{name}}, {{x}}, {{z}}, {{yaw}})

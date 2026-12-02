@@ -1,0 +1,12 @@
+#!/usr/bin/env etcs
+# ONE SHELL of a map's table (data/<map>_shells.tsv), a row at a time: the
+# fragment is the causal shape, the row is its numbers (data_matrix). A
+# GeometryProvider::Seashell made to the row's form and put on the map being
+# described, sunk `drop` into its floor.
+#   <table>.RowProduce(ACE_ROOT/modules/KartProvider/data/<map>_shells.tsv) -> run kart_shell.etcs battle=battle
+# Columns: name a b turns pitch growth flat x z yaw drop.
+requires battle [KartBattle]
+spawn GeometryProvider::Seashell {{name}}
+{{name}}.Create({{a}}, {{b}}, {{turns}})
+{{name}}.SetForm({{pitch}}, {{growth}}, {{flat}})
+battle.AddShape(@{{name}}, {{x}}, {{z}}, {{yaw}}, {{drop}})
