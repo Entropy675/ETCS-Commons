@@ -60,6 +60,15 @@ DEFINE_WORK_FUNC(Instance, Create)
         ETCS_LOG("Instance::Create", "Vulkan instance bring-up failed.");
 }
 
+// Adapter -- what draws: "gpu <name>", "software <name>" (a device on the CPU after all),
+// "cpu" (no device: the host raster), or "pending" (a browser's, still being asked for).
+DEFINE_WORK_FUNC(Instance, Adapter)
+{
+    (void)ctx;
+    const std::string a = self.Adapter();
+    data.reset(); data.writeString(a.c_str());
+}
+
 DEFINE_WORK_FUNC(Instance, Delete)
 {
     (void)ctx; (void)data;

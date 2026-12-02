@@ -23,6 +23,8 @@
  *                    a lost device is asked for again).
  *   why()            where the pictures are drawn and why: the last thing
  *                    said (note, below).
+ *   adapterInto(addr, cap)  what draws -- gpu, software, cpu or pending, and
+ *                    the adapter -- written into the heap (Instance.Adapter).
  *
  * WHY IT IS ON THE CPU IS SAID, once each time it changes, because from the
  * outside a page drawing on its host raster looks like a slow page: no
@@ -74,13 +76,30 @@ function note(text, onGpu) {
     else if (typeof window.etcsTermWrite === 'function') window.etcsTermWrite(line + '\n');
   } catch (e) {}
 }
+function says(a) {
+  var info = a.info || {};
+  return [info.vendor, info.architecture, info.description].filter(function (x) { return x; }).join(' ') || 'an adapter';
+}
+function soft(a) {
+  var info = a.info || {};
+  return !!(a.isFallbackAdapter || info.isFallbackAdapter || /swiftshader|llvmpipe|lavapipe|software/i.test(says(a)));
+}
+// A SOFTWARE ADAPTER IS ASKED PAST ONCE: the default request may hand out
+// the browser's fallback while a real GPU is there for the asking, so a
+// software answer is followed by one for high performance, and the first
+// that is hardware is taken -- else the software one, said as such.
+function choose(a) {
+  if (!a || !soft(a)) return a;
+  return navigator.gpu.requestAdapter({ powerPreference: 'high-performance' }).then(function (b) {
+    return b && !soft(b) ? b : a;
+  }, function () { return a; });
+}
 function acquire() {
   G.retrying = false;
-  G.pending = navigator.gpu.requestAdapter().then(function (a) {
+  G.pending = navigator.gpu.requestAdapter().then(choose).then(function (a) {
     if (!a) throw new Error('the browser offers no WebGPU adapter for this GPU (unsupported, or blocklisted: see chrome://gpu)');
-    var info = a.info || {};
-    G.adapterSays = [info.vendor, info.architecture, info.description].filter(function (x) { return x; }).join(' ') || 'an adapter';
-    G.software = !!(a.isFallbackAdapter || info.isFallbackAdapter || /swiftshader|llvmpipe|lavapipe|software/i.test(G.adapterSays));
+    G.adapterSays = says(a);
+    G.software = soft(a);
     return a.requestDevice();
   }).then(function (d) {
     G.device = d;
@@ -129,6 +148,23 @@ function open(addr) {
   return 1;
 }
 function why() { return G.why; }
+// What draws, as Instance.Adapter says it: "gpu <adapter>", "software
+// <adapter>" (a device, on the CPU after all), "cpu" (no device: the host
+// raster) or "pending". Written NUL-ended into the heap at addr, at most cap
+// bytes; the length is returned.
+function adapter() {
+  if (G.state > 0) return (G.software ? 'software ' : 'gpu ') + G.adapterSays;
+  if (G.state < 0 || !navigator.gpu) return 'cpu';
+  return 'pending';
+}
+function adapterInto(addr, cap) {
+  var b = new TextEncoder().encode(adapter());
+  var n = Math.min(b.length, cap - 1);
+  var h = new Uint8Array(heap32().buffer);
+  h.set(b.subarray(0, n), addr);
+  h[addr + n] = 0;
+  return n;
+}
 function close(addr) {
   var i = G.flags.indexOf(addr);
   if (i >= 0) G.flags.splice(i, 1);
@@ -442,7 +478,7 @@ function present(hdr) {
     return 0;
   }
 }
-return { open: open, close: close, present: present, drop: drop, evict: evict, why: why };
+return { open: open, close: close, present: present, drop: drop, evict: evict, why: why, adapterInto: adapterInto };
 )JS";
 
 // Once per page, on the main thread. Every entry point below calls it first,

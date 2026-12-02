@@ -6,6 +6,7 @@
 
 #include <atomic>
 #include <cstdint>
+#include <string>
 
 /*
  * WebGpuInstance -- the browser's GPU, when it has one.
@@ -58,6 +59,27 @@ public:
 #else
         ETCS_LOG("WebGpuInstance", "WebGPU exists only in a browser build.");
         return false;
+#endif
+    }
+
+    /*
+     * WHAT DRAWS, read back after the request settles: "gpu <adapter>",
+     * "software <adapter>" (a device, but a fallback one: on the CPU after
+     * all), "cpu" (no device: the host raster) or "pending". A software
+     * adapter was already asked past once for a high-performance one
+     * (WebGpuJs.h, choose).
+     */
+    std::string Adapter() const
+    {
+#if defined(__EMSCRIPTEN__)
+        if (!m_created) return "cpu";
+        char buf[256] = {};
+        MAIN_THREAD_EM_ASM_INT({
+            return Module.etcsGpu ? Module.etcsGpu.adapterInto($0, $1) : 0;
+        }, buf, static_cast<int>(sizeof buf));
+        return buf[0] ? std::string(buf) : std::string("cpu");
+#else
+        return "cpu";
 #endif
     }
 

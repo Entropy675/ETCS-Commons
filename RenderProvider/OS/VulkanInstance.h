@@ -4,6 +4,7 @@
 #include "../../../ontology.h"
 #include "VulkanPlatform.h"
 
+#include <string>
 #include <vector>
 #include <cstring>
 #include <iostream>
@@ -98,6 +99,14 @@ public:
     // Create or never, so this is IsActive (the WebGPU one can be pending).
     bool Usable() const { return m_device != VK_NULL_HANDLE; }
 
+    // What draws: "gpu <device>", "software <device>" (a CPU implementation),
+    // or "cpu" (no device: the host raster).
+    std::string Adapter() const
+    {
+        if (m_device == VK_NULL_HANDLE) return "cpu";
+        return (m_software ? "software " : "gpu ") + m_deviceName;
+    }
+
     // Every allocation in this module goes through here rather than each
     // surface re-enumerating the device's memory types: the physical
     // device is this object's to know, and a wrong memory type is a class
@@ -124,14 +133,31 @@ public:
 private:
     VkInstance       m_instance       = VK_NULL_HANDLE;
     VkPhysicalDevice m_physicalDevice = VK_NULL_HANDLE;
+    bool             m_software       = false;
+    std::string      m_deviceName;
     VkDevice         m_device         = VK_NULL_HANDLE;
     VkQueue          m_queue          = VK_NULL_HANDLE;
     uint32_t         m_queueFamily    = 0;
     VkCommandPool    m_commandPool    = VK_NULL_HANDLE;
 
-    // First physical device exposing a queue family with both GRAPHICS and
-    // (platform-conditionally checked) presentation support -- V1 doesn't
-    // score/prefer discrete over integrated, it just needs one that works.
+    /*
+     * The physical device with a GRAPHICS queue family, by kind: discrete,
+     * then integrated, then virtual, then anything else, and a CPU
+     * implementation (llvmpipe, lavapipe, SwiftShader) only when there is
+     * nothing else -- a software device is a device, but on the CPU after
+     * all, and Adapter says so.
+     */
+    static int rank(VkPhysicalDeviceType t)
+    {
+        switch (t)
+        {
+            case VK_PHYSICAL_DEVICE_TYPE_DISCRETE_GPU:   return 4;
+            case VK_PHYSICAL_DEVICE_TYPE_INTEGRATED_GPU: return 3;
+            case VK_PHYSICAL_DEVICE_TYPE_VIRTUAL_GPU:    return 2;
+            case VK_PHYSICAL_DEVICE_TYPE_CPU:            return 0;
+            default:                                     return 1;
+        }
+    }
     bool pickPhysicalDevice()
     {
         uint32_t count = 0;
@@ -144,22 +170,33 @@ private:
         std::vector<VkPhysicalDevice> devices(count);
         vkEnumeratePhysicalDevices(m_instance, &count, devices.data());
 
+        int best = -1;
         for (VkPhysicalDevice dev : devices)
         {
             uint32_t qcount = 0;
             vkGetPhysicalDeviceQueueFamilyProperties(dev, &qcount, nullptr);
             std::vector<VkQueueFamilyProperties> props(qcount);
             vkGetPhysicalDeviceQueueFamilyProperties(dev, &qcount, props.data());
+            VkPhysicalDeviceProperties dp{};
+            vkGetPhysicalDeviceProperties(dev, &dp);
 
             for (uint32_t i = 0; i < qcount; ++i)
             {
-                if (props[i].queueFlags & VK_QUEUE_GRAPHICS_BIT)
+                if ((props[i].queueFlags & VK_QUEUE_GRAPHICS_BIT) && rank(dp.deviceType) > best)
                 {
+                    best             = rank(dp.deviceType);
                     m_physicalDevice = dev;
                     m_queueFamily    = i;
-                    return true;
+                    m_software       = dp.deviceType == VK_PHYSICAL_DEVICE_TYPE_CPU;
+                    m_deviceName     = dp.deviceName;
+                    break;
                 }
             }
+        }
+        if (best >= 0)
+        {
+            ETCS_LOG("VulkanInstance", "on " << m_deviceName << (m_software ? " -- a SOFTWARE device, so on the CPU after all" : ""));
+            return true;
         }
 
         ETCS_LOG("VulkanInstance", "No physical device with a graphics queue family found.");

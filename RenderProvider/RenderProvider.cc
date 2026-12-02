@@ -8,7 +8,7 @@ ETCS_MODULE_EXPORT_MAIN(RenderProvider, "Instance Device Surface ImageSurface Po
 // The GPU -- Vulkan natively, WebGPU in a browser. Spawn one, Create it, and
 // name it from a Device under whatever should use it.
 ETCS_TAG_BLOCK_BASIC(Instance,
-    Create, Delete)
+    Create, Adapter, Delete)
 
 // The device capability attachment: spawn one under a Camera or a Surface and
 // point it at an Instance, and that entity works through the GPU while the
