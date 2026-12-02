@@ -1,0 +1,14 @@
+#!/usr/bin/env etcs
+# A shape of the pool: a node and the mesh it alone draws -- the battle fills
+# the mesh with the facets of the shape in play (KartBattle::shapeMeshLocked),
+# the same facets its ground is, so what is drawn is what is driven on.
+#   run kart_shape.etcs world=<Scene3D> battle=<KartBattle>
+requires world [Drawable3D]
+requires battle [KartBattle]
+world.spawn(RenderProvider::Mesh shape)
+shape.Create()
+world.spawn(RenderProvider::Scene3D piece)
+piece.Create(1.0, 1.0, 1.0)
+piece.SetMesh(@shape)
+piece.SetAnchored(1)
+battle.AddShapeNode(@piece, @shape)

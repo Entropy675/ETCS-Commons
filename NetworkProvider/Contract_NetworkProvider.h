@@ -30,6 +30,10 @@
     #include "NetworkProvider/Seal.h"
     #include "NetworkProvider/Lobby.h"
     #include "NetworkProvider/Ledger.h"
+    // What a page fills its session scripts in with, for a runtime with no
+    // page; and the query a hall is searched with (Lobby.Find, Session.Pick).
+    #include "NetworkProvider/HallQuery.h"
+    #include "NetworkProvider/Session.h"
     // Where the ETCS wire ends: one Foreign relation per stranger
     // (ontology/Foreign.h), locked once active; HttpsWire is the language
     // underneath, not a relation. The Embassy is the Directory of live

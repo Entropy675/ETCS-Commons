@@ -3,32 +3,6 @@
 <head>
   <meta charset="utf-8"/>
   <meta name="viewport" content="width=device-width, initial-scale=1"/>
-  <!--
-    THE PAGE STARTS AT 150%. Zoomed in, the canvas is put on fewer of the
-    screen's pixels, which is cheaper, and at 100% a wide window gives it more
-    than it needs. This is the browser's own zoom stated by the page: the
-    browser's still works on top of it, and `?zoom=1` (or any number) says
-    otherwise. Not in a frame -- the shell inside another page is zoomed with
-    that page -- and not on a narrow screen, where it would crowd the page.
-  -->
-  <script>
-    (function () {
-      if (window !== window.top) return;
-      const asked = parseFloat(new URLSearchParams(location.search).get('zoom'));
-      const zoom = asked > 0 ? asked : (window.innerWidth >= 1000 ? 1.5 : 1);
-      if (zoom === 1) return;
-      // Off while something is fullscreen: the zoom scales the viewport's own
-      // units too, so a stage sized to the screen came out half as big again
-      // and ran off it.
-      const apply = function () {
-        const full = document.fullscreenElement || document.webkitFullscreenElement;
-        document.documentElement.style.zoom = full ? '' : String(zoom);
-      };
-      apply();
-      document.addEventListener('fullscreenchange', apply);
-      document.addEventListener('webkitfullscreenchange', apply);
-    })();
-  </script>
   <title>ETCS Chess</title>
   <link rel="icon" type="image/svg+xml" href="/favicon/favicon.svg">
   <link rel="icon" type="image/png" sizes="32x32" href="/favicon/favicon-32x32.png">
@@ -140,13 +114,15 @@
        typing in it) slides it up, and the tab's arrow keeps it up or down --
        remembered for this page. */
     #layout { padding-bottom: 24px; }
-    #dock { position: fixed; left: 0; right: 0; bottom: 0; z-index: 20; transform: translateY(180px);
+    #dock { --shell-h: 180px; position: fixed; left: 0; right: 0; bottom: 0; z-index: 20; transform: translateY(var(--shell-h));
             transition: transform .18s ease; }
     #dock.open, #dock:hover, #dock:focus-within { transform: none; }
     #dock-tab { display: block; margin: 0 16px 0 auto; height: 24px; padding: 0 12px; font-size: 12px;
                 color: var(--dim); background: var(--panel); border: 1px solid var(--line); border-bottom: 0; }
     #dock-tab:hover { color: var(--sel); }
-    iframe#shell { display: block; width: 100%; height: 180px; border: 0; border-top: 1px solid var(--line); background: var(--bg); }
+    iframe#shell { display: block; width: 100%; height: var(--shell-h); border: 0; border-top: 1px solid var(--line); background: var(--bg); }
+    /* The terminal's own expand: more of the screen, up from the bottom. */
+    #dock.expanded { --shell-h: 60vh; }
     @media (max-width: 760px) { #main { grid-template-columns: minmax(0, 1fr); } }
     /* A runtime notice over the loading mark while it is up (takeNotice):
        above the ring, in the ring's own blue and violet. */
@@ -344,6 +320,7 @@
     if (ev.origin !== ORIGIN || ev.source !== shellFrame.contentWindow) return;
     const m = ev.data;
     if (!m || typeof m !== 'object') return;
+    if (m.etcs === 'term-expand') { document.getElementById('dock').classList.toggle('expanded', !!m.expanded); return; }
     if (m.etcs === 'view-ready') {
       shellReady = true;
       for (const t of pending) toShell({ etcs: 'out', text: t });
@@ -919,34 +896,15 @@
   boot().catch(function (e) { setStatus('boot failed', 'err'); log('[etcs] boot: ' + e + '\n', 'err'); });
 })();
 </script>
+<script src="stage_fullscreen.js"></script>
 <script>
   /*
-   * FULLSCREEN THE STAGE, as Paint's page does: the button asks the browser
-   * for the stage; the same button, or Esc, gives it back.
+   * FULLSCREEN THE STAGE (WindowProvider's stage_fullscreen.js, every app
+   * page's): the browser's own where it has it; on an iPhone, which has none
+   * for anything but a video, the stage laid over the page, with a button of
+   * its own to leave by.
    */
-  (function () {
-    const stageEl = document.getElementById('stage'), fsBtn = document.getElementById('fsbtn');
-    if (!stageEl || !fsBtn) return;
-    const fsEl = function () { return document.fullscreenElement || document.webkitFullscreenElement || null; };
-    function syncFs() {
-      const on = fsEl() === stageEl;
-      fsBtn.textContent = on ? 'exit full' : 'fullscreen';
-      fsBtn.setAttribute('aria-pressed', on ? 'true' : 'false');
-    }
-    fsBtn.addEventListener('click', function () {
-      if (fsEl() === stageEl) {
-        const exit = document.exitFullscreen || document.webkitExitFullscreen;
-        if (exit) exit.call(document);
-        return;
-      }
-      const req = stageEl.requestFullscreen || stageEl.webkitRequestFullscreen;
-      if (!req) { console.warn('[etcs] fullscreen is not available in this browser'); return; }
-      Promise.resolve(req.call(stageEl)).catch(function (e) { console.warn('[etcs] fullscreen: ' + e); });
-    });
-    document.addEventListener('fullscreenchange', syncFs);
-    document.addEventListener('webkitfullscreenchange', syncFs);
-    syncFs();
-  })();
+  EtcsStageFullscreen({ stage: document.getElementById('stage'), button: document.getElementById('fsbtn') });
 </script>
 </body>
 </html>

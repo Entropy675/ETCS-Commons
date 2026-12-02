@@ -9,7 +9,25 @@ from `bin/wasm/`, mounted at `/wasm/`. On the site (`scripts/site_apps.etcs`) th
 ## Playing
 
 - **Host a battle** and it is listed in the hall; anyone who opens the page sees it and **joins**,
-  taking the next free kart of eight. The link under the button joins it directly.
+  taking the next free kart of eight. The link under the button joins it directly. Untick
+  **listed in the hall** and it is private: only someone with the link gets in (tick it again,
+  even mid-battle, and it is listed at once). The **tags** beside it (up to six: `#casual #en`)
+  are shown with it in the hall and searched by, with where it is played from (your browser's
+  time zone).
+- **The hall is searched**, a page of eight at a time: **fewest drivers** first by default (the
+  emptiest battles to join), or most, most places free, by map, by place, longest rounds, by host;
+  **any map** or one; **anywhere**, **near me** (your continent's zones) or a continent; **a place
+  free** only. The search box takes any words of the hall's query (NetworkProvider's
+  `HallQuery.h`): a word anywhere, `field=value` (`!= < <= > >=`, `~` holds, `^` starts with,
+  `a|b` either), `#tag`, `-term` for not, `sort:field` (`-field` down) -- the fields are `name`,
+  `players`, `places`, `free`, `map`, `secs`, `phase`, `loc` and the tags; e.g. `map=desert|lava
+  players<4 -#pro`. `?quick=1` on the link joins the emptiest battle with a place, or hosts one.
+- **Careers**: each driver's record over the battle's rounds -- wins, losses and draws, rounds,
+  eliminations, deaths and **assists** (you hurt a kart in the ten seconds before someone else
+  took it out). A round counts once it is over with two or more drivers in it; an abandoned one
+  does not; leaving one under way is a loss. Kept by seat -- the key a tab's link proved -- for as
+  long as the battle lasts (a reload is a new key in a browser, so a new record). The same on
+  the canvas's board (Tab, and the results), and the scores show assists.
 - **W** go, **S** brake and reverse, **A** / **D** turn the wheels left and right (**invert
   steering** on the page swaps the two, for this tab). A press turns them to half their lock
   at once; held, they ease on to twice the lock over a second and a half, so a tap is a gentle
@@ -33,8 +51,14 @@ from `bin/wasm/`, mounted at `/wasm/`. On the site (`scripts/site_apps.etcs`) th
   middle is dead) -- and fire bottom right. The stick keeps the thumb that took it wherever it
   goes; fire is held while a finger is on it. Both at once work. Shown only while a round is
   being driven: not while the page loads, in the lobby, or under the settings.
-- **Fullscreen**, the header's button: the arena and its pads fill the screen (at its 4:3, bars
-  either side). The button again, or Esc, gives it back.
+- **The arena fills its room**: the column beside the panel, as tall as the page, at whatever
+  shape that is. A shape wider than 4:3 shows more to the sides, a taller one more above and
+  below (`eye.SetFit`); the labels keep their corners (the boot's layout).
+- **Fullscreen**, the header's button: the arena and its pads fill the screen, the same way -- a
+  bigger view. The button again, or Esc, gives it back. An iPhone has no fullscreen for anything
+  but a video: there the arena is laid over the whole page instead, with a cross in its corner to
+  leave by (WindowProvider's `stage_fullscreen.js`, every app page's); added to the home screen,
+  the site opens without the browser's bars.
 - **Drive over a gold box** for a weapon off the dice; **Space** fires it. The box is back eight
   seconds later. **You carry two**: the one in hand and a spare. A box with a weapon in hand
   goes to the spare, in place of what was there, and the spare comes to hand when the one in
@@ -128,7 +152,15 @@ from `bin/wasm/`, mounted at `/wasm/`. On the site (`scripts/site_apps.etcs`) th
   to the top, a bridge in to the middle off each at every storey it passes, a keep there four
   decks high and a tower either side of it; up by a ramp, across by a bridge, down off any
   edge); **serpent** (five walls across, open east and west by turns, so the way winds -- with
-  a spring before the middle of each for the short cut over); each with pads and springs; and
+  a spring before the middle of each for the short cut over); **desert** (GeometryProvider's
+  shapes as ground: a pyramid of Sierpinski's kind in the middle with a real hole in it -- its
+  corner pyramids standing apart and its top balanced on their apexes, so two ways run through it
+  at the ground, crossing under the top, with a box where they cross -- a ring of three- and
+  six-sided pyramids, a dune in each corner, sand settled at its angle of repose, and shells all
+  over it: two **funnels** and two **corkscrews** whose coils are roads up -- their tips level with
+  the sand, the top of the tube winding up and out, the next coil a roof over the last, a box on
+  each corkscrew's top -- and spires and snails of two sizes along the walls; more shells past the
+  rim); each with pads and springs; and
   **random** -- a new
   layout from a seed each time it is chosen (**new layout** on the page, or **Enter** on the
   map in the menu), the same on every tab: a storey on pillars with ramps up through it, one
@@ -186,7 +218,15 @@ half (`session_page.js`) -- golf's match is the same session.
 The karts are solid spheres to everything (`etcs_causal_constraints.md` §13): they bump each other,
 the walls and the maps' blocks with the family's own contact, and a shot stops on a wall or a
 block. The ground is not a solid: a map's ramps, hills, pits and decks are a height the battle
-keeps each kart at, by how high the kart is (`KartArena.h`). A map is data; the battle draws the
+keeps each kart at, by how high the kart is (`KartArena.h`). So is another module's shape
+(`battle.AddShape(@shape x z yaw [drop])`): its facets are read off its tag surface when the line
+runs (GeometryProvider's `surface`, in the rows' own integers), and over each point it is solid in
+spans, a facet facing down to the next facing up. A span's top is ground -- a face too steep to
+climb is a wall, as any ground is -- and the room under an overhang is room: a kart with
+`KartArena::Headroom()` over it drives on beneath, as under a deck (through the desert pyramid's
+hole, under a shell's coil), and with less it is a wall. `drop` sinks it into its floor, as a
+shell's tip into the sand. Drawn with those same facets from a pool of its own (twenty-four).
+A map is data; the battle draws the
 one in play with pools of blocks, wedges, slabs, domes, pads and springs made at boot, so a change
 of map is one line of the trace. `battle.Faults()` says what is wrong with a map -- a pad off
 one piece of ground, a block across a low ground's edge, low ground with no way out, a spawn in
@@ -196,4 +236,24 @@ goes; frames are translations, so the battle turns them with it after every step
 tab's bars to that tab's own eye. What the brake and a slide take from a kart's motion is heat in
 the rows like any other loss: the battle hands each tyre its share, the tyre sheds it into the
 body, and what it sheds per unit of road is the darkness of its mark. The hall is the site's name
-server, the one chess lists its tables in (`ChessProvider/scripts/chess_hall.etcs`).
+server, the one chess lists its tables in (`ChessProvider/scripts/chess_hall.etcs`); a battle's
+line there is `<host> kart <id> <drivers> <karts> map=<map> secs=<length> phase=<lobby|playing|results>`
+and the host's listing (`battle.SetListing(public|private loc=<zone> #tag ...)`), always one
+answer long. The page searches its own copy of it (`hall0.Find(<from> <query>)`), never the site.
+
+## In a window: the same hall
+
+    ./bin/etcs scripts/kart.etcs
+
+boots the same battle and links a hall through `online`, a NetworkProvider `Session`: what a page
+fills its session scripts in with (a hub, a name made up as a page makes one, a session's id, the
+battle picked to join), kept by the runtime. Its hub is **whichever scope answers first**: what
+`ETCS_HUBS` names (a hub on the local network: `ETCS_HUBS="wss://192.168.1.20:8445/link insecure"`),
+this machine's own sites (`run_website.etcs` on 8080, `run_tls_website.etcs` on 8443,
+`serve_kart.etcs` on 8445), then `wss://anticurrententropy.com/link` -- whose hall links only loaders
+signed under ACE's root (a local site takes this machine's own signatures). Browsers on that same
+site share the hall. At the prompt, `KartProvider/scripts/kart_online_host.etcs` hosts (listed as
+`battle.SetListing` says; `online.Invite(kart)` is the page link a browser joins it by) and
+`KartProvider/scripts/kart_online_join.etcs` joins the emptiest battle with a place
+(`online.Pick(@hall0 <query>)` for another). `online.Hubs()` lists the scopes, the one in use
+marked; `online.AddHub(<url> [insecure])` adds one, `online.SetHub(...)` makes one the only one.

@@ -45,3 +45,5 @@ tree.MountFile(GolfProvider/scripts/golf_keys.etcs ACE_ROOT/modules/GolfProvider
 run NetworkProvider/scripts/session_mounts.etcs tree=tree
 tree.MountFile(RenderProvider/scripts/render_frames.etcs ACE_ROOT/modules/RenderProvider/scripts/render_frames.etcs)
 tree.MountFile(shell ACE_ROOT/modules/ShellProvider/scripts/www/index.html)
+# The fullscreen button's helper (an iPhone has no Fullscreen API for a canvas).
+tree.MountFile(stage_fullscreen.js ACE_ROOT/modules/WindowProvider/scripts/www/stage_fullscreen.js)

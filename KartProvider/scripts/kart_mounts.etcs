@@ -29,6 +29,8 @@ tree.MountFile(KartProvider/scripts/kart_slabs.etcs ACE_ROOT/modules/KartProvide
 tree.MountFile(KartProvider/scripts/kart_dome.etcs ACE_ROOT/modules/KartProvider/scripts/kart_dome.etcs)
 tree.MountFile(KartProvider/scripts/kart_arc.etcs ACE_ROOT/modules/KartProvider/scripts/kart_arc.etcs)
 tree.MountFile(KartProvider/scripts/kart_arcs.etcs ACE_ROOT/modules/KartProvider/scripts/kart_arcs.etcs)
+tree.MountFile(KartProvider/scripts/kart_shape.etcs ACE_ROOT/modules/KartProvider/scripts/kart_shape.etcs)
+tree.MountFile(KartProvider/scripts/kart_shapes.etcs ACE_ROOT/modules/KartProvider/scripts/kart_shapes.etcs)
 tree.MountFile(KartProvider/scripts/kart_slick.etcs ACE_ROOT/modules/KartProvider/scripts/kart_slick.etcs)
 tree.MountFile(KartProvider/scripts/kart_arrow.etcs ACE_ROOT/modules/KartProvider/scripts/kart_arrow.etcs)
 tree.MountFile(KartProvider/scripts/kart_pad.etcs ACE_ROOT/modules/KartProvider/scripts/kart_pad.etcs)
@@ -47,6 +49,7 @@ tree.MountFile(KartProvider/scripts/kart_map_skatepark.etcs ACE_ROOT/modules/Kar
 tree.MountFile(KartProvider/scripts/kart_map_lava.etcs ACE_ROOT/modules/KartProvider/scripts/kart_map_lava.etcs)
 tree.MountFile(KartProvider/scripts/kart_map_towers.etcs ACE_ROOT/modules/KartProvider/scripts/kart_map_towers.etcs)
 tree.MountFile(KartProvider/scripts/kart_map_serpent.etcs ACE_ROOT/modules/KartProvider/scripts/kart_map_serpent.etcs)
+tree.MountFile(KartProvider/scripts/kart_map_desert.etcs ACE_ROOT/modules/KartProvider/scripts/kart_map_desert.etcs)
 tree.MountFile(KartProvider/scripts/kart_looks.etcs ACE_ROOT/modules/KartProvider/scripts/kart_looks.etcs)
 tree.MountFile(KartProvider/scripts/kart_look_meshes.etcs ACE_ROOT/modules/KartProvider/scripts/kart_look_meshes.etcs)
 tree.MountFile(KartProvider/scripts/kart_trim.etcs ACE_ROOT/modules/KartProvider/scripts/kart_trim.etcs)
@@ -85,6 +88,8 @@ tree.MountFile(KartProvider/scripts/kart_pointer.etcs ACE_ROOT/modules/KartProvi
 run NetworkProvider/scripts/session_mounts.etcs tree=tree
 tree.MountFile(RenderProvider/scripts/render_frames.etcs ACE_ROOT/modules/RenderProvider/scripts/render_frames.etcs)
 tree.MountFile(shell ACE_ROOT/modules/ShellProvider/scripts/www/index.html)
+# The fullscreen button's helper (an iPhone has no Fullscreen API for a canvas).
+tree.MountFile(stage_fullscreen.js ACE_ROOT/modules/WindowProvider/scripts/www/stage_fullscreen.js)
 
 # The builder's (modules.json's extras): staged only on a page that has it.
 tree.MountFile(KartProvider/scripts/kart_garage.etcs ACE_ROOT/modules/KartProvider/scripts/kart_garage.etcs)
