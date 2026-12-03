@@ -122,7 +122,7 @@ public:
             auto e = std::make_shared<etcs_link::Edge>(fd, getArena(), false, link, &exports_);
             {
                 std::lock_guard<std::mutex> lock(mu_);
-                if (stopping_.load()) return;          // e's destructor closes fd
+                if (ending()) return;                  // e's destructor closes fd
                 reapLocked();
                 edges_.insert(e);
             }
@@ -158,7 +158,7 @@ public:
             while (true)
             {
                 control(ctl, url, insecure);
-                if (stopping_.load()) return;
+                if (ending()) return;
                 ETCS_LOG("Room", "lost its control link to " << url << " -- hosting there again.");
                 ctl = -1;
                 int wait_ms = 1000;
@@ -166,7 +166,7 @@ public:
                 {
                     for (int waited = 0; waited < wait_ms; waited += 250)
                     {
-                        if (stopping_.load()) return;
+                        if (ending()) return;
                         std::this_thread::sleep_for(std::chrono::milliseconds(250));
                     }
                     std::string why;
@@ -227,14 +227,21 @@ public:
     }
 
 private:
+    // WHAT ENDS THIS ROOM'S OWN LOOPS: its own stop, or the end every link hears [Pumps::links(): this
+    // module's exit, then the root's terminate -- SIGTERM]. A link is not a call, so no caller's context
+    // reaches these threads; they heard only stopping_, which ~Room and Delete raise and an exit does not
+    // reach first. So after SIGTERM the process stayed up and HostVia went on re-hosting [2026-12-02: a
+    // dying keeper took its room name back from its own replacement, 3 s ahead of it].
+    bool ending() const { return stopping_.load() || etcs_ws::Pumps::links().isTerminated(); }
+
     // One control link, for as long as it lasts: each guest it says is
     // waiting is dialled for and taken (AcceptChannel).
     void control(int fd, const std::string& url, bool insecure)
     {
         std::string msg;
-        while (!stopping_.load())
+        while (!ending())
         {
-            if (!etcs_ws::wait_fd(fd, POLLIN, 250)) { if (!stopping_.load()) continue; break; }
+            if (!etcs_ws::wait_fd(fd, POLLIN, 250)) { if (!ending()) continue; break; }
             if (!etcs_ws::recv_frame(fd, msg, 5000)) break;
             if (msg.compare(0, 5, "open ") != 0) continue;
             std::string e;

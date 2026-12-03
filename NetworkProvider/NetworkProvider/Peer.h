@@ -230,6 +230,9 @@ private:
                 std::unique_lock<std::mutex> lock(mu_);
                 cv_.wait_for(lock, std::chrono::milliseconds(wait_ms), [&] { return state_ != State::Healing; });
                 if (state_ != State::Healing) return;
+                // what ends every link ends healing too [Pumps::links(), WebSocket.h]: a terminated
+                // process does not go on dialling [2026-12-02, the same gap as Room's]
+                if (etcs_ws::Pumps::links().isTerminated()) return;
                 url = url_; insecure = insecure_;
             }
             std::string why;
