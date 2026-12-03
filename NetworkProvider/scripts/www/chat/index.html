@@ -2,7 +2,7 @@
 <html lang="en">
 <head>
 <meta charset="utf-8">
-<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover, interactive-widget=resizes-content">
 <title>ETCS chat</title>
 <link rel="manifest" href="manifest.json">
 <meta name="theme-color" content="#6400e4">
@@ -28,7 +28,9 @@
 <style>
   :root { --bg: #1b1c14; --fg: #f0e3c7; --dim: #9c9480; --edge: #6400e4; --me: #2f2a52; --them: #23241b; --warn: #e0a040; }
   * { box-sizing: border-box; }
-  html, body { margin: 0; height: 100%; background: var(--bg); color: var(--fg);
+  /* the VISIBLE height [dvh]: on a phone the on-screen keyboard shrinks it, and with
+     interactive-widget=resizes-content the input bar rides above the keyboard [2026-12-02: it was covered] */
+  html, body { margin: 0; height: 100%; height: 100dvh; background: var(--bg); color: var(--fg);
     font: 15px/1.4 ui-sans-serif, system-ui, sans-serif; }
   body { display: flex; flex-direction: column; padding: env(safe-area-inset-top) env(safe-area-inset-right) env(safe-area-inset-bottom) env(safe-area-inset-left); }
   header { display: flex; gap: 8px; align-items: baseline; padding: 8px 12px; border-bottom: 1px solid var(--edge); }
@@ -204,6 +206,7 @@
   }
   // the last bubble shown, so a continuation chunk ("⋯ ...") can join it
   let lastBubble = null;
+  const lastByAuthor = {};   // each author's last bubble: a continuation joins it even if another line landed between
   // TIME MARKERS [2026-12-02]: a sender puts "⟨<unix seconds>⟩ " at the start of a message [after a
   // step marker]; shown as HH:MM in the label. The SENDER'S clock, claimed, not proven: a keeper-side
   // stamp, credited like the author, is the authoritative form [his call: it changes the line format]
@@ -220,9 +223,10 @@
       const t = takeTime(text.slice(2));
       return showStep(seqNo, author, (t.at ? t.at + ' ' : '') + t.text);
     }
-    if (text.slice(0, 2) === '⋯ ' && lastBubble && lastBubble.author === author) {
-      lastBubble.body.textContent += ' ' + text.slice(2);
-      lastBubble.who.textContent = author + ' #' + lastBubble.first + '-' + seqNo;
+    const prior = text.slice(0, 2) === '⋯ ' ? lastByAuthor[author] : null;
+    if (prior) {
+      prior.body.textContent += ' ' + text.slice(2);
+      prior.who.textContent = author + ' #' + prior.first + '-' + seqNo + (prior.at ? '  ' + prior.at : '');
       const log = $('log');
       if (log.scrollTop + log.clientHeight >= log.scrollHeight - 40) log.scrollTop = log.scrollHeight;
       return;
@@ -239,7 +243,8 @@
     const body = document.createElement('span');
     body.textContent = tm.text;
     el.appendChild(who); el.appendChild(body);
-    lastBubble = { author: author, body: body, who: who, first: seqNo };
+    lastBubble = { author: author, body: body, who: who, first: seqNo, at: tm.at };
+    lastByAuthor[author] = lastBubble;
     const log = $('log'), atEnd = log.scrollTop + log.clientHeight >= log.scrollHeight - 8;
     log.appendChild(el);
     if (atEnd) log.scrollTop = log.scrollHeight;
@@ -291,6 +296,13 @@
   // link up finishes it, never sending a chunk twice.
   const DRAFT = 'etcs-chat-draft:' + ROOM, OUTBOX = 'etcs-chat-outbox:' + ROOM;
   $('text').value = localStorage.getItem(DRAFT) || '';
+  // where the viewport hint is ignored, bring the input above the keyboard once it has opened
+  $('text').addEventListener('focus', function () {
+    setTimeout(function () { $('text').scrollIntoView({ block: 'end', behavior: 'smooth' }); }, 300);
+  });
+  if (window.visualViewport) window.visualViewport.addEventListener('resize', function () {
+    if (document.activeElement === $('text')) $('text').scrollIntoView({ block: 'end' });
+  });
   $('text').addEventListener('input', function () { localStorage.setItem(DRAFT, $('text').value); });
   function loadOutbox() { try { return JSON.parse(localStorage.getItem(OUTBOX) || '[]'); } catch (e) { return []; } }
   function saveOutbox(q) { localStorage.setItem(OUTBOX, JSON.stringify(q)); }
