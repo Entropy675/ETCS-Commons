@@ -492,10 +492,11 @@
       const t = takeTime(text.slice(2));
       return showStep(seqNo, author, (t.at ? t.at + ' ' : '') + t.text);
     }
-    const prior = text.slice(0, 2) === '⋯ ' ? lastByAuthor[author] : null;
+    const glue = text.slice(0, 3) === '⋯⋯ ';
+    const prior = (glue || text.slice(0, 2) === '⋯ ') ? lastByAuthor[author] : null;
     if (prior) {
       bubbleBySeq[seqNo] = prior;
-      prior.raw += ' ' + text.slice(2);
+      prior.raw += glue ? text.slice(3) : ' ' + text.slice(2);
       renderRich(prior.body, prior.raw);
       prior.who.textContent = author + ' #' + prior.first + '-' + seqNo + (prior.at ? '  ' + prior.at : '');
       const log = $('log');
@@ -518,7 +519,7 @@
     const who = document.createElement('span');
     who.className = 'who' + (author.slice(0, 2) === 'd:' ? ' d' : '');
     who.textContent = author + ' #' + seqNo;
-    const tm = takeTime(text.slice(0, 2) === '⋯ ' ? text.slice(2) : text);
+    const tm = takeTime(text.slice(0, 3) === '⋯⋯ ' ? text.slice(3) : text.slice(0, 2) === '⋯ ' ? text.slice(2) : text);
     if (tm.at) who.textContent += '  ' + tm.at;
     const body = document.createElement('span');
     renderRich(body, tm.text);
@@ -551,7 +552,7 @@
   // STALE PAGE [his report, 03:35]: a restart that ships a new page leaves an open tab on the old code, since the
   // runtime heals its link and no loss is ever seen. Every 30 s, ask the served sw.js for its VERSION; when it
   // is not this page's own, reload [the draft and outbox are in localStorage]. PAGE_VERSION moves with sw.js.
-  const PAGE_VERSION = 'etcs-chat-26';
+  const PAGE_VERSION = 'etcs-chat-27';
   setInterval(async function () {
     try {
       const t = await (await fetch('sw.js?v=' + Date.now(), { cache: 'no-store' })).text();
@@ -668,7 +669,7 @@
   // first on every screen [show]; the keeper still marks any line too long as a backstop
   function chunksOf(t) {
     const enc = new TextEncoder(), LIMIT = 108;   // room for the time marker
-    const chunks = [];
+    const chunks = [], glued = {};   // glued[i]: chunk i was cut from inside the word before it
     let cur = '';
     for (const w of t.split(' ')) {
       const tryIt = cur ? cur + ' ' + w : w;
@@ -678,12 +679,14 @@
       while (enc.encode(rest).length > LIMIT) {
         let cut = 0, bytes = 0;
         for (const ch of rest) { const b = enc.encode(ch).length; if (bytes + b > LIMIT) break; bytes += b; cut += ch.length; }
-        chunks.push(rest.slice(0, cut)); rest = rest.slice(cut);
+        chunks.push(rest.slice(0, cut)); rest = rest.slice(cut); glued[chunks.length] = true;   // the next chunk continues this word
       }
       cur = rest;
     }
     if (cur) chunks.push(cur);
-    return chunks.map(function (c, i) { return (i ? '⋯ ' : '⟨' + Math.floor(Date.now() / 1000) + '⟩ ') + c; });
+    // '⋯ ' rejoins with a space [cut at a space, which the cut dropped]; '⋯⋯ ' rejoins with nothing [cut
+    // inside a word: a key or signature comes back whole -- his report, 05:09]
+    return chunks.map(function (c, i) { return (i ? (glued[i] ? '⋯⋯ ' : '⋯ ') : '⟨' + Math.floor(Date.now() / 1000) + '⟩ ') + c; });
   }
   let flushing = false;
   async function flushOutbox() {
