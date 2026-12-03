@@ -90,6 +90,9 @@
   #viewtabs button, #viewbig, #viewfull { min-height: 44px; min-width: 44px; padding: 6px 12px; font-size: 15px;
     background: transparent; border: 1px solid #444; border-radius: 10px; white-space: nowrap; }
   #viewtabs button.on { border-color: var(--edge); background: var(--me); }
+  /* his ask [07:16]: icons only; the selected tab shows its name and widens */
+  #viewtabs button:not(.on) .lbl { display: none; }
+  #viewtabs button { padding: 6px 10px; }
   #settings { padding: 12px; display: flex; flex-direction: column; gap: 10px; overflow-y: auto; }
   #settings input { width: 100%; margin-top: 4px; padding: 8px; background: #000; color: var(--fg); border: 1px solid #444; border-radius: 6px; }
   #settings .row { display: flex; gap: 8px; flex-wrap: wrap; }
@@ -416,6 +419,7 @@
     $('typing').classList.toggle('hidden', !who.length);
   }
   setInterval(showTyping, 1000);
+  let busyUntil = 0, uploading = false;
   // THE JUMP THROBBER: the boot throbber's ring [session_page.js bootThrobber: 12 dots, head and tail colours],
   // ↓ where it writes ETCS; drawn only while visible
   (function () {
@@ -424,7 +428,9 @@
     const HEAD = [0.35, 0.55, 0.95], TAILC = [0.58, 0.40, 0.95];
     const cx = RING / 2, cy = RING / 2, dotR = RING * 0.08, orbit = RING * 0.5 - dotR - RING / 24;
     let phase = 0;
-    function thinking() { const now = Date.now(); return Object.keys(typingUntil).some(function (a) { return typingUntil[a] > now && a !== whoAmI && !mineBefore.has(a); }); }
+    // BUSY [his ruling, 07:16]: not anyone's typing [he saw his own], but the agent switching it on and off
+    // itself ['⟳ on' / '⟳ off' lines, at most 10 minutes per on], an upload in progress, or a reconnect wait
+    function thinking() { return Date.now() < busyUntil || uploading || retrying; }
     function frame() {
       const busy = thinking(), away = !nearEnd();
       el.classList.toggle('hidden', !(busy || away));
@@ -449,6 +455,14 @@
     requestAnimationFrame(frame);
   })();
   function show(seqNo, author, text) {
+    if (text.slice(0, 2) === '⟳ ') {
+      const b = /^⟳ (?:⟨(\d{9,11})⟩ )?(on|off)/.exec(text);
+      if (b && author !== whoAmI && !mineBefore.has(author)) {
+        const at = b[1] ? Number(b[1]) * 1000 : Date.now();
+        busyUntil = b[2] === 'on' && Date.now() - at < 600000 ? at + 600000 : 0;
+      }
+      return;
+    }
     if (text === '✎' || text.slice(0, 2) === '✎ ') {
       const t = /⟨(\d{9,11})⟩/.exec(text);
       // our own mark coming back: that author is this tab [before its first message, whoAmI is not yet known,
@@ -576,7 +590,7 @@
   // STALE PAGE [his report, 03:35]: a restart that ships a new page leaves an open tab on the old code, since the
   // runtime heals its link and no loss is ever seen. Every 30 s, ask the served sw.js for its VERSION; when it
   // is not this page's own, reload [the draft and outbox are in localStorage]. PAGE_VERSION moves with sw.js.
-  const PAGE_VERSION = 'etcs-chat-32';
+  const PAGE_VERSION = 'etcs-chat-33';
   setInterval(async function () {
     try {
       const t = await (await fetch('sw.js?v=' + Date.now(), { cache: 'no-store' })).text();
@@ -756,6 +770,10 @@
     return new File([blob], file.name.replace(/\.[^.]*$/, '') + '.jpg', { type: 'image/jpeg' });
   }
   async function shareFile(file0) {
+    uploading = true;
+    try { return await shareFileInner(file0); } finally { uploading = false; }
+  }
+  async function shareFileInner(file0) {
     const file = await shrink(file0);
     const type = file.type || 'application/octet-stream';
     if (!/^(image\/(jpeg|png|webp|gif)|application\/pdf|text\/plain)$/.test(type)) { status('not shared: ' + type + ' is not a type the room shows', true); return; }
@@ -846,7 +864,10 @@
   function status_now() { return $('status').textContent || ''; }
   Array.prototype.forEach.call($('viewapp').options, function (o) {
     const b = document.createElement('button'); b.type = 'button'; b.dataset.v = o.value;
-    b.textContent = (LOGOS[o.value] || '▣') + ' ' + o.textContent;
+    b.title = o.textContent;
+    const ic = document.createElement('span'); ic.textContent = LOGOS[o.value] || '▣';
+    const lb = document.createElement('span'); lb.className = 'lbl'; lb.textContent = ' ' + o.textContent;
+    b.appendChild(ic); b.appendChild(lb);
     b.addEventListener('click', function () { $('viewapp').value = o.value; $('viewapp').dispatchEvent(new Event('change')); });
     $('viewtabs').appendChild(b);
   });
