@@ -820,6 +820,9 @@ private:
         if (it == sessions_.end()) return "refused: no such session\n";
         Session& x = it->second;
         if (verb == "close" && w.size() == 1) { sessions_.erase(it); return "closed\n"; }
+        // SLIDING [his ruling 2026-12-03: identity per browser, keys per page]: a signed-in session's use renews
+        // it [state included, so a page asking keeps it], so a browser stays signed in while it is used
+        if (x.signed_in) x.until = Clock::now() + life_;
         if (verb == "state" && w.size() == 1)
             return x.signed_in ? "signed in " + etcs_crypt::hex(x.member.data(), 32) + "\n" : std::string("pending\n");
         if (!x.signed_in) return "refused: the session is not signed in\n";

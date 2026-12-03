@@ -258,7 +258,29 @@
     return (await r.text()).trim();
   }
   let token = '';
+  // IDENTITY PER BROWSER, KEYS PER PAGE [his ruling 2026-12-03]: the portal session token is kept in this
+  // browser's storage after a sign-in; each new page makes its own link key and has the registrar lend it the
+  // member's standing with that token. Signed out [the token gone or ended], the panel shows again.
+  const TOKEN_KEY = 'etcs-portal-token';
+  async function lendThisTab() {
+    const key = cstr('etcs_web_link_key'), epoch = cstr('etcs_web_epoch');
+    const chain = await post('/portal/lend', token + ' ' + key + ' ' + epoch);
+    if (/^refused/.test(chain)) return chain;
+    const took = cstr('etcs_web_lend', chain);
+    return took ? 'the lent standing was not taken: ' + took : '';
+  }
   async function signIn() {
+    const kept = localStorage.getItem(TOKEN_KEY);
+    if (kept) {
+      let st = '';
+      try { st = await post('/portal/state', kept); } catch (e) {}
+      if (st.indexOf('signed in') === 0) {
+        token = kept;
+        const why = await lendThisTab();
+        if (!why) { status('signed in [this browser]'); return join(); }
+      }
+      localStorage.removeItem(TOKEN_KEY);
+    }
     let registrar = '';
     try { registrar = (await (await fetch(PKI + '/registrar', { cache: 'no-store' })).text()).trim(); } catch (e) {}
     const opened = registrar ? await post('/portal/open', '') : '';
@@ -279,11 +301,9 @@
     if (word) said = await post('/portal/signin', code + ' ' + word);
     else { const st = await post('/portal/state', token); said = st.indexOf('signed in') === 0 ? 'signed in' : 'not signed in yet: run the helper with this code, or approve it from a signed-in device, then press sign in'; }
     if (said !== 'signed in') { status(said, true); return; }
-    const key = cstr('etcs_web_link_key'), epoch = cstr('etcs_web_epoch');
-    const chain = await post('/portal/lend', token + ' ' + key + ' ' + epoch);
-    if (/^refused/.test(chain)) { status(chain, true); return; }
-    const took = cstr('etcs_web_lend', chain);
-    if (took) { status('the lent standing was not taken: ' + took, true); return; }
+    const why = await lendThisTab();
+    if (why) { status(why, true); return; }
+    localStorage.setItem(TOKEN_KEY, token);                 // this browser is signed in now, for every page
     $('signin').classList.add('hidden');
     join();
   });
@@ -657,7 +677,7 @@
   // STALE PAGE [his report, 03:35]: a restart that ships a new page leaves an open tab on the old code, since the
   // runtime heals its link and no loss is ever seen. Every 30 s, ask the served sw.js for its VERSION; when it
   // is not this page's own, reload [the draft and outbox are in localStorage]. PAGE_VERSION moves with sw.js.
-  const PAGE_VERSION = 'etcs-chat-45';
+  const PAGE_VERSION = 'etcs-chat-46';
   setInterval(async function () {
     try {
       const t = await (await fetch('sw.js?v=' + Date.now(), { cache: 'no-store' })).text();
