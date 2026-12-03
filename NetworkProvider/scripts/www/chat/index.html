@@ -60,6 +60,7 @@
   body.framed header, body.framed #view, body.framed #say, body.framed #typing { display: none !important; }
   /* his ask [03:14]: the ETCS loading throbber above the input, an arrow inside instead of ETCS: shown, still,
      when scrolled up [tap: to the newest]; spinning while someone else is thinking [their ✎ is live] */
+  #jump.framedjump { position: fixed; bottom: 12px; top: auto; }
   #jump { position: absolute; left: calc(50% - 22px); top: -52px; width: 44px; height: 44px; cursor: pointer;
           border-radius: 50%; background: rgba(27, 28, 20, 0.85); z-index: 5; }
   #text { flex: 1; padding: 8px; background: #000; color: var(--fg); border: 1px solid #444; border-radius: 8px; font: inherit;
@@ -419,7 +420,8 @@
     $('typing').classList.toggle('hidden', !who.length);
   }
   setInterval(showTyping, 1000);
-  let busyUntil = 0, uploading = false, caughtUp = false, reactNoteT = 0;
+  let busyUntil = 0, uploading = false, caughtUp = false, reactNoteT = 0, lastLineAt = 0;
+  const FRAMED_EARLY = (function () { try { return window.self !== window.top; } catch (e) { return true; } })();
   // THE JUMP THROBBER: the boot throbber's ring [session_page.js bootThrobber: 12 dots, head and tail colours],
   // ↓ where it writes ETCS; drawn only while visible
   (function () {
@@ -430,7 +432,8 @@
     let phase = 0;
     // BUSY [his ruling, 07:16]: not anyone's typing [he saw his own], but the agent switching it on and off
     // itself ['⟳ on' / '⟳ off' lines, at most 10 minutes per on], an upload in progress, or a reconnect wait
-    function thinking() { return Date.now() < busyUntil || uploading || retrying; }
+    // framed [the trace], 'busy' is the trace moving: a line in the last 8 s means the agent is at work
+    function thinking() { return Date.now() < busyUntil || uploading || retrying || (FRAMED_EARLY && Date.now() - lastLineAt < 8000); }
     function frame() {
       const busy = thinking(), away = !nearEnd();
       el.classList.toggle('hidden', !(busy || away));
@@ -590,7 +593,7 @@
   // STALE PAGE [his report, 03:35]: a restart that ships a new page leaves an open tab on the old code, since the
   // runtime heals its link and no loss is ever seen. Every 30 s, ask the served sw.js for its VERSION; when it
   // is not this page's own, reload [the draft and outbox are in localStorage]. PAGE_VERSION moves with sw.js.
-  const PAGE_VERSION = 'etcs-chat-36';
+  const PAGE_VERSION = 'etcs-chat-37';
   setInterval(async function () {
     try {
       const t = await (await fetch('sw.js?v=' + Date.now(), { cache: 'no-store' })).text();
@@ -687,7 +690,7 @@
       if (!l || l.slice(0, 2) === '~ ') continue;
       if (header) { header = false; const m = /^(\d+) (\d+) /.exec(l); if (m) next = Number(m[2]); continue; }
       const a = l.indexOf(' '), b = l.indexOf(' ', a + 1);
-      if (a > 0 && b > a) show(l.slice(0, a), l.slice(a + 1, b), l.slice(b + 1));
+      if (a > 0 && b > a) { show(l.slice(0, a), l.slice(a + 1, b), l.slice(b + 1)); if (caughtUp) lastLineAt = Date.now(); }
     }
     // DRAIN, THEN REST: an answer holds ~159 bytes [a line or two], so history arrived at one answer a
     // second [his 18 lines took ~10 s]; while the place moves, ask again at once, and fall back to the
@@ -970,7 +973,11 @@
   // A chat page INSIDE a frame [the trace, shown in another chat's view pane] opens no view of its own: the
   // saved choice is the outer page's, and restoring it here opened the trace inside itself without end
   const FRAMED = (function () { try { return window.self !== window.top; } catch (e) { return true; } })();
-  if (FRAMED) { $('viewbtn').classList.add('hidden'); document.body.classList.add('framed'); }
+  if (FRAMED) {
+    $('viewbtn').classList.add('hidden'); document.body.classList.add('framed');
+    // the trace keeps the jump throbber [his ask, 07:54]: moved out of the hidden form, pinned bottom-centre
+    const j = $('jump'); document.body.appendChild(j); j.classList.add('framedjump');
+  }
   (function () { const last = localStorage.getItem('etcs-chat-view'); if (last && !FRAMED) { $('viewapp').value = last; $('viewbtn').click(); } setLogo(); })();
   // A FAILED BOOT RETRIES [his report, 03:37: 'boot failed: [object Event]' on the qube]: a reload that lands
   // while the site is still coming up gets a script's load error [an Event, not an Error]; reload again at the
