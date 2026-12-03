@@ -58,6 +58,13 @@
   button { padding: 8px 12px; background: var(--edge); color: var(--fg); border: 0; border-radius: 8px; font: inherit; }
   button:disabled { opacity: 0.4; }
   .hidden { display: none !important; }
+  #typing { padding: 2px 14px; font-size: 12px; color: var(--dim); font-style: italic; }
+  #viewbtn { padding: 2px 8px; background: transparent; border: 1px solid var(--edge); }
+  #view { display: flex; flex-direction: column; border-bottom: 1px solid var(--edge); }
+  #view .viewbar { display: flex; gap: 6px; padding: 4px 8px; }
+  #view select { background: #000; color: var(--fg); border: 1px solid #444; border-radius: 6px; }
+  #viewframe { width: 100%; height: 38dvh; border: 0; background: #000; }
+  #view.big #viewframe { height: 62dvh; }
   /* WORK IN PROGRESS: consecutive step lines ("· ...") from one author fold into one block that
      expands into the steps; a normal line from anyone closes it [2026-12-02] */
   details.steps { max-width: 85%; align-self: flex-start; background: var(--them); border-radius: 10px;
@@ -89,7 +96,17 @@
 </style>
 </head>
 <body>
-<header><h1>ETCS chat</h1><span id="status">loading…</span></header>
+<header><h1>ETCS chat</h1><button id="viewbtn" type="button" title="a live ETCS app above the chat">🎨</button><span id="status">loading…</span></header>
+<!-- THE VIEW [his ask, 2026-12-02]: an ETCS app above the chat to play with while we talk; Paint by default,
+     any of the site's WASM apps; loaded only when first opened, so the chat stays fast. Same origin, so the
+     page's cross-origin isolation holds. The deeper form, an app running inside the chat's own runtime as a
+     view in a message, is the native-interface plan. -->
+<section id="view" class="hidden">
+  <div class="viewbar"><select id="viewapp"><option value="paint">paint</option><option value="kart">kart</option>
+    <option value="golf">golf</option><option value="chess">chess</option></select>
+    <button id="viewbig" type="button">⇕</button></div>
+  <iframe id="viewframe" title="ETCS app" allow="fullscreen; gamepad"></iframe>
+</section>
 <section id="signin" class="hidden">
   <div>Sign this tab in: run this on one of your loaders, then paste what it prints.</div>
   <code id="portalcmd"></code>
@@ -97,6 +114,7 @@
   <div class="row"><button id="signbtn">sign in</button><button id="localbtn" title="link with this tab's own key: a local identity">continue unsigned</button></div>
 </section>
 <div id="log"></div>
+<div id="typing" class="hidden"></div>
 <form id="say"><textarea id="text" rows="1" autocomplete="off" placeholder="not linked yet" disabled></textarea><button id="send" disabled>send</button></form>
 <script>
 (function () {
@@ -341,7 +359,25 @@
     finish(p, choice, '');
     if (mine) { const q = loadOutbox(); q.push({ lines: ['⁉ ' + p.id + ' ' + choice], sent: 0, first: '' }); saveOutbox(q); flushOutbox(); }
   }
+  // TYPING [his ask]: '✎' says an author has begun a reply; shown as "typing…" for 15 s, never as a bubble,
+  // and cleared when that author's next real line lands. [These are ledger lines; an ephemeral keeper verb
+  // that never touches the record is the right long-term form.]
+  const typingUntil = {};
+  function showTyping() {
+    const now = Date.now(), who = Object.keys(typingUntil).filter(function (a) { return typingUntil[a] > now && a !== whoAmI && !mineBefore.has(a); });
+    $('typing').textContent = who.length ? who.join(', ') + ' typing…' : '';
+    $('typing').classList.toggle('hidden', !who.length);
+  }
+  setInterval(showTyping, 1000);
   function show(seqNo, author, text) {
+    if (text === '✎' || text.slice(0, 2) === '✎ ') {
+      const t = /⟨(\d{9,11})⟩/.exec(text);
+      const at = t ? Number(t[1]) * 1000 : Date.now();
+      if (Date.now() - at < 15000) typingUntil[author] = at + 15000;
+      showTyping();
+      return;
+    }
+    delete typingUntil[author];
     if (text.slice(0, 2) === '⁇ ' && showPrompt(seqNo, author, text)) return;
     if (text.slice(0, 2) === '⁉ ') {                       // a reply: settles its prompt, no bubble of its own
       const r = /^⁉ (\w+) (.+)$/.exec(text);
@@ -438,6 +474,12 @@
   // grow with what is typed [up to the CSS max, then scroll inside]
   function grow() { const t = $('text'); t.style.height = 'auto'; t.style.height = (t.scrollHeight + 2) + 'px'; }   // capped by the CSS max-height
   $('text').addEventListener('input', grow);
+  let typedAt = 0;
+  $('text').addEventListener('input', function () {
+    if (!linked || Date.now() - typedAt < 10000 || !$('text').value.trim()) return;
+    typedAt = Date.now();
+    call('pair', 'Append', '✎ ⟨' + Math.floor(typedAt / 1000) + '⟩');
+  });
   // a hardware keyboard sends on Enter [Shift+Enter: a new line]; a phone's Enter is a new line, Send sends
   const touch = window.matchMedia && window.matchMedia('(pointer: coarse)').matches;
   $('text').addEventListener('keydown', function (e) {
@@ -540,6 +582,19 @@
     flushOutbox();
   });
 
+  // the view: open and close, pick the app, make it taller; the frame loads on first open only
+  $('viewbtn').addEventListener('click', function () {
+    const v = $('view'), opening = v.classList.contains('hidden');
+    v.classList.toggle('hidden');
+    if (opening && !$('viewframe').getAttribute('src')) $('viewframe').src = '/' + $('viewapp').value + '/';
+    localStorage.setItem('etcs-chat-view', opening ? $('viewapp').value : '');
+  });
+  $('viewapp').addEventListener('change', function () {
+    $('viewframe').src = '/' + $('viewapp').value + '/';
+    localStorage.setItem('etcs-chat-view', $('viewapp').value);
+  });
+  $('viewbig').addEventListener('click', function () { $('view').classList.toggle('big'); });
+  (function () { const last = localStorage.getItem('etcs-chat-view'); if (last) { $('viewapp').value = last; $('viewbtn').click(); } })();
   boot().catch(function (e) { status('boot failed: ' + e, true); });
 })();
 </script>
