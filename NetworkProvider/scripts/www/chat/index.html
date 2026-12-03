@@ -56,6 +56,7 @@
   /* THE INPUT GROWS UPWARD [his design, 2026-12-02]: one line at rest; selected, at least three and up
      to ~six, then it scrolls inside itself, so a paragraph is visible and editable above any bottom bar */
   #say { align-items: flex-end; position: relative; }
+  #signin .how { margin: 6px 0; font-size: 14px; } #signin .how.dim { color: var(--dim); } #signin a { color: #a9c7ff; }
   /* framed [shown in another page's view pane]: a view, not a copy -- the lines alone */
   body.framed header, body.framed #view, body.framed #say, body.framed #typing { display: none !important; }
   /* his ask [03:14]: the ETCS loading throbber above the input, an arrow inside instead of ETCS: shown, still,
@@ -160,10 +161,15 @@
   </div>
 </section>
 <section id="signin" class="hidden">
-  <div>Sign this tab in: run this on one of your loaders, then paste what it prints.</div>
+  <div><b>Sign this tab in</b> to your account, one of two ways [his ask: the steps beside the code]:</div>
+  <div class="how"><b>A. From a device already signed in:</b> open its <a href="/account" target="_blank" rel="noopener">account page</a>,
+    paste this tab’s code under <i>Approve a device</i>, check it shows <b id="signcheck"></b>, approve.</div>
+  <div class="how"><b>B. From one of your loaders:</b> run the line below [or the helper with the code]; it signs this code.
+    Paste what it prints here, or leave the box empty if the helper already sent it.</div>
   <code id="portalcmd"></code>
-  <textarea id="portalword" placeholder="<member key> <signature>"></textarea>
+  <textarea id="portalword" placeholder="<member key> <signature> [empty if approved or sent by the helper]"></textarea>
   <div class="row"><button id="signbtn">sign in</button><button id="localbtn" title="link with this tab's own key: a local identity">continue unsigned</button></div>
+  <div class="how dim">Then press <i>sign in</i>. A code waits 5 minutes; reload for a fresh one.</div>
 </section>
 <div id="log"></div>
 <div id="typing" class="hidden"></div>
@@ -260,6 +266,7 @@
     if (!registrar || parts.length !== 2) { status('no portal on this site: linking unsigned', true); return join(); }
     token = parts[1];
     $('portalcmd').textContent = 'etcs --portal ' + registrar + ' ' + parts[0];
+    $('signcheck').textContent = parts[0].slice(0, 6);
     $('signin').classList.remove('hidden');
     status('waiting to be signed in');
   }
@@ -650,7 +657,7 @@
   // STALE PAGE [his report, 03:35]: a restart that ships a new page leaves an open tab on the old code, since the
   // runtime heals its link and no loss is ever seen. Every 30 s, ask the served sw.js for its VERSION; when it
   // is not this page's own, reload [the draft and outbox are in localStorage]. PAGE_VERSION moves with sw.js.
-  const PAGE_VERSION = 'etcs-chat-44';
+  const PAGE_VERSION = 'etcs-chat-45';
   setInterval(async function () {
     try {
       const t = await (await fetch('sw.js?v=' + Date.now(), { cache: 'no-store' })).text();
