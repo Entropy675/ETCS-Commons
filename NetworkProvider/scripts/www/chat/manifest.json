@@ -1,0 +1,16 @@
+{
+  "_comment": "THE CHAT PAGE AS AN APP: a phone's browser installs this page to the home screen [a PWA]. .json, not .webmanifest: FileHtmlPage serves .json as application/json, which browsers accept for a manifest.",
+  "name": "ETCS chat",
+  "short_name": "ETCS",
+  "description": "A pair's ledger, in an app: every line ordered by the room's keeper.",
+  "start_url": "./?room=claude",
+  "scope": "./",
+  "display": "standalone",
+  "orientation": "portrait",
+  "background_color": "#1b1c14",
+  "theme_color": "#6400e4",
+  "icons": [
+    { "src": "icon.svg", "sizes": "any", "type": "image/svg+xml", "purpose": "any" },
+    { "src": "icon.svg", "sizes": "any", "type": "image/svg+xml", "purpose": "maskable" }
+  ]
+}

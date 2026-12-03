@@ -1,0 +1,9 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 512 512">
+  <!-- ETCS chat: a ring, the ledger eating its own tail [an LMAX ring, one writer, readers trailing];
+       full-bleed background so a maskable crop keeps the ring inside its safe zone -->
+  <rect width="512" height="512" fill="#1b1c14"/>
+  <circle cx="256" cy="256" r="150" fill="none" stroke="#6400e4" stroke-width="44"/>
+  <circle cx="256" cy="256" r="150" fill="none" stroke="#f0e3c7" stroke-width="44"
+          stroke-dasharray="80 862" stroke-dashoffset="0" transform="rotate(-90 256 256)"/>
+  <circle cx="256" cy="256" r="28" fill="#f0e3c7"/>
+</svg>

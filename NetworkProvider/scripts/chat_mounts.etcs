@@ -15,4 +15,8 @@ requires tree [FileHtmlPage]
 tree.MountFile(index.html ACE_ROOT/modules/NetworkProvider/scripts/www/chat/index.html)
 tree.MountFile(modules.json ACE_ROOT/modules/NetworkProvider/scripts/www/chat/modules.json)
 tree.MountFile(boot_chat.etcs ACE_ROOT/modules/NetworkProvider/scripts/www/chat/boot_chat.etcs)
+# the app form [a PWA]: the manifest, its icon, and the service worker that keeps the shell
+tree.MountFile(manifest.json ACE_ROOT/modules/NetworkProvider/scripts/www/chat/manifest.json)
+tree.MountFile(icon.svg ACE_ROOT/modules/NetworkProvider/scripts/www/chat/icon.svg)
+tree.MountFile(sw.js ACE_ROOT/modules/NetworkProvider/scripts/www/chat/sw.js)
 tree.MountFile(NetworkProvider/scripts/chat_join.etcs ACE_ROOT/modules/NetworkProvider/scripts/chat_join.etcs)

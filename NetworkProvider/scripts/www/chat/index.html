@@ -4,6 +4,10 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
 <title>ETCS chat</title>
+<link rel="manifest" href="manifest.json">
+<meta name="theme-color" content="#6400e4">
+<link rel="icon" href="icon.svg" type="image/svg+xml">
+<link rel="apple-touch-icon" href="icon.svg">
 <!--
   A PAIR'S LEDGER, IN A TAB. The runtime that keeps the ledger (a resident
   store behind NAT, NetworkProvider/scripts/chat_host.etcs) hosts it through
@@ -97,6 +101,12 @@
     const r = await fetch(url, { cache: 'no-store' });
     if (!r.ok) throw new Error(url + ' HTTP ' + r.status);
     return new Uint8Array(await r.arrayBuffer());
+  }
+  // THE APP FORM [2026-12-02]: install to the home screen through manifest.json; sw.js keeps the shell
+  // for offline opens. Service workers exist only in a secure context [https, or localhost]: elsewhere
+  // the page still runs, just not installable.
+  if ('serviceWorker' in navigator && window.isSecureContext) {
+    navigator.serviceWorker.register('sw.js').catch(function (e) { console.warn('sw', e); });
   }
   async function boot() {
     const man = await (await fetch('modules.json', { cache: 'no-store' })).json();
