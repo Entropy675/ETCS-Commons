@@ -125,7 +125,7 @@
      view in a message, is the native-interface plan. -->
 <section id="view" class="hidden">
   <div class="viewbar"><select id="viewapp"><option value="paint">paint</option><option value="kart">kart</option>
-    <option value="golf">golf</option><option value="chess">chess</option></select>
+    <option value="golf">golf</option><option value="chess">chess</option><option value="trace">trace</option></select>
     <button id="viewbig" type="button">⇕</button><button id="viewfull" type="button" title="the whole screen">⤢</button></div>
   <iframe id="viewframe" title="ETCS app" allow="fullscreen; gamepad"></iframe>
 </section>
@@ -556,7 +556,7 @@
   // STALE PAGE [his report, 03:35]: a restart that ships a new page leaves an open tab on the old code, since the
   // runtime heals its link and no loss is ever seen. Every 30 s, ask the served sw.js for its VERSION; when it
   // is not this page's own, reload [the draft and outbox are in localStorage]. PAGE_VERSION moves with sw.js.
-  const PAGE_VERSION = 'etcs-chat-28';
+  const PAGE_VERSION = 'etcs-chat-29';
   setInterval(async function () {
     try {
       const t = await (await fetch('sw.js?v=' + Date.now(), { cache: 'no-store' })).text();
@@ -806,20 +806,23 @@
   });
 
   // EACH APP ITS LOGO [his ask]: the header button shows what the pane is on
-  const LOGOS = { paint: '🎨', kart: '🏎️', golf: '⛳', chess: '♟️' };
+  const LOGOS = { paint: '🎨', kart: '🏎️', golf: '⛳', chess: '♟️', trace: '📜' };
   function setLogo() { $('viewlogo').textContent = LOGOS[$('viewapp').value] || '▣'; }
+  // what each choice loads: an app's page, or a read-only room shown by this same page [the 'trace' room:
+  // an agent's session as lines, fed from its transcript]
+  function viewSrc(v) { return v === 'trace' ? '/chat/?room=term&name=trace' : '/' + v + '/'; }
   // the view: open and close, pick the app, make it taller; the frame loads on first open only
   $('viewbtn').addEventListener('click', function () {
     const v = $('view'), opening = v.classList.contains('hidden');
     v.classList.toggle('hidden');
     $('viewbtn').classList.toggle('open', opening);
     $('viewsign').textContent = opening ? '−' : '+';
-    if (opening && !$('viewframe').getAttribute('src')) $('viewframe').src = '/' + $('viewapp').value + '/';
+    if (opening && !$('viewframe').getAttribute('src')) $('viewframe').src = viewSrc($('viewapp').value);
     localStorage.setItem('etcs-chat-view', opening ? $('viewapp').value : '');
   });
   $('viewapp').addEventListener('change', function () {
     setLogo();
-    $('viewframe').src = '/' + $('viewapp').value + '/';
+    $('viewframe').src = viewSrc($('viewapp').value);
     localStorage.setItem('etcs-chat-view', $('viewapp').value);
   });
   $('viewbig').addEventListener('click', function () { $('view').classList.toggle('big'); });
