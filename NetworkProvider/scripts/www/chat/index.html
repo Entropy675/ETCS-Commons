@@ -421,6 +421,9 @@
   function show(seqNo, author, text) {
     if (text === '✎' || text.slice(0, 2) === '✎ ') {
       const t = /⟨(\d{9,11})⟩/.exec(text);
+      // our own mark coming back: that author is this tab [before its first message, whoAmI is not yet known,
+      // so its own typing lit the throbber: his report, 03:34]
+      if (t && !whoAmI && sentMarks.has(t[1])) { whoAmI = author; rememberMine(author); }
       const at = t ? Number(t[1]) * 1000 : Date.now();
       if (Date.now() - at < 15000) typingUntil[author] = at + 15000;
       showTyping();
@@ -498,6 +501,7 @@
     if (atEnd) toEnd();
   }
   let whoAmI = '';
+  const sentMarks = new Set();   // the ⟨second⟩ of each typing mark this tab sent
   // THE KEYS THIS BROWSER HAS BEEN CREDITED AS: an unsigned tab gets a new key on every reload, so
   // without this every earlier line of his showed on the left. This is the browser's memory, not a
   // proof [the room credits a line to what its link proved]; ACE identity makes it one identity.
@@ -517,7 +521,7 @@
   // STALE PAGE [his report, 03:35]: a restart that ships a new page leaves an open tab on the old code, since the
   // runtime heals its link and no loss is ever seen. Every 30 s, ask the served sw.js for its VERSION; when it
   // is not this page's own, reload [the draft and outbox are in localStorage]. PAGE_VERSION moves with sw.js.
-  const PAGE_VERSION = 'etcs-chat-23';
+  const PAGE_VERSION = 'etcs-chat-24';
   setInterval(async function () {
     try {
       const t = await (await fetch('sw.js?v=' + Date.now(), { cache: 'no-store' })).text();
@@ -586,6 +590,7 @@
   $('text').addEventListener('input', function () {
     if (!linked || Date.now() - typedAt < 10000 || !$('text').value.trim()) return;
     typedAt = Date.now();
+    sentMarks.add(String(Math.floor(typedAt / 1000)));
     call('pair', 'Append', '✎ ⟨' + Math.floor(typedAt / 1000) + '⟩');
   });
   // a hardware keyboard sends on Enter [Shift+Enter: a new line]; a phone's Enter is a new line, Send sends
