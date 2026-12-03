@@ -306,7 +306,7 @@
     steps.ol.appendChild(li);
     steps.n += 1;
     steps.sum.textContent = author + ' · ' + steps.n + (steps.n === 1 ? ' step: ' : ' steps: ') + text;
-    if (atEnd) toEnd();
+    if (atEnd || !caughtUp) toEnd();
   }
   // the last bubble shown, so a continuation chunk ("⋯ ...") can join it
   let lastBubble = null;
@@ -576,7 +576,7 @@
           status(author + ' reacted ' + r[2] + ' to #' + r[1]);
           clearTimeout(reactNoteT); reactNoteT = setTimeout(function () { if (linked) status('linked: ' + roomName()); }, 6000);
         }
-        if (nearEnd()) toEnd();
+        if (!caughtUp || wasAtEnd) toEnd();   // the state BEFORE this growth [his, 09:04: nearEnd() after it stopped following halfway]
       }
       return;
     }
@@ -593,7 +593,7 @@
       renderRich(prior.body, prior.raw);
       prior.who.textContent = author + ' #' + prior.first + '-' + seqNo + (prior.at ? '  ' + prior.at : '');
       const log = $('log');
-      if (nearEnd()) toEnd();
+      if (!caughtUp || wasAtEnd) toEnd();   // the state BEFORE this growth [his, 09:04: nearEnd() after it stopped following halfway]
       return;
     }
     if (text.slice(0, 2) === '‼ ') {
@@ -622,7 +622,7 @@
     lastByAuthor[author] = lastBubble;
     const log = $('log'), atEnd = nearEnd();
     log.appendChild(el);
-    if (atEnd) toEnd();
+    if (atEnd || !caughtUp) toEnd();
   }
   let whoAmI = '';
   const sentMarks = new Set();   // the ⟨second⟩ of each typing mark this tab sent
@@ -645,7 +645,7 @@
   // STALE PAGE [his report, 03:35]: a restart that ships a new page leaves an open tab on the old code, since the
   // runtime heals its link and no loss is ever seen. Every 30 s, ask the served sw.js for its VERSION; when it
   // is not this page's own, reload [the draft and outbox are in localStorage]. PAGE_VERSION moves with sw.js.
-  const PAGE_VERSION = 'etcs-chat-41';
+  const PAGE_VERSION = 'etcs-chat-42';
   setInterval(async function () {
     try {
       const t = await (await fetch('sw.js?v=' + Date.now(), { cache: 'no-store' })).text();
