@@ -233,6 +233,7 @@
       const who = await call('peer', 'Who', '');
       if (!who || who.trim() === '-') { polling = false; return; }
     }
+    const before = next;
     const got = await call('pair', 'Since', String(next));
     polling = false;
     if (got == null) return;
@@ -249,6 +250,10 @@
       const a = l.indexOf(' '), b = l.indexOf(' ', a + 1);
       if (a > 0 && b > a) show(l.slice(0, a), l.slice(a + 1, b), l.slice(b + 1));
     }
+    // DRAIN, THEN REST: an answer holds ~159 bytes [a line or two], so history arrived at one answer a
+    // second [his 18 lines took ~10 s]; while the place moves, ask again at once, and fall back to the
+    // once-a-second poll only when caught up [Follow, a stream, is the real cure]
+    if (next > before) setTimeout(poll, 0);
   }
   $('say').addEventListener('submit', async function (ev) {
     ev.preventDefault();
