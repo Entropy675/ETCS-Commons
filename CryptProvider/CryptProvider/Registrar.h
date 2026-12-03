@@ -356,7 +356,16 @@ private:
     struct Row { Bytes account{}; bool retired = false; Bytes epoch{}; Bytes next{}; };
     using Sealed = std::array<uint8_t, 16 + 32>;           // a key under the secret's seal: mac, then the key
     using Clock = std::chrono::steady_clock;
-    struct Session { Bytes code{}; ETCS::sig::Key member{}; bool signed_in = false; Clock::time_point until{}; };
+    // since: when it signed in; label: what its device calls itself (portal/label), one word
+    struct Session { Bytes code{}; ETCS::sig::Key member{}; bool signed_in = false; Clock::time_point until{};
+                     Clock::time_point since{}; std::string label; };
+    // A session as another session of its account sees it: never its token (the token IS the capability),
+    // only a short id derived from it -- 64 bits of a 256-bit random token reveal nothing of the rest.
+    static std::string session_id(const std::string& token_hex)
+    {
+        char b[17]; std::snprintf(b, sizeof b, "%016llx", static_cast<unsigned long long>(XXH3_64bits(token_hex.data(), token_hex.size())));
+        return b;
+    }
 
     // The ACE identity's certificate for this epoch, its word on the loader's
     // key, and the chain above. A key no account holds begins one.
@@ -614,7 +623,16 @@ private:
             Session* x = nullptr;
             for (auto& [t, v] : sessions_) if (!v.signed_in && v.code == code) x = &v;
             if (!x) return "refused: no portal is waiting on that code\n";
-            if (!verify(ETCS::sig::portal_statement(member, pub_, code), member, s)) return "refused: the word does not verify\n";
+            if (!verify(ETCS::sig::portal_statement(member, pub_, code), member, s))
+            {
+                // A word made for ANOTHER code still waiting (the page began again, or an old code was
+                // signed) is not a forgery: say so, so the member signs this page's code instead of
+                // doubting their key. It reveals only that this member signed a code that is waiting.
+                for (const auto& [t, v] : sessions_)
+                    if (!v.signed_in && v.code != code && verify(ETCS::sig::portal_statement(member, pub_, v.code), member, s))
+                        return "refused: that line was made for another code -- run the loader again with the code this page shows\n";
+                return "refused: the word does not verify\n";
+            }
             if (!current_member(member)) return "refused: that key is not a current member of any account\n";
             size_t held = 0;
             for (const auto& [t, v] : sessions_) held += v.signed_in && v.member == member;
@@ -622,6 +640,7 @@ private:
             x->member = member;
             x->signed_in = true;
             x->until = now + life_;
+            x->since = now;
             ETCS_LOG("Registrar", "a portal session opened for a member");
             return "signed in\n";
         }
@@ -645,6 +664,39 @@ private:
             for (const Bytes& e : epochs_) agreed = agreed || verify(ETCS::sig::join_statement(key, x.member, pub_, e), key, s);
             if (!agreed) return "refused: that key's word does not name this member, in an epoch this registrar serves\n";
             return admit(x.member, key);
+        }
+        // THE ACCOUNT'S DEVICES: its signed-in sessions, "<id> <signed in, s ago> <ends in, s> <this|-> <label|->"
+        if (verb == "sessions" && w.size() == 1)
+        {
+            const Clock::time_point t = Clock::now();
+            auto secs = [](Clock::duration d) { return std::to_string(std::chrono::duration_cast<std::chrono::seconds>(d).count()); };
+            std::string out;
+            for (const auto& [tok, v] : sessions_)
+                if (v.signed_in && v.member == x.member)
+                    out += session_id(tok) + " " + secs(t - v.since) + " " + secs(v.until - t) + " "
+                         + (tok == w[0] ? "this" : "-") + " " + (v.label.empty() ? std::string("-") : v.label) + "\n";
+            return out;
+        }
+        // signout <id>: end one of the account's sessions (this one too)
+        if (verb == "signout" && w.size() == 2)
+        {
+            for (auto s2 = sessions_.begin(); s2 != sessions_.end(); ++s2)
+                if (s2->second.signed_in && s2->second.member == x.member && session_id(s2->first) == w[1])
+                {
+                    sessions_.erase(s2);
+                    ETCS_LOG("Registrar", "a portal session was signed out by its account");
+                    return "signed out\n";
+                }
+            return "refused: no session of this account has that id\n";
+        }
+        // label <word>: what this device calls itself, [A-Za-z0-9._-], at most 32
+        if (verb == "label" && w.size() == 2)
+        {
+            if (w[1].empty() || w[1].size() > 32
+                || w[1].find_first_not_of("ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789._-") != std::string::npos)
+                return "refused: a label is one word of letters, digits, '.', '_' or '-', at most 32\n";
+            x.label = w[1];
+            return "labelled\n";
         }
         if (verb == "lend" && w.size() == 3) return lend(x.member, w[1], w[2]);
         if (verb == "retire" && w.size() == 2)
