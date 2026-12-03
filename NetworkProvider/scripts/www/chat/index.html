@@ -62,6 +62,11 @@
   button { padding: 8px 12px; background: var(--edge); color: var(--fg); border: 0; border-radius: 8px; font: inherit; }
   button:disabled { opacity: 0.4; }
   .hidden { display: none !important; }
+  .line { -webkit-touch-callout: none; }
+  .line .reacts { margin-top: 4px; }
+  .line .reacts span { display: inline-block; border: 1px solid #555; border-radius: 10px; padding: 0 6px; margin-right: 4px; font-size: 13px; }
+  #rmenu { position: fixed; z-index: 50; display: flex; gap: 2px; padding: 4px; background: #2a2b22; border: 1px solid var(--edge); border-radius: 20px; }
+  #rmenu button { background: transparent; border: none; font-size: 22px; padding: 2px 6px; }
   #attach { padding: 8px 10px; background: transparent; border: 1px solid #444; }
   .line img.shared { display: block; max-width: 100%; max-height: 50dvh; border-radius: 6px; margin-top: 4px; }
   .line a.shared { color: var(--fg); }
@@ -270,6 +275,7 @@
   }
   // the last bubble shown, so a continuation chunk ("⋯ ...") can join it
   let lastBubble = null;
+  const bubbleBySeq = {};    // a line's seq -> the bubble showing it [continuations map to their first]
   const lastByAuthor = {};   // each author's last bubble: a continuation joins it even if another line landed between
   // TIME MARKERS [2026-12-02]: a sender puts "⟨<unix seconds>⟩ " at the start of a message [after a
   // step marker]; shown as HH:MM in the label. The SENDER'S clock, claimed, not proven: a keeper-side
@@ -459,6 +465,28 @@
       const r = /^⁉ (\w+) (.+)$/.exec(text);
       if (r && prompts[r[1]]) { const p = prompts[r[1]]; if (!p.done) finish(p, r[2], '[' + author + ']'); else p.due.textContent = '→ ' + r[2] + ' [' + author + ']'; return; }
     }
+    // A REACTION [his ask, 03:12]: '♡ <seq> <emoji>' gathers under the bubble holding <seq>, as counted chips;
+    // the bubble's author is told quietly [the status line, no buzz] when someone else reacts to them
+    if (text.slice(0, 2) === '♡ ') {
+      const r = /^♡ (\d+) (\S+)/.exec(text);
+      const b = r && bubbleBySeq[r[1]];
+      if (b) {
+        b.reacts = b.reacts || {};
+        const who = b.reacts[r[2]] = b.reacts[r[2]] || [];
+        if (who.indexOf(author) < 0) who.push(author);
+        let box = b.el.querySelector('.reacts');
+        if (!box) { box = document.createElement('div'); box.className = 'reacts'; b.el.appendChild(box); }
+        box.textContent = '';
+        Object.keys(b.reacts).forEach(function (e) {
+          const chip = document.createElement('span'); chip.textContent = e + (b.reacts[e].length > 1 ? ' ' + b.reacts[e].length : '');
+          chip.title = b.reacts[e].join(', '); box.appendChild(chip);
+        });
+        const mineB = b.author === whoAmI || mineBefore.has(b.author), mineR = author === whoAmI || mineBefore.has(author);
+        if (mineB && !mineR && seqNo >= next - 2) status(author + ' reacted ' + r[2] + ' to #' + r[1]);
+        if (nearEnd()) toEnd();
+      }
+      return;
+    }
     if (text.slice(0, 2) === '· ') {
       lastBubble = null;
       const t = takeTime(text.slice(2));
@@ -466,6 +494,7 @@
     }
     const prior = text.slice(0, 2) === '⋯ ' ? lastByAuthor[author] : null;
     if (prior) {
+      bubbleBySeq[seqNo] = prior;
       prior.raw += ' ' + text.slice(2);
       renderRich(prior.body, prior.raw);
       prior.who.textContent = author + ' #' + prior.first + '-' + seqNo + (prior.at ? '  ' + prior.at : '');
@@ -495,6 +524,7 @@
     renderRich(body, tm.text);
     el.appendChild(who); el.appendChild(body);
     lastBubble = { author: author, body: body, who: who, el: el, first: seqNo, at: tm.at, raw: tm.text };
+    bubbleBySeq[seqNo] = lastBubble; el.dataset.seq = seqNo;
     lastByAuthor[author] = lastBubble;
     const log = $('log'), atEnd = nearEnd();
     log.appendChild(el);
@@ -521,7 +551,7 @@
   // STALE PAGE [his report, 03:35]: a restart that ships a new page leaves an open tab on the old code, since the
   // runtime heals its link and no loss is ever seen. Every 30 s, ask the served sw.js for its VERSION; when it
   // is not this page's own, reload [the draft and outbox are in localStorage]. PAGE_VERSION moves with sw.js.
-  const PAGE_VERSION = 'etcs-chat-25';
+  const PAGE_VERSION = 'etcs-chat-26';
   setInterval(async function () {
     try {
       const t = await (await fetch('sw.js?v=' + Date.now(), { cache: 'no-store' })).text();
@@ -719,6 +749,40 @@
     status('linked: ' + roomName());
     flushOutbox();
   }
+  // REACTING: hold a bubble [~0.45 s] or right-click it -> a row of emoji; a pick goes out as '♡ <seq> <emoji>'
+  // through the outbox like any line
+  const REACTS = ['👍', '❤️', '😂', '😮', '🤔', '✅'];
+  let holdT = null, holdAt = null;
+  function closeReacts() { const m = $('rmenu'); if (m) m.remove(); }
+  function openReacts(el, x, y) {
+    closeReacts();
+    const m = document.createElement('div'); m.id = 'rmenu';
+    REACTS.forEach(function (e) {
+      const b = document.createElement('button'); b.type = 'button'; b.textContent = e;
+      b.addEventListener('click', function (ev) {
+        ev.stopPropagation(); closeReacts();
+        const q = loadOutbox(); q.push({ lines: ['♡ ' + el.dataset.seq + ' ' + e], sent: 0, first: '' }); saveOutbox(q); flushOutbox();
+      });
+      m.appendChild(b);
+    });
+    document.body.appendChild(m);
+    const w = m.offsetWidth, h = m.offsetHeight;
+    m.style.left = Math.max(6, Math.min(window.innerWidth - w - 6, x - w / 2)) + 'px';
+    m.style.top = Math.max(6, y - h - 12) + 'px';
+    if (navigator.vibrate) navigator.vibrate(15);
+  }
+  $('log').addEventListener('pointerdown', function (ev) {
+    const el = ev.target.closest && ev.target.closest('.line[data-seq]'); if (!el) return;
+    holdAt = { x: ev.clientX, y: ev.clientY };
+    clearTimeout(holdT); holdT = setTimeout(function () { openReacts(el, holdAt.x, holdAt.y); }, 450);
+  });
+  $('log').addEventListener('pointermove', function (ev) { if (holdAt && Math.hypot(ev.clientX - holdAt.x, ev.clientY - holdAt.y) > 10) clearTimeout(holdT); });
+  ['pointerup', 'pointercancel', 'scroll'].forEach(function (k) { $('log').addEventListener(k, function () { clearTimeout(holdT); }); });
+  $('log').addEventListener('contextmenu', function (ev) {
+    const el = ev.target.closest && ev.target.closest('.line[data-seq]'); if (!el) return;
+    ev.preventDefault(); openReacts(el, ev.clientX, ev.clientY);
+  });
+  document.addEventListener('pointerdown', function (ev) { if (!ev.target.closest || !ev.target.closest('#rmenu')) closeReacts(); }, true);
   $('attach').addEventListener('click', function () { $('file').click(); });
   $('file').addEventListener('change', function () { const f = $('file').files[0]; $('file').value = ''; if (f) shareFile(f).catch(function (e) { status('not shared: ' + e, true); }); });
   $('say').addEventListener('submit', async function (ev) {
