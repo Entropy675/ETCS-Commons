@@ -282,15 +282,22 @@
     // second [his 18 lines took ~10 s]; while the place moves, ask again at once, and fall back to the
     // once-a-second poll only when caught up [Follow, a stream, is the real cure]
     if (next > before) setTimeout(poll, 0);
+    if (loadOutbox().length && !flushing) flushOutbox();
   }
-  $('say').addEventListener('submit', async function (ev) {
-    ev.preventDefault();
-    const t = $('text').value.replace(/\n/g, ' ').trim();
-    if (!t) return;
-    $('text').value = '';
-    // CHUNKS THAT FIT ONE ANSWER [Since holds ~159 bytes with the author in front]: split at spaces, or
-    // on a character boundary for a long word; every chunk after the first starts "⋯ " and joins the
-    // first on every screen [show]; the keeper still marks any line too long as a backstop
+  // NOTHING TYPED IS LOST [2026-12-02: a long message vanished when the link dropped as it was sent].
+  // The draft is saved as it is typed and restored on load; a message goes into a saved OUTBOX before
+  // the box is cleared, as chunks with the stamp already on the first; the outbox is sent in order and
+  // remembers how far it got, so a dropped link pauses it ("queued") and the next poll that finds the
+  // link up finishes it, never sending a chunk twice.
+  const DRAFT = 'etcs-chat-draft:' + ROOM, OUTBOX = 'etcs-chat-outbox:' + ROOM;
+  $('text').value = localStorage.getItem(DRAFT) || '';
+  $('text').addEventListener('input', function () { localStorage.setItem(DRAFT, $('text').value); });
+  function loadOutbox() { try { return JSON.parse(localStorage.getItem(OUTBOX) || '[]'); } catch (e) { return []; } }
+  function saveOutbox(q) { localStorage.setItem(OUTBOX, JSON.stringify(q)); }
+  // CHUNKS THAT FIT ONE ANSWER [Since holds ~159 bytes with the author in front]: split at spaces, or
+  // on a character boundary for a long word; every chunk after the first starts "⋯ " and joins the
+  // first on every screen [show]; the keeper still marks any line too long as a backstop
+  function chunksOf(t) {
     const enc = new TextEncoder(), LIMIT = 108;   // room for the time marker
     const chunks = [];
     let cur = '';
@@ -307,18 +314,47 @@
       cur = rest;
     }
     if (cur) chunks.push(cur);
-    let n = null;
-    for (let i = 0; i < chunks.length; i++) {
-      const stamp = i ? '⋯ ' : '⟨' + Math.floor(Date.now() / 1000) + '⟩ ';
-      const got = await call('pair', 'Append', stamp + chunks[i]);
-      if (!got) { status('not appended: the keeper refused it, or the link is down', true); return; }
-      if (i === 0) n = got;
-    }
-    // What this tab is credited as is what the keeper wrote on its first line.
-    const back = await call('pair', 'Since', n.trim());
-    const first = back && back.split('\n')[1];
-    if (first) { whoAmI = first.split(' ')[1]; rememberMine(whoAmI); }
+    return chunks.map(function (c, i) { return (i ? '⋯ ' : '⟨' + Math.floor(Date.now() / 1000) + '⟩ ') + c; });
+  }
+  let flushing = false;
+  async function flushOutbox() {
+    if (flushing) return;
+    flushing = true;
+    try {
+      let q = loadOutbox();
+      while (q.length) {
+        const m = q[0];
+        while (m.sent < m.lines.length) {
+          const got = await call('pair', 'Append', m.lines[m.sent]);
+          if (!got) {
+            status('queued: ' + q.length + ' message(s) wait for the link [saved in this browser]', true);
+            return;
+          }
+          if (m.sent === 0) m.first = got.trim();
+          m.sent += 1;
+          saveOutbox(q);
+        }
+        // what this tab is credited as is what the keeper wrote on the message's first line
+        if (m.first) {
+          const back = await call('pair', 'Since', m.first);
+          const line = back && back.split('\n').find(function (l) { return /^\d+ /.test(l) && !/^\d+ \d+ [0-9a-f]+$/.test(l); });
+          if (line) { whoAmI = line.split(' ')[1]; rememberMine(whoAmI); }
+        }
+        q.shift(); saveOutbox(q);
+      }
+      if (linked) status('linked: ' + ROOM);
+    } finally { flushing = false; }
     poll();
+  }
+  $('say').addEventListener('submit', async function (ev) {
+    ev.preventDefault();
+    const t = $('text').value.replace(/\n/g, ' ').trim();
+    if (!t) return;
+    const q = loadOutbox();
+    q.push({ lines: chunksOf(t), sent: 0, first: '' });
+    saveOutbox(q);                        // saved before the box is cleared
+    $('text').value = ''; localStorage.removeItem(DRAFT);
+    flushOutbox();
   });
 
   boot().catch(function (e) { status('boot failed: ' + e, true); });
