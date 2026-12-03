@@ -556,7 +556,7 @@
   // STALE PAGE [his report, 03:35]: a restart that ships a new page leaves an open tab on the old code, since the
   // runtime heals its link and no loss is ever seen. Every 30 s, ask the served sw.js for its VERSION; when it
   // is not this page's own, reload [the draft and outbox are in localStorage]. PAGE_VERSION moves with sw.js.
-  const PAGE_VERSION = 'etcs-chat-29';
+  const PAGE_VERSION = 'etcs-chat-30';
   setInterval(async function () {
     try {
       const t = await (await fetch('sw.js?v=' + Date.now(), { cache: 'no-store' })).text();
@@ -827,7 +827,11 @@
   });
   $('viewbig').addEventListener('click', function () { $('view').classList.toggle('big'); });
   $('viewfull').addEventListener('click', function () { $('view').classList.toggle('full'); });
-  (function () { const last = localStorage.getItem('etcs-chat-view'); if (last) { $('viewapp').value = last; $('viewbtn').click(); } setLogo(); })();
+  // A chat page INSIDE a frame [the trace, shown in another chat's view pane] opens no view of its own: the
+  // saved choice is the outer page's, and restoring it here opened the trace inside itself without end
+  const FRAMED = (function () { try { return window.self !== window.top; } catch (e) { return true; } })();
+  if (FRAMED) { $('viewbtn').classList.add('hidden'); }
+  (function () { const last = localStorage.getItem('etcs-chat-view'); if (last && !FRAMED) { $('viewapp').value = last; $('viewbtn').click(); } setLogo(); })();
   // A FAILED BOOT RETRIES [his report, 03:37: 'boot failed: [object Event]' on the qube]: a reload that lands
   // while the site is still coming up gets a script's load error [an Event, not an Error]; reload again at the
   // same quadratic back-off as a lost link, saying so, instead of stopping there
