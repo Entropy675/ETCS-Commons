@@ -239,6 +239,7 @@
     runTemplate('NetworkProvider/scripts/chat_join.etcs', { name: me, hub: HUB, room: ROOM });
     status('linking to ' + ROOM + '…');
     setInterval(poll, 1000);
+    setInterval(watchLink, 1000);
   }
   // STICKY: follow new lines while the reader is within a thumb of the bottom; measured before a line lands
   function nearEnd() { const log = $('log'); return log.scrollTop + log.clientHeight >= log.scrollHeight - 80; }
@@ -470,6 +471,28 @@
     mineBefore.add(a);
     localStorage.setItem('etcs-chat-mine', JSON.stringify([...mineBefore].slice(-64)));
   }
+  // RECONNECT, VISIBLY [his ask, 03:09]: a dead link used to be silent [call() returns null, the status still
+  // said linked], so he refreshed by hand to be sure no alert was missed. Now: no good answer for 6 s while
+  // linked -> 'reconnecting'; then the page reloads itself at quadratic back-off [5 s, 20 s, 45 s, 80 s, ...
+  // capped at 5 min, the try count kept across reloads in sessionStorage], but only once the site answers a
+  // plain fetch [a reload during the outage would show an error page, not the chat]. The draft and the
+  // outbox are in localStorage, so a reload loses nothing.
+  let lastOk = Date.now(), retrying = false, reloadAt = 0;
+  async function watchLink() {
+    if (!linked) return;
+    const now = Date.now();
+    if (now - lastOk < 6000) return;
+    const tries = Number(sessionStorage.getItem('etcs-chat-tries') || '0');
+    if (!retrying) { retrying = true; reloadAt = now + Math.min(300, 5 * (tries + 1) * (tries + 1)) * 1000; }
+    const left = Math.max(0, Math.ceil((reloadAt - now) / 1000));
+    status('link lost: reconnecting' + (left > 0 ? ' in ' + left + ' s' : '…') + (tries ? ' [try ' + (tries + 1) + ']' : ''), true);
+    if (left > 0) return;
+    let up = false;
+    try { up = (await fetch(location.pathname + '?ping=' + now, { cache: 'no-store' })).ok; } catch (e) {}
+    sessionStorage.setItem('etcs-chat-tries', String(tries + 1));
+    if (up) { location.reload(); return; }
+    reloadAt = Date.now() + Math.min(300, 5 * (tries + 2) * (tries + 2)) * 1000;   // the site is not answering yet: wait the next step
+  }
   async function poll() {
     if (polling) return;
     polling = true;
@@ -481,6 +504,8 @@
     const got = await call('pair', 'Since', String(next));
     polling = false;
     if (got == null) return;
+    lastOk = Date.now();
+    if (retrying) { retrying = false; sessionStorage.removeItem('etcs-chat-tries'); status('linked: ' + roomName()); }
     if (!linked) {
       linked = true;
       $('text').disabled = false; $('send').disabled = false; $('attach').disabled = false; $('text').placeholder = 'say something';
