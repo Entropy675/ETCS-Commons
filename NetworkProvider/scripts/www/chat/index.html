@@ -76,6 +76,16 @@
   /* Firefox for Android draws its address bar at the BOTTOM, over the page, right above the keyboard: in
      that browser, when not installed as an app, the input bar keeps that much room below it [his phone] */
   body.ffbar form { margin-bottom: 56px; }
+  /* order prompts: items ranked with arrows, then confirmed */
+  .ask ol.rank { margin: 6px 0 0 0; padding-left: 22px; }
+  .ask ol.rank li { margin: 3px 0; }
+  .ask ol.rank button { padding: 2px 8px; margin-left: 6px; }
+  /* code: fenced blocks scroll sideways inside themselves; inline code is monospace */
+  .line pre { margin: 6px 0; padding: 6px 8px; background: #000; border-radius: 6px; overflow-x: auto; white-space: pre; }
+  .line code { font: 12px ui-monospace, monospace; }
+  .line :not(pre) > code { background: #000; padding: 0 4px; border-radius: 4px; }
+  /* alerts: the one kind of line meant to reach him when I am blocked */
+  .line.alert { border: 2px solid var(--warn); }
 </style>
 </head>
 <body>
@@ -236,6 +246,24 @@
     const hm = String(d.getHours()).padStart(2, '0') + ':' + String(d.getMinutes()).padStart(2, '0');
     return { text: text.slice(m[0].length), at: hm };
   }
+  // RICH TEXT [2026-12-02]: a ledger line holds no newline, so a sent newline travels as ⏎ and comes back
+  // as one; ```fenced``` is a code block, `x` is inline code. Built from text nodes: nothing is HTML.
+  function renderRich(el, raw) {
+    el.textContent = '';
+    const text = raw.replace(/⏎/g, '\n');
+    const parts = text.split('```');
+    parts.forEach(function (part, i) {
+      if (i % 2 === 1) {                                     // inside a fence
+        const pre = document.createElement('pre'), code = document.createElement('code');
+        code.textContent = part.replace(/^[a-z0-9_+-]*\n/i, '').replace(/^\n/, '');
+        pre.appendChild(code); el.appendChild(pre); return;
+      }
+      part.split('`').forEach(function (seg, j) {
+        if (j % 2 === 1) { const c = document.createElement('code'); c.textContent = seg; el.appendChild(c); }
+        else el.appendChild(document.createTextNode(seg));
+      });
+    });
+  }
   // PROMPTS [2026-12-02, his ask: yes/no/wait prompts that expire to "wait a moment"]
   //   "⁇ <id> <expires unix> <opt,opt,...> [⟨time⟩ ]question"   the last option is the default on expiry
   //   "⁉ <id> <choice>"                                          a reply, shown under its prompt
@@ -244,11 +272,14 @@
   function showPrompt(seqNo, author, text) {
     const m = /^⁇ (\w+) (\d+) (\S+) ?/.exec(text);
     if (!m) return false;
-    const id = m[1], expires = Number(m[2]) * 1000, opts = m[3].split(',');
+    const id = m[1], expires = Number(m[2]) * 1000;
+    const order = m[3].slice(0, 6) === 'order:';
+    const opts = (order ? m[3].slice(6) : m[3]).split(',');
     show(seqNo, author, text.slice(m[0].length));          // the question, as a bubble [joins its chunks]
     const b = lastByAuthor[author];
     if (!b) return true;
     b.el.classList.add('ask');
+    if (order) return orderPrompt(b, id, expires, opts);
     const row = document.createElement('div'); row.className = 'opts';
     const due = document.createElement('span'); due.className = 'due';
     const p = { id: id, expires: expires, opts: opts, row: row, due: due, done: false, buttons: [] };
@@ -263,6 +294,35 @@
     tick(p);
     return true;
   }
+  // AN ORDER PROMPT [his design]: rank the items with ▲▼, then Confirm; the reply is "order a>b>c";
+  // like every prompt, expiry sends nothing [silence is wait]
+  function orderPrompt(b, id, expires, items) {
+    const ol = document.createElement('ol'); ol.className = 'rank';
+    const row = document.createElement('div'); row.className = 'opts';
+    const due = document.createElement('span'); due.className = 'due';
+    const ok = document.createElement('button'); ok.textContent = 'confirm order';
+    const p = { id: id, expires: expires, opts: ['wait'], row: row, due: due, done: false, buttons: [ok], order: true };
+    function draw() {
+      ol.textContent = '';
+      items.forEach(function (it, i) {
+        const li = document.createElement('li'); li.textContent = it;
+        const up = document.createElement('button'), dn = document.createElement('button');
+        up.textContent = '▲'; dn.textContent = '▼';
+        up.disabled = p.done || i === 0; dn.disabled = p.done || i === items.length - 1;
+        up.addEventListener('click', function () { [items[i - 1], items[i]] = [items[i], items[i - 1]]; draw(); });
+        dn.addEventListener('click', function () { [items[i + 1], items[i]] = [items[i], items[i + 1]]; draw(); });
+        li.appendChild(up); li.appendChild(dn); ol.appendChild(li);
+      });
+    }
+    p.redraw = draw;
+    ok.addEventListener('click', function () { answer(p, 'order ' + items.join('>'), true); draw(); });
+    row.appendChild(ok);
+    b.el.appendChild(ol); b.el.appendChild(row); b.el.appendChild(due);
+    draw();
+    prompts[id] = p;
+    tick(p);
+    return true;
+  }
   function tick(p) {
     if (p.done) return;
     const left = Math.round((p.expires - Date.now()) / 1000);
@@ -272,6 +332,7 @@
   }
   function finish(p, choice, note) {
     p.done = true;
+    if (p.redraw) p.redraw();
     for (const btn of p.buttons) { btn.disabled = true; if (btn.textContent === choice) btn.classList.add('chosen'); }
     p.due.textContent = '→ ' + choice + (note ? ' ' + note : '');
   }
@@ -293,11 +354,21 @@
     }
     const prior = text.slice(0, 2) === '⋯ ' ? lastByAuthor[author] : null;
     if (prior) {
-      prior.body.textContent += ' ' + text.slice(2);
+      prior.raw += ' ' + text.slice(2);
+      renderRich(prior.body, prior.raw);
       prior.who.textContent = author + ' #' + prior.first + '-' + seqNo + (prior.at ? '  ' + prior.at : '');
       const log = $('log');
       if (nearEnd()) toEnd();
       return;
+    }
+    if (text.slice(0, 2) === '‼ ') {
+      text = text.slice(2);
+      const fresh = (function () { const t = /^⟨(\d{9,11})⟩/.exec(text); return t && Date.now() / 1000 - Number(t[1]) < 300; })();
+      if (fresh && author !== whoAmI && !mineBefore.has(author)) {
+        if (navigator.vibrate) navigator.vibrate([250, 120, 250, 120, 400]);
+        if (window.Notification && Notification.permission === 'granted') new Notification('Claude needs you', { body: takeTime(text).text });
+      }
+      setTimeout(function () { if (lastByAuthor[author]) lastByAuthor[author].el.classList.add('alert'); }, 0);
     }
     steps = null;                       // a normal line closes the block
     const el = document.createElement('div');
@@ -309,9 +380,9 @@
     const tm = takeTime(text.slice(0, 2) === '⋯ ' ? text.slice(2) : text);
     if (tm.at) who.textContent += '  ' + tm.at;
     const body = document.createElement('span');
-    body.textContent = tm.text;
+    renderRich(body, tm.text);
     el.appendChild(who); el.appendChild(body);
-    lastBubble = { author: author, body: body, who: who, el: el, first: seqNo, at: tm.at };
+    lastBubble = { author: author, body: body, who: who, el: el, first: seqNo, at: tm.at, raw: tm.text };
     lastByAuthor[author] = lastBubble;
     const log = $('log'), atEnd = nearEnd();
     log.appendChild(el);
@@ -452,7 +523,8 @@
   }
   $('say').addEventListener('submit', async function (ev) {
     ev.preventDefault();
-    const t = $('text').value.replace(/\n/g, ' ').trim();
+    const t = $('text').value.replace(/\r?\n/g, '⏎').trim();
+    if (window.Notification && Notification.permission === 'default') Notification.requestPermission();
     if (!t) return;
     const q = loadOutbox();
     q.push({ lines: chunksOf(t), sent: 0, first: '' });
