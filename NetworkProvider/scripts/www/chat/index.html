@@ -204,8 +204,22 @@
   }
   // the last bubble shown, so a continuation chunk ("⋯ ...") can join it
   let lastBubble = null;
+  // TIME MARKERS [2026-12-02]: a sender puts "⟨<unix seconds>⟩ " at the start of a message [after a
+  // step marker]; shown as HH:MM in the label. The SENDER'S clock, claimed, not proven: a keeper-side
+  // stamp, credited like the author, is the authoritative form [his call: it changes the line format]
+  function takeTime(text) {
+    const m = /^⟨(\d{9,11})⟩ /.exec(text);
+    if (!m) return { text: text, at: '' };
+    const d = new Date(Number(m[1]) * 1000);
+    const hm = String(d.getHours()).padStart(2, '0') + ':' + String(d.getMinutes()).padStart(2, '0');
+    return { text: text.slice(m[0].length), at: hm };
+  }
   function show(seqNo, author, text) {
-    if (text.slice(0, 2) === '· ') { lastBubble = null; return showStep(seqNo, author, text.slice(2)); }
+    if (text.slice(0, 2) === '· ') {
+      lastBubble = null;
+      const t = takeTime(text.slice(2));
+      return showStep(seqNo, author, (t.at ? t.at + ' ' : '') + t.text);
+    }
     if (text.slice(0, 2) === '⋯ ' && lastBubble && lastBubble.author === author) {
       lastBubble.body.textContent += ' ' + text.slice(2);
       lastBubble.who.textContent = author + ' #' + lastBubble.first + '-' + seqNo;
@@ -220,8 +234,10 @@
     const who = document.createElement('span');
     who.className = 'who' + (author.slice(0, 2) === 'd:' ? ' d' : '');
     who.textContent = author + ' #' + seqNo;
+    const tm = takeTime(text.slice(0, 2) === '⋯ ' ? text.slice(2) : text);
+    if (tm.at) who.textContent += '  ' + tm.at;
     const body = document.createElement('span');
-    body.textContent = text.slice(0, 2) === '⋯ ' ? text.slice(2) : text;
+    body.textContent = tm.text;
     el.appendChild(who); el.appendChild(body);
     lastBubble = { author: author, body: body, who: who, first: seqNo };
     const log = $('log'), atEnd = log.scrollTop + log.clientHeight >= log.scrollHeight - 8;
@@ -275,7 +291,7 @@
     // CHUNKS THAT FIT ONE ANSWER [Since holds ~159 bytes with the author in front]: split at spaces, or
     // on a character boundary for a long word; every chunk after the first starts "⋯ " and joins the
     // first on every screen [show]; the keeper still marks any line too long as a backstop
-    const enc = new TextEncoder(), LIMIT = 120;
+    const enc = new TextEncoder(), LIMIT = 108;   // room for the time marker
     const chunks = [];
     let cur = '';
     for (const w of t.split(' ')) {
@@ -293,7 +309,8 @@
     if (cur) chunks.push(cur);
     let n = null;
     for (let i = 0; i < chunks.length; i++) {
-      const got = await call('pair', 'Append', (i ? '⋯ ' : '') + chunks[i]);
+      const stamp = i ? '⋯ ' : '⟨' + Math.floor(Date.now() / 1000) + '⟩ ';
+      const got = await call('pair', 'Append', stamp + chunks[i]);
       if (!got) { status('not appended: the keeper refused it, or the link is down', true); return; }
       if (i === 0) n = got;
     }
