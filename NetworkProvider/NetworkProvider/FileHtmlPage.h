@@ -723,6 +723,7 @@ private:
         if (ext == "ico")                  return "image/x-icon";
         if (ext == "webp")                 return "image/webp";
         if (ext == "wasm")                 return "application/wasm";
+        if (ext == "apk")                  return "application/vnd.android.package-archive";   // an app download, named by its URL
         if (ext == "woff2")                return "font/woff2";
         if (ext == "woff")                 return "font/woff";
         if (ext == "map")                  return "application/json"; // sourcemaps
