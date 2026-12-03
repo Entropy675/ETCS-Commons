@@ -596,7 +596,7 @@
   // STALE PAGE [his report, 03:35]: a restart that ships a new page leaves an open tab on the old code, since the
   // runtime heals its link and no loss is ever seen. Every 30 s, ask the served sw.js for its VERSION; when it
   // is not this page's own, reload [the draft and outbox are in localStorage]. PAGE_VERSION moves with sw.js.
-  const PAGE_VERSION = 'etcs-chat-38';
+  const PAGE_VERSION = 'etcs-chat-39';
   setInterval(async function () {
     try {
       const t = await (await fetch('sw.js?v=' + Date.now(), { cache: 'no-store' })).text();
@@ -995,7 +995,9 @@
     // the trace keeps the jump throbber [his ask, 07:54]: moved out of the hidden form, pinned bottom-centre
     const j = $('jump'); document.body.appendChild(j); j.classList.add('framedjump');
   }
-  (function () { const last = localStorage.getItem('etcs-chat-view'); if (last && !FRAMED) { $('viewapp').value = last; openGamesIfNeeded(); $('viewbtn').click(); } setLogo(); })();
+  // the default view is the trace [his, 08:01]: chosen until he picks another; the pane still opens only on 🎨/+
+  (function () { const last = localStorage.getItem('etcs-chat-view'); $('viewapp').value = last || 'trace';
+                 if (last && !FRAMED) { openGamesIfNeeded(); $('viewbtn').click(); } setLogo(); })();
   // A FAILED BOOT RETRIES [his report, 03:37: 'boot failed: [object Event]' on the qube]: a reload that lands
   // while the site is still coming up gets a script's load error [an Event, not an Error]; reload again at the
   // same quadratic back-off as a lost link, saying so, instead of stopping there
