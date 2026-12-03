@@ -132,10 +132,24 @@ public:
     {
         std::lock_guard<std::mutex> lock(mu_);
         std::string lead;
-        if (seq < base_) { lead = restart(); seq = base_; }
+        // the restart is a line of its own: glued to the header, a reader that skips "~ " lines
+        // skipped the header with it and never moved on [2026-12-02: a page re-showed one line a second]
+        if (seq < base_) { lead = restart() + "\n"; seq = base_; }
         uint64_t i = seq > next() ? next() : seq;
         std::string body;
         while (i < next() && body.size() + at(i).size() + 1 <= budget) body += at(i++) + "\n";
+        // A LINE LARGER THAN ONE ANSWER never wedges the record. Without this the loop stopped at
+        // it with an empty body, every reader asked for the same seq again, and nothing behind it
+        // was ever served [2026-12-02: a 196-byte line in a room whose answer holds 159]. Its head
+        // goes out, marked with how much is missing; the line itself is whole in the record.
+        if (body.empty() && i < next())
+        {
+            const std::string& l = at(i);
+            size_t cut = budget > 48 ? budget - 48 : 0;
+            while (cut > 0 && (static_cast<unsigned char>(l[cut]) & 0xC0) == 0x80) --cut;   // a UTF-8 boundary
+            body = l.substr(0, cut) + " ...[+" + std::to_string(l.size() - cut) + " bytes]\n";
+            ++i;
+        }
         return lead + std::to_string(seq) + " " + std::to_string(i) + " " + hex(chainAt(i)) + "\n" + body;
     }
     /*
