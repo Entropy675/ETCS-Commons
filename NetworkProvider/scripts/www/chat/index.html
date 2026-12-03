@@ -511,14 +511,10 @@
       if (b) {
         b.reacts = b.reacts || {};
         const who = b.reacts[r[2]] = b.reacts[r[2]] || [];
+        const mineR0 = author === whoAmI || mineBefore.has(author);
+        if (mineR0) { const k = who.indexOf(PENDING_ME); if (k >= 0) who.splice(k, 1); }   // the optimistic chip, now real
         if (who.indexOf(author) < 0) who.push(author);
-        let box = b.el.querySelector('.reacts');
-        if (!box) { box = document.createElement('div'); box.className = 'reacts'; b.el.appendChild(box); }
-        box.textContent = '';
-        Object.keys(b.reacts).forEach(function (e) {
-          const chip = document.createElement('span'); chip.textContent = e + (b.reacts[e].length > 1 ? ' ' + b.reacts[e].length : '');
-          chip.title = b.reacts[e].join(', '); box.appendChild(chip);
-        });
+        drawReacts(b);
         const mineB = b.author === whoAmI || mineBefore.has(b.author), mineR = author === whoAmI || mineBefore.has(author);
         // said only for a reaction arriving LIVE [not one replayed while catching up], and only briefly
         if (mineB && !mineR && caughtUp) {
@@ -594,7 +590,7 @@
   // STALE PAGE [his report, 03:35]: a restart that ships a new page leaves an open tab on the old code, since the
   // runtime heals its link and no loss is ever seen. Every 30 s, ask the served sw.js for its VERSION; when it
   // is not this page's own, reload [the draft and outbox are in localStorage]. PAGE_VERSION moves with sw.js.
-  const PAGE_VERSION = 'etcs-chat-35';
+  const PAGE_VERSION = 'etcs-chat-36';
   setInterval(async function () {
     try {
       const t = await (await fetch('sw.js?v=' + Date.now(), { cache: 'no-store' })).text();
@@ -847,6 +843,23 @@
     status('linked: ' + roomName());
     flushOutbox();
   }
+  // a reaction of mine shows at once [his, 07:52: it didn't, so he tapped again and the outbox sent four];
+  // the real line replaces this placeholder when it comes back
+  const PENDING_ME = '(you, sending)';
+  function drawReacts(b) {
+    let box = b.el.querySelector('.reacts');
+    if (!box) { box = document.createElement('div'); box.className = 'reacts'; b.el.appendChild(box); }
+    box.textContent = '';
+    Object.keys(b.reacts).forEach(function (e) {
+      if (!b.reacts[e].length) return;
+      const chip = document.createElement('span'); chip.textContent = e + (b.reacts[e].length > 1 ? ' ' + b.reacts[e].length : '');
+      chip.title = b.reacts[e].join(', '); box.appendChild(chip);
+    });
+  }
+  function reactedAlready(b, e) {
+    const who = (b.reacts && b.reacts[e]) || [];
+    return who.some(function (a) { return a === PENDING_ME || a === whoAmI || mineBefore.has(a); });
+  }
   // REACTING: hold a bubble [~0.45 s] or right-click it -> a row of emoji; a pick goes out as '♡ <seq> <emoji>'
   // through the outbox like any line
   const REACTS = ['👍', '❤️', '😂', '😮', '🤔', '✅'];
@@ -859,7 +872,13 @@
       const b = document.createElement('button'); b.type = 'button'; b.textContent = e;
       b.addEventListener('click', function (ev) {
         ev.stopPropagation(); closeReacts();
-        const q = loadOutbox(); q.push({ lines: ['♡ ' + el.dataset.seq + ' ' + e], sent: 0, first: '' }); saveOutbox(q); flushOutbox();
+        const b = bubbleBySeq[el.dataset.seq], line = '♡ ' + el.dataset.seq + ' ' + e;
+        if (b && reactedAlready(b, e)) return;                                   // once per reaction, however many taps
+        const q = loadOutbox();
+        if (q.some(function (m) { return m.lines && m.lines[0] === line; })) return;
+        q.push({ lines: [line], sent: 0, first: '' }); saveOutbox(q);
+        if (b) { b.reacts = b.reacts || {}; (b.reacts[e] = b.reacts[e] || []).push(PENDING_ME); drawReacts(b); }
+        flushOutbox();
       });
       m.appendChild(b);
     });
