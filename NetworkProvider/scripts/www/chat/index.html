@@ -23,7 +23,11 @@
   be lent to again. Without it the tab is a local identity, and a room that
   allows only its pair's identities turns it away.
 
-  ?room=<name> (default "claude"), ?hub=<wss://site/link> (default this site's).
+  ?room=<name> (default "claude"), ?name=<shown as> (default the room),
+  ?hub=<wss://site/link> (default this site's).
+
+  EXPERIMENTAL: the line protocol (steps, chunks, prompts, reactions, attachments)
+  may change while the chat is young; do not build on it as settled.
 -->
 <style>
   :root { --bg: #1b1c14; --fg: #f0e3c7; --dim: #9c9480; --edge: #6400e4; --me: #2f2a52; --them: #23241b; --warn: #e0a040; }
@@ -552,7 +556,7 @@
   // STALE PAGE [his report, 03:35]: a restart that ships a new page leaves an open tab on the old code, since the
   // runtime heals its link and no loss is ever seen. Every 30 s, ask the served sw.js for its VERSION; when it
   // is not this page's own, reload [the draft and outbox are in localStorage]. PAGE_VERSION moves with sw.js.
-  const PAGE_VERSION = 'etcs-chat-27';
+  const PAGE_VERSION = 'etcs-chat-28';
   setInterval(async function () {
     try {
       const t = await (await fetch('sw.js?v=' + Date.now(), { cache: 'no-store' })).text();
