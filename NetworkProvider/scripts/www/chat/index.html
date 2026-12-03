@@ -92,7 +92,7 @@
   #viewtabs button.on { border-color: var(--edge); background: var(--me); }
   /* his ask [07:16]: icons only; the selected tab shows its name and widens */
   #viewtabs button:not(.on) .lbl { display: none; }
-  #viewtabs button { padding: 6px 10px; }
+  #viewtabs button { padding: 6px 10px; flex: 0 0 auto; }   /* sized to its content: a chosen tab's name never spills [his, 07:44] */
   #settings { padding: 12px; display: flex; flex-direction: column; gap: 10px; overflow-y: auto; }
   #settings input { width: 100%; margin-top: 4px; padding: 8px; background: #000; color: var(--fg); border: 1px solid #444; border-radius: 6px; }
   #settings .row { display: flex; gap: 8px; flex-wrap: wrap; }
@@ -594,7 +594,7 @@
   // STALE PAGE [his report, 03:35]: a restart that ships a new page leaves an open tab on the old code, since the
   // runtime heals its link and no loss is ever seen. Every 30 s, ask the served sw.js for its VERSION; when it
   // is not this page's own, reload [the draft and outbox are in localStorage]. PAGE_VERSION moves with sw.js.
-  const PAGE_VERSION = 'etcs-chat-34';
+  const PAGE_VERSION = 'etcs-chat-35';
   setInterval(async function () {
     try {
       const t = await (await fetch('sw.js?v=' + Date.now(), { cache: 'no-store' })).text();
@@ -617,12 +617,61 @@
     if (up) { location.reload(); return; }
     reloadAt = Date.now() + Math.min(300, 5 * (tries + 2) * (tries + 2)) * 1000;   // the site is not answering yet: wait the next step
   }
+  // OLDER LINES, on scrolling to the top: drained from `oldest - TAIL` up to `oldest`, rendered off to the side
+  // with the render state saved [so new lines still join the right bubbles], then put before what is shown,
+  // the scroll shifted by what was added so the view does not jump
+  const TAIL = 150;
+  let started = false, oldest = 0, loadingOld = false;
+  async function loadOlder() {
+    if (loadingOld || oldest <= 0 || !linked) return;
+    loadingOld = true;
+    const from = Math.max(0, oldest - TAIL), got = [];
+    let at = from;
+    for (let guard = 0; at < oldest && guard < 2000; guard++) {
+      const r = await call('pair', 'Since', String(at));
+      if (r == null) break;
+      let moved = false, header = true;
+      for (const l of r.split('\n')) {
+        if (!l || l.slice(0, 2) === '~ ') continue;
+        if (header) { header = false; const m = /^(\d+) (\d+) /.exec(l); if (m && Number(m[2]) > at) { at = Number(m[2]); moved = true; } continue; }
+        const a = l.indexOf(' '), b = l.indexOf(' ', a + 1);
+        if (a > 0 && b > a && Number(l.slice(0, a)) < oldest) got.push([l.slice(0, a), l.slice(a + 1, b), l.slice(b + 1)]);
+      }
+      if (!moved) break;
+    }
+    const log = $('log'), side = document.createElement('div');
+    const saved = { lba: Object.assign({}, lastByAuthor), lb: lastBubble, st: steps };
+    Object.keys(lastByAuthor).forEach(function (k) { delete lastByAuthor[k]; }); lastBubble = null; steps = null;
+    log.id = 'log-shown'; side.id = 'log';
+    log.parentNode.insertBefore(side, log);
+    try { for (const g of got) show(g[0], g[1], g[2]); }
+    finally {
+      side.id = ''; log.id = 'log';
+      Object.keys(lastByAuthor).forEach(function (k) { delete lastByAuthor[k]; }); Object.assign(lastByAuthor, saved.lba);
+      lastBubble = saved.lb; steps = saved.st;
+    }
+    const h0 = log.scrollHeight, top0 = log.scrollTop;
+    while (side.lastChild) log.insertBefore(side.lastChild, log.firstChild);
+    side.remove();
+    log.scrollTop = top0 + (log.scrollHeight - h0);
+    oldest = from;
+    loadingOld = false;
+  }
+  $('log').addEventListener('scroll', function () { if ($('log').scrollTop < 80) loadOlder(); });
   async function poll() {
     if (polling) return;
     polling = true;
     if (!linked) {
       const who = await call('peer', 'Who', '');
       if (!who || who.trim() === '-') { polling = false; return; }
+    }
+    // FROM THE TAIL [his ask, 07:44]: the first look starts TAIL lines before the head, not at line 0;
+    // older lines come by scrolling up [loadOlder]
+    if (!started) {
+      const h = await call('pair', 'Head', '');
+      const hn = h ? parseInt(h, 10) : NaN;
+      if (!isNaN(hn)) { next = oldest = Math.max(0, hn - TAIL); }
+      started = true;
     }
     const before = next;
     const got = await call('pair', 'Since', String(next));
