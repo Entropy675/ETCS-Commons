@@ -93,7 +93,10 @@
   #viewtabs button.on { border-color: var(--edge); background: var(--me); }
   /* his ask [07:16]: icons only; the selected tab shows its name and widens */
   #viewtabs button:not(.on) .lbl { display: none; }
-  #viewtabs button { padding: 6px 10px; flex: 0 0 auto; }   /* sized to its content: a chosen tab's name never spills [his, 07:44] */
+  #viewtabs button { padding: 6px 10px; flex: 0 0 auto; }
+  #viewgames { display: flex; gap: 6px; }
+  #viewgames.hidden { display: none; }
+  #viewmore { font-size: 18px; }   /* sized to its content: a chosen tab's name never spills [his, 07:44] */
   #settings { padding: 12px; display: flex; flex-direction: column; gap: 10px; overflow-y: auto; }
   #settings input { width: 100%; margin-top: 4px; padding: 8px; background: #000; color: var(--fg); border: 1px solid #444; border-radius: 6px; }
   #settings .row { display: flex; gap: 8px; flex-wrap: wrap; }
@@ -593,7 +596,7 @@
   // STALE PAGE [his report, 03:35]: a restart that ships a new page leaves an open tab on the old code, since the
   // runtime heals its link and no loss is ever seen. Every 30 s, ask the served sw.js for its VERSION; when it
   // is not this page's own, reload [the draft and outbox are in localStorage]. PAGE_VERSION moves with sw.js.
-  const PAGE_VERSION = 'etcs-chat-37';
+  const PAGE_VERSION = 'etcs-chat-38';
   setInterval(async function () {
     try {
       const t = await (await fetch('sw.js?v=' + Date.now(), { cache: 'no-store' })).text();
@@ -937,15 +940,29 @@
     setLogo();
   }
   function status_now() { return $('status').textContent || ''; }
-  Array.prototype.forEach.call($('viewapp').options, function (o) {
+  // THE TAB ORDER [his, 07:57]: settings, trace, paint up front; the games behind a ▸ that opens a scroll zone
+  // [later: an app grid, like a phone's home screen]
+  const FRONT = ['settings', 'trace', 'paint'];
+  const games = document.createElement('div'); games.id = 'viewgames'; games.className = 'hidden';
+  const more = document.createElement('button'); more.type = 'button'; more.id = 'viewmore'; more.title = 'more apps'; more.textContent = '▸';
+  more.addEventListener('click', function () { const open = games.classList.toggle('hidden') === false; more.textContent = open ? '◂' : '▸'; });
+  const opts = Array.prototype.slice.call($('viewapp').options).sort(function (a, b) {
+    const ia = FRONT.indexOf(a.value), ib = FRONT.indexOf(b.value);
+    return (ia < 0 ? 99 : ia) - (ib < 0 ? 99 : ib);
+  });
+  opts.forEach(function (o) {
     const b = document.createElement('button'); b.type = 'button'; b.dataset.v = o.value;
     b.title = o.textContent;
     const ic = document.createElement('span'); ic.textContent = LOGOS[o.value] || '▣';
     const lb = document.createElement('span'); lb.className = 'lbl'; lb.textContent = ' ' + o.textContent;
     b.appendChild(ic); b.appendChild(lb);
     b.addEventListener('click', function () { $('viewapp').value = o.value; $('viewapp').dispatchEvent(new Event('change')); });
-    $('viewtabs').appendChild(b);
+    (FRONT.indexOf(o.value) >= 0 ? $('viewtabs') : games).appendChild(b);
   });
+  $('viewtabs').appendChild(more); $('viewtabs').appendChild(games);
+  // a game chosen [or restored] opens the zone, so the chosen tab is never hidden
+  function openGamesIfNeeded() { if (FRONT.indexOf($('viewapp').value) < 0 && games.classList.contains('hidden')) more.click(); }
+  $('viewapp').addEventListener('change', openGamesIfNeeded);
   $('viewbtn').addEventListener('click', function () {
     const v = $('view'), opening = v.classList.contains('hidden');
     v.classList.toggle('hidden');
@@ -978,7 +995,7 @@
     // the trace keeps the jump throbber [his ask, 07:54]: moved out of the hidden form, pinned bottom-centre
     const j = $('jump'); document.body.appendChild(j); j.classList.add('framedjump');
   }
-  (function () { const last = localStorage.getItem('etcs-chat-view'); if (last && !FRAMED) { $('viewapp').value = last; $('viewbtn').click(); } setLogo(); })();
+  (function () { const last = localStorage.getItem('etcs-chat-view'); if (last && !FRAMED) { $('viewapp').value = last; openGamesIfNeeded(); $('viewbtn').click(); } setLogo(); })();
   // A FAILED BOOT RETRIES [his report, 03:37: 'boot failed: [object Event]' on the qube]: a reload that lands
   // while the site is still coming up gets a script's load error [an Event, not an Error]; reload again at the
   // same quadratic back-off as a lost link, saying so, instead of stopping there
