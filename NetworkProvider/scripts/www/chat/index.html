@@ -453,12 +453,18 @@
   const standalone = window.matchMedia && window.matchMedia('(display-mode: standalone)').matches;
   if (/Android/.test(navigator.userAgent) && /Firefox\//.test(navigator.userAgent) && !standalone)
     document.body.classList.add('ffbar');
+  // KEEP THE LATEST IN VIEW WHEN THE KEYBOARD OPENS [his ask]: remember whether the reader was at the end
+  // [updated as he scrolls], and after the view shrinks or grows, return there if so
+  let wasAtEnd = true;
+  $('log').addEventListener('scroll', function () { wasAtEnd = nearEnd(); });
   function fitViewport() {
     const vv = window.visualViewport;
     if (!vv) return;
+    const stick = wasAtEnd;
     document.body.style.height = vv.height + 'px';
     document.documentElement.style.height = vv.height + 'px';
     window.scrollTo(0, 0);
+    if (stick) requestAnimationFrame(toEnd);
     if (document.activeElement === $('text')) $('text').scrollIntoView({ block: 'end' });
   }
   if (window.visualViewport) {
