@@ -62,6 +62,15 @@
   details.steps[open] summary::before { content: "▾ "; }
   details.steps ol { margin: 4px 0 2px 0; padding-left: 20px; }
   details.steps li { white-space: pre-wrap; word-break: break-word; margin: 2px 0; }
+  /* PROMPTS: a question with buttons that expires to its last [safe] option; a reply shows under it */
+  .line.ask { border-left: 3px solid var(--warn); }
+  .ask .opts { display: flex; gap: 6px; margin-top: 6px; flex-wrap: wrap; }
+  .ask .opts button { padding: 6px 12px; }
+  .ask .opts button.chosen { outline: 2px solid var(--fg); }
+  .ask .due { display: block; font-size: 11px; color: var(--dim); margin-top: 4px; }
+  /* Firefox for Android draws its address bar at the BOTTOM, over the page, right above the keyboard: in
+     that browser, when not installed as an app, the input bar keeps that much room below it [his phone] */
+  body.ffbar form { margin-bottom: 56px; }
 </style>
 </head>
 <body>
@@ -222,7 +231,56 @@
     const hm = String(d.getHours()).padStart(2, '0') + ':' + String(d.getMinutes()).padStart(2, '0');
     return { text: text.slice(m[0].length), at: hm };
   }
+  // PROMPTS [2026-12-02, his ask: yes/no/wait prompts that expire to "wait a moment"]
+  //   "⁇ <id> <expires unix> <opt,opt,...> [⟨time⟩ ]question"   the last option is the default on expiry
+  //   "⁉ <id> <choice>"                                          a reply, shown under its prompt
+  // Expiry sends nothing: silence IS the default, so a sleeping phone never answers for its owner.
+  const prompts = {};
+  function showPrompt(seqNo, author, text) {
+    const m = /^⁇ (\w+) (\d+) (\S+) ?/.exec(text);
+    if (!m) return false;
+    const id = m[1], expires = Number(m[2]) * 1000, opts = m[3].split(',');
+    show(seqNo, author, text.slice(m[0].length));          // the question, as a bubble [joins its chunks]
+    const b = lastByAuthor[author];
+    if (!b) return true;
+    b.el.classList.add('ask');
+    const row = document.createElement('div'); row.className = 'opts';
+    const due = document.createElement('span'); due.className = 'due';
+    const p = { id: id, expires: expires, opts: opts, row: row, due: due, done: false, buttons: [] };
+    for (const o of opts) {
+      const btn = document.createElement('button');
+      btn.textContent = o;
+      btn.addEventListener('click', function () { answer(p, o, true); });
+      row.appendChild(btn); p.buttons.push(btn);
+    }
+    b.el.appendChild(row); b.el.appendChild(due);
+    prompts[id] = p;
+    tick(p);
+    return true;
+  }
+  function tick(p) {
+    if (p.done) return;
+    const left = Math.round((p.expires - Date.now()) / 1000);
+    if (left <= 0) { finish(p, p.opts[p.opts.length - 1], '(no answer: the default)'); return; }
+    p.due.textContent = 'defaults to “' + p.opts[p.opts.length - 1] + '” in ' + Math.floor(left / 60) + ':' + String(left % 60).padStart(2, '0');
+    setTimeout(function () { tick(p); }, 1000);
+  }
+  function finish(p, choice, note) {
+    p.done = true;
+    for (const btn of p.buttons) { btn.disabled = true; if (btn.textContent === choice) btn.classList.add('chosen'); }
+    p.due.textContent = '→ ' + choice + (note ? ' ' + note : '');
+  }
+  function answer(p, choice, mine) {
+    if (p.done) return;
+    finish(p, choice, '');
+    if (mine) { const q = loadOutbox(); q.push({ lines: ['⁉ ' + p.id + ' ' + choice], sent: 0, first: '' }); saveOutbox(q); flushOutbox(); }
+  }
   function show(seqNo, author, text) {
+    if (text.slice(0, 2) === '⁇ ' && showPrompt(seqNo, author, text)) return;
+    if (text.slice(0, 2) === '⁉ ') {                       // a reply: settles its prompt, no bubble of its own
+      const r = /^⁉ (\w+) (.+)$/.exec(text);
+      if (r && prompts[r[1]]) { const p = prompts[r[1]]; if (!p.done) finish(p, r[2], '[' + author + ']'); else p.due.textContent = '→ ' + r[2] + ' [' + author + ']'; return; }
+    }
     if (text.slice(0, 2) === '· ') {
       lastBubble = null;
       const t = takeTime(text.slice(2));
@@ -248,7 +306,7 @@
     const body = document.createElement('span');
     body.textContent = tm.text;
     el.appendChild(who); el.appendChild(body);
-    lastBubble = { author: author, body: body, who: who, first: seqNo, at: tm.at };
+    lastBubble = { author: author, body: body, who: who, el: el, first: seqNo, at: tm.at };
     lastByAuthor[author] = lastBubble;
     const log = $('log'), atEnd = nearEnd();
     log.appendChild(el);
@@ -308,6 +366,9 @@
   // SIZE FROM THE VISIBLE AREA [Firefox on Android does not resize the layout for the keyboard, his
   // phone, 2026-12-02]: the page takes visualViewport's height, so the input bar sits above the keyboard
   // in any browser; the dvh rule and the viewport hint stay for those that honour them
+  const standalone = window.matchMedia && window.matchMedia('(display-mode: standalone)').matches;
+  if (/Android/.test(navigator.userAgent) && /Firefox\//.test(navigator.userAgent) && !standalone)
+    document.body.classList.add('ffbar');
   function fitViewport() {
     const vv = window.visualViewport;
     if (!vv) return;
