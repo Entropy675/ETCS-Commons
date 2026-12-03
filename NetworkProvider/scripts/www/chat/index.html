@@ -206,7 +206,7 @@
     if (text.slice(0, 2) === '· ') return showStep(seqNo, author, text.slice(2));
     steps = null;                       // a normal line closes the block
     const el = document.createElement('div');
-    const mine = author.charAt(1) === ':' && author === whoAmI;
+    const mine = author.charAt(1) === ':' && (author === whoAmI || mineBefore.has(author));
     el.className = 'line' + (mine ? ' me' : '');
     const who = document.createElement('span');
     who.className = 'who' + (author.slice(0, 2) === 'd:' ? ' d' : '');
@@ -217,6 +217,15 @@
     if (atEnd) log.scrollTop = log.scrollHeight;
   }
   let whoAmI = '';
+  // THE KEYS THIS BROWSER HAS BEEN CREDITED AS: an unsigned tab gets a new key on every reload, so
+  // without this every earlier line of his showed on the left. This is the browser's memory, not a
+  // proof [the room credits a line to what its link proved]; ACE identity makes it one identity.
+  const mineBefore = new Set(JSON.parse(localStorage.getItem('etcs-chat-mine') || '[]'));
+  function rememberMine(a) {
+    if (!a || mineBefore.has(a)) return;
+    mineBefore.add(a);
+    localStorage.setItem('etcs-chat-mine', JSON.stringify([...mineBefore].slice(-64)));
+  }
   async function poll() {
     if (polling) return;
     polling = true;
@@ -251,7 +260,7 @@
     // What this tab is credited as is what the keeper wrote on its first line.
     const back = await call('pair', 'Since', n.trim());
     const first = back && back.split('\n')[1];
-    if (first) whoAmI = first.split(' ')[1];
+    if (first) { whoAmI = first.split(' ')[1]; rememberMine(whoAmI); }
     poll();
   });
 
