@@ -1066,6 +1066,15 @@ DEFINE_WORK_FUNC(Ledger, Checkpoint)
 }
 // Author <name> -- what local appends are authored as (a link's are the link's).
 DEFINE_WORK_FUNC(Ledger, Author) { (void)ctx; std::string n; data >> n; self.Author(n); data.reset(); }
+// ── BlobStore (BlobStore.h) ────────────────────────────────────────────────
+DEFINE_WORK_FUNC(BlobStore, Root)     { (void)ctx; const bool ok = self.Root(data.restAsString()); data.reset(); data << ok; }
+DEFINE_WORK_FUNC(BlobStore, Mount)    { (void)ctx; std::string s; data >> s; const bool ok = self.Mount(s); data.reset(); data << ok; }
+DEFINE_WORK_FUNC(BlobStore, MaxBytes) { (void)ctx; uint64_t n = 0; data >> n; const bool ok = self.MaxBytes(n); data.reset(); data << ok; }
+// The route's two halves (HttpServer.AddRequestRoute <rid> Request <rid> Filter), as the registrar's.
+DEFINE_WORK_FUNC(BlobStore, Request)  { (void)ctx; self.Request(data); }
+DEFINE_WORK_FUNC(BlobStore, Filter)   { (void)ctx; self.Accepts(data); }
+DEFINE_WORK_FUNC(BlobStore, Delete)   { (void)ctx; (void)data; self.Delete(); }
+
 // ── Mailbox (Mailbox.h) ────────────────────────────────────────────────────
 // Create <record> <me> -- read that Record's lines as me's mail, from its head now on.
 DEFINE_WORK_FUNC(Mailbox, Create)

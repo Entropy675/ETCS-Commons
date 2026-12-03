@@ -32,6 +32,8 @@
     #include "NetworkProvider/Ledger.h"
     // A reader's place in a Record: its mail, and what of it is taken.
     #include "NetworkProvider/Mailbox.h"
+    // Bytes kept by their SHA-256 for a page that shares a file [the chat's attachments].
+    #include "NetworkProvider/BlobStore.h"
     // What a page fills its session scripts in with, for a runtime with no
     // page; and the query a hall is searched with (Lobby.Find, Session.Pick).
     #include "NetworkProvider/HallQuery.h"

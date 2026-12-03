@@ -3,7 +3,7 @@
 #include "NetworkProvider.h"
 ETCS_MODULE_EXPORT_MAIN(NetworkProvider,
     "HttpServer ConnectionManager HTTPParser TLSContext SocketConnectionState StaticHtmlPage FileHtmlPage TarpitNode "
-    "LinkHub Room Peer Remote Seal Lobby Ledger Mailbox Session Embassy HttpsRelation DnsRelation FileRelation")
+    "LinkHub Room Peer Remote Seal Lobby Ledger Mailbox BlobStore Session Embassy HttpsRelation DnsRelation FileRelation")
 
 // HttpServer — root-level. A bag of config with Start/Stop; owns its gate and
 // its pages as typed children.
@@ -72,6 +72,7 @@ ETCS_TAG_BLOCK_HYBRID(Lobby,  (Advertise, Withdraw, List, Find, Delete), (Entrie
 ETCS_TAG_BLOCK_HYBRID(Ledger, (Append, Head, Since, Compare, Checkpoint, Author, Credit, Feed, Delete), (Follow, Mirror, Take))
 // A reader's place in a Record (Mailbox.h): spawned under the reader.
 ETCS_TAG_BLOCK_BASIC(Mailbox, Create, Remind, Due, Take, Frontier, Await, Delete)
+ETCS_TAG_BLOCK_BASIC(BlobStore, Root, Mount, MaxBytes, Request, Filter, Delete)
 // A page's session words, for a runtime with no page (Session.h).
 ETCS_TAG_BLOCK_BASIC(Session, SetHub, AddHub, Hubs, SetName, Name, Hall, Host, Pick, Join, Invite, Info, Delete)
 

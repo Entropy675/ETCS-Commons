@@ -58,6 +58,9 @@
   button { padding: 8px 12px; background: var(--edge); color: var(--fg); border: 0; border-radius: 8px; font: inherit; }
   button:disabled { opacity: 0.4; }
   .hidden { display: none !important; }
+  #attach { padding: 8px 10px; background: transparent; border: 1px solid #444; }
+  .line img.shared { display: block; max-width: 100%; max-height: 50dvh; border-radius: 6px; margin-top: 4px; }
+  .line a.shared { color: var(--fg); }
   #typing { padding: 2px 14px; font-size: 12px; color: var(--dim); font-style: italic; }
   #viewbtn { padding: 2px 8px; background: transparent; border: 1px solid var(--edge); }
   #view { display: flex; flex-direction: column; border-bottom: 1px solid var(--edge); }
@@ -65,6 +68,9 @@
   #view select { background: #000; color: var(--fg); border: 1px solid #444; border-radius: 6px; }
   #viewframe { width: 100%; height: 38dvh; border: 0; background: #000; }
   #view.big #viewframe { height: 62dvh; }
+  /* full: the app takes the whole screen [his phone: Paint's menus left too little to draw on]; ⤢ again returns */
+  #view.full { position: fixed; inset: 0; z-index: 20; background: var(--bg); }
+  #view.full #viewframe { flex: 1; height: auto; }
   /* WORK IN PROGRESS: consecutive step lines ("· ...") from one author fold into one block that
      expands into the steps; a normal line from anyone closes it [2026-12-02] */
   details.steps { max-width: 85%; align-self: flex-start; background: var(--them); border-radius: 10px;
@@ -96,7 +102,7 @@
 </style>
 </head>
 <body>
-<header><h1>ETCS chat</h1><button id="viewbtn" type="button" title="a live ETCS app above the chat">🎨</button><span id="status">loading…</span></header>
+<header><h1><a href="/" style="color:inherit;text-decoration:none" title="home">ETCS chat</a></h1><button id="viewbtn" type="button" title="a live ETCS app above the chat">🎨</button><span id="status">loading…</span></header>
 <!-- THE VIEW [his ask, 2026-12-02]: an ETCS app above the chat to play with while we talk; Paint by default,
      any of the site's WASM apps; loaded only when first opened, so the chat stays fast. Same origin, so the
      page's cross-origin isolation holds. The deeper form, an app running inside the chat's own runtime as a
@@ -104,7 +110,7 @@
 <section id="view" class="hidden">
   <div class="viewbar"><select id="viewapp"><option value="paint">paint</option><option value="kart">kart</option>
     <option value="golf">golf</option><option value="chess">chess</option></select>
-    <button id="viewbig" type="button">⇕</button></div>
+    <button id="viewbig" type="button">⇕</button><button id="viewfull" type="button" title="the whole screen">⤢</button></div>
   <iframe id="viewframe" title="ETCS app" allow="fullscreen; gamepad"></iframe>
 </section>
 <section id="signin" class="hidden">
@@ -115,7 +121,7 @@
 </section>
 <div id="log"></div>
 <div id="typing" class="hidden"></div>
-<form id="say"><textarea id="text" rows="1" autocomplete="off" placeholder="not linked yet" disabled></textarea><button id="send" disabled>send</button></form>
+<form id="say"><button id="attach" type="button" title="share an image or a file" disabled>📎</button><input id="file" type="file" accept="image/*,application/pdf,text/plain" class="hidden"><textarea id="text" rows="1" autocomplete="off" placeholder="not linked yet" disabled></textarea><button id="send" disabled>send</button></form>
 <script>
 (function () {
   'use strict';
@@ -379,6 +385,29 @@
     }
     delete typingUntil[author];
     if (text.slice(0, 2) === '⁇ ' && showPrompt(seqNo, author, text)) return;
+    // AN ATTACHMENT: "📎 [⟨time⟩ ]<sha256> <bytes> <type> <name>"; the bytes live in the site's BlobStore
+    // under /files/<sha256>, addressed by their own hash; images inline, the rest a link
+    if (text.slice(0, 3) === '📎 ') {
+      const tt = takeTime(text.slice(3));
+      const a = /^([0-9a-f]{64}) (\d+) ([a-z]+\/[a-z0-9.+-]+) (.*)$/.exec(tt.text);
+      if (a) {
+        show(seqNo, author, (tt.at ? '⟨' + Math.floor(Date.now() / 1000) + '⟩ ' : '') + '📎 ' + a[4] + ' [' + Math.max(1, Math.round(Number(a[2]) / 1024)) + ' KB]');
+        const b = lastByAuthor[author];
+        if (b) {
+          if (tt.at) b.who.textContent = author + ' #' + seqNo + '  ' + tt.at;
+          const url = '/files/' + a[1];
+          if (a[3].slice(0, 6) === 'image/') {
+            const img = document.createElement('img'); img.className = 'shared'; img.src = url; img.alt = a[4]; img.loading = 'lazy';
+            img.addEventListener('load', function () { if (nearEnd()) toEnd(); });
+            b.el.appendChild(img);
+          } else {
+            const ln = document.createElement('a'); ln.className = 'shared'; ln.href = url; ln.target = '_blank'; ln.rel = 'noopener'; ln.textContent = 'open ' + a[4];
+            b.el.appendChild(document.createElement('br')); b.el.appendChild(ln);
+          }
+        }
+        return;
+      }
+    }
     if (text.slice(0, 2) === '⁉ ') {                       // a reply: settles its prompt, no bubble of its own
       const r = /^⁉ (\w+) (.+)$/.exec(text);
       if (r && prompts[r[1]]) { const p = prompts[r[1]]; if (!p.done) finish(p, r[2], '[' + author + ']'); else p.due.textContent = '→ ' + r[2] + ' [' + author + ']'; return; }
@@ -447,7 +476,7 @@
     if (got == null) return;
     if (!linked) {
       linked = true;
-      $('text').disabled = false; $('send').disabled = false; $('text').placeholder = 'say something';
+      $('text').disabled = false; $('send').disabled = false; $('attach').disabled = false; $('text').placeholder = 'say something';
       status('linked: ' + ROOM);
     }
     const lines = got.split('\n');
@@ -569,6 +598,42 @@
     } finally { flushing = false; }
     poll();
   }
+  // SHARING A FILE: an image is first made phone-sized [at most 1600 px, JPEG]; the bytes are hashed here
+  // [SHA-256] and put to the site's BlobStore in pieces of 60 KB [a request is capped at 64 KB]; once
+  // stored, a 📎 line carries the hash, size, type and name through the outbox like any message
+  async function shrink(file) {
+    if (!/^image\/(jpeg|png|webp)$/.test(file.type)) return file;
+    const bmp = await createImageBitmap(file);
+    const k = Math.min(1, 1600 / Math.max(bmp.width, bmp.height));
+    if (k === 1 && file.size < 900 * 1024) return file;
+    const c = document.createElement('canvas'); c.width = Math.round(bmp.width * k); c.height = Math.round(bmp.height * k);
+    c.getContext('2d').drawImage(bmp, 0, 0, c.width, c.height);
+    const blob = await new Promise(function (r) { c.toBlob(r, 'image/jpeg', 0.85); });
+    return new File([blob], file.name.replace(/\.[^.]*$/, '') + '.jpg', { type: 'image/jpeg' });
+  }
+  async function shareFile(file0) {
+    const file = await shrink(file0);
+    const type = file.type || 'application/octet-stream';
+    if (!/^(image\/(jpeg|png|webp|gif)|application\/pdf|text\/plain)$/.test(type)) { status('not shared: ' + type + ' is not a type the room shows', true); return; }
+    const bytes = new Uint8Array(await file.arrayBuffer());
+    if (bytes.length > 10 * 1024 * 1024) { status('not shared: larger than 10 MB', true); return; }
+    const sha = Array.from(new Uint8Array(await crypto.subtle.digest('SHA-256', bytes))).map(function (b) { return b.toString(16).padStart(2, '0'); }).join('');
+    const PIECE = 60 * 1024, n = Math.max(1, Math.ceil(bytes.length / PIECE));
+    for (let i = 0; i < n; i++) {
+      status('sharing ' + file.name + ': ' + (i + 1) + ' of ' + n);
+      const r = await fetch('/files/put/' + sha + '/' + i + '/' + n + '/' + type, { method: 'POST', body: bytes.slice(i * PIECE, (i + 1) * PIECE) });
+      const t = await r.text();
+      if (/^refused/.test(t)) { status('not shared: ' + t.trim(), true); return; }
+    }
+    const name = (file.name || 'file').replace(/\s+/g, ' ').slice(0, 60);
+    const q = loadOutbox();
+    q.push({ lines: ['📎 ⟨' + Math.floor(Date.now() / 1000) + '⟩ ' + sha + ' ' + bytes.length + ' ' + type + ' ' + name], sent: 0, first: '' });
+    saveOutbox(q);
+    status('linked: ' + ROOM);
+    flushOutbox();
+  }
+  $('attach').addEventListener('click', function () { $('file').click(); });
+  $('file').addEventListener('change', function () { const f = $('file').files[0]; $('file').value = ''; if (f) shareFile(f).catch(function (e) { status('not shared: ' + e, true); }); });
   $('say').addEventListener('submit', async function (ev) {
     ev.preventDefault();
     const t = $('text').value.replace(/\r?\n/g, '⏎').trim();
@@ -594,6 +659,7 @@
     localStorage.setItem('etcs-chat-view', $('viewapp').value);
   });
   $('viewbig').addEventListener('click', function () { $('view').classList.toggle('big'); });
+  $('viewfull').addEventListener('click', function () { $('view').classList.toggle('full'); });
   (function () { const last = localStorage.getItem('etcs-chat-view'); if (last) { $('viewapp').value = last; $('viewbtn').click(); } })();
   boot().catch(function (e) { status('boot failed: ' + e, true); });
 })();
