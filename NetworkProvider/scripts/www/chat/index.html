@@ -402,10 +402,10 @@
         g.clearRect(0, 0, RING, RING);
         g.font = '700 40px ui-monospace, monospace'; g.textAlign = 'center'; g.textBaseline = 'middle';
         g.fillStyle = 'rgba(240, 227, 199, 0.95)'; g.fillText('↓', cx, cy + 3);
-        for (let i = 0; i < DOTS; i++) {
-          const at = i / DOTS; let t;
-          if (busy) { let d = phase - at; d = d - Math.floor(d); if (d > 0.5) d = 1 - d; t = 1 - (d / TAIL); if (t < 0) t = 0; t = t * t; }
-          else t = 0.35;
+        // the balls only while someone is thinking [his: by default not visible, as the page's own loader]
+        for (let i = 0; busy && i < DOTS; i++) {
+          const at = i / DOTS; let d = phase - at; d = d - Math.floor(d); if (d > 0.5) d = 1 - d;
+          let t = 1 - (d / TAIL); if (t < 0) t = 0; t = t * t;
           const a = 0.14 + (1 - 0.14) * t, c = HEAD.map(function (h, k) { return Math.round(255 * (TAILC[k] + (h - TAILC[k]) * t)); });
           const ang = at * Math.PI * 2 - Math.PI / 2;
           g.beginPath(); g.arc(cx + orbit * Math.cos(ang), cy + orbit * Math.sin(ang), dotR, 0, Math.PI * 2);
