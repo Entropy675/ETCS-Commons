@@ -401,7 +401,7 @@
       if (busy || away) {
         g.clearRect(0, 0, RING, RING);
         g.font = '700 40px ui-monospace, monospace'; g.textAlign = 'center'; g.textBaseline = 'middle';
-        g.fillStyle = 'rgba(240, 227, 199, 0.95)'; g.fillText('↓', cx, cy + 3);
+        if (away) { g.fillStyle = 'rgba(240, 227, 199, 0.95)'; g.fillText('↓', cx, cy + 3); }   // the arrow only when there is somewhere to go
         // the balls only while someone is thinking [his: by default not visible, as the page's own loader]
         for (let i = 0; busy && i < DOTS; i++) {
           const at = i / DOTS; let d = phase - at; d = d - Math.floor(d); if (d > 0.5) d = 1 - d;
@@ -521,12 +521,12 @@
   // STALE PAGE [his report, 03:35]: a restart that ships a new page leaves an open tab on the old code, since the
   // runtime heals its link and no loss is ever seen. Every 30 s, ask the served sw.js for its VERSION; when it
   // is not this page's own, reload [the draft and outbox are in localStorage]. PAGE_VERSION moves with sw.js.
-  const PAGE_VERSION = 'etcs-chat-24';
+  const PAGE_VERSION = 'etcs-chat-25';
   setInterval(async function () {
     try {
       const t = await (await fetch('sw.js?v=' + Date.now(), { cache: 'no-store' })).text();
       const m = /VERSION = '([^']+)'/.exec(t);
-      if (m && m[1] !== PAGE_VERSION) { status('a newer page is out: reloading…'); setTimeout(function () { location.reload(); }, 800); }
+      if (m && m[1] !== PAGE_VERSION) { status('a newer page is out: reloading…'); setTimeout(function () { location.reload(); }, 5000 + Math.floor(Math.random() * 5000)); }
     } catch (e) {}
   }, 30000);
   async function watchLink() {
@@ -556,7 +556,8 @@
     polling = false;
     if (got == null) return;
     lastOk = Date.now();
-    if (retrying) { retrying = false; sessionStorage.removeItem('etcs-chat-tries'); status('linked: ' + roomName()); }
+    sessionStorage.removeItem('etcs-chat-tries');   // a good answer: the back-off starts over next time
+    if (retrying) { retrying = false; status('linked: ' + roomName()); }
     if (!linked) {
       linked = true;
       $('text').disabled = false; $('send').disabled = false; $('attach').disabled = false; $('text').placeholder = 'say something';
@@ -753,7 +754,18 @@
   $('viewbig').addEventListener('click', function () { $('view').classList.toggle('big'); });
   $('viewfull').addEventListener('click', function () { $('view').classList.toggle('full'); });
   (function () { const last = localStorage.getItem('etcs-chat-view'); if (last) { $('viewapp').value = last; $('viewbtn').click(); } setLogo(); })();
-  boot().catch(function (e) { status('boot failed: ' + e, true); });
+  // A FAILED BOOT RETRIES [his report, 03:37: 'boot failed: [object Event]' on the qube]: a reload that lands
+  // while the site is still coming up gets a script's load error [an Event, not an Error]; reload again at the
+  // same quadratic back-off as a lost link, saying so, instead of stopping there
+  boot().catch(function (e) {
+    const what = (e && e.type) ? 'the runtime did not load [' + e.type + (e.target && e.target.src ? ': ' + e.target.src.split('/').pop() : '') + ']' : String(e);
+    const tries = Number(sessionStorage.getItem('etcs-chat-tries') || '0');
+    const wait = Math.min(300, 5 * (tries + 1) * (tries + 1));
+    sessionStorage.setItem('etcs-chat-tries', String(tries + 1));
+    let left = wait;
+    status(what + ': retrying in ' + left + ' s', true);
+    const t = setInterval(function () { left -= 1; if (left <= 0) { clearInterval(t); location.reload(); } else status(what + ': retrying in ' + left + ' s', true); }, 1000);
+  });
 })();
 </script>
 </body>
