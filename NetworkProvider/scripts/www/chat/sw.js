@@ -6,7 +6,7 @@
 // NEVER cached: /pki [the registrar: sign-in and lending must be live], the /link socket, and
 // anything not a GET. Bump VERSION when the shell's file list changes; old caches are dropped.
 'use strict';
-const VERSION = 'etcs-chat-17';
+const VERSION = 'etcs-chat-18';
 const SHELL = [
   './', 'index.html', 'modules.json', 'manifest.json', 'icon.svg',
   'boot_chat.etcs', 'NetworkProvider/scripts/chat_join.etcs',

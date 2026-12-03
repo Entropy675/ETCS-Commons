@@ -63,6 +63,9 @@
   .line a.shared { color: var(--fg); }
   #typing { padding: 2px 14px; font-size: 12px; color: var(--dim); font-style: italic; }
   #viewbtn { padding: 2px 8px; background: transparent; border: 1px solid var(--edge); }
+  /* his ask: a mini sign beside the logo, − while the pane is open, + while it is closed */
+  #viewsign { display: inline-block; margin-left: 4px; font-size: 12px; width: 0.8em; transition: transform 0.2s ease; }
+  #viewbtn.open #viewsign { transform: rotate(180deg); }
   #view { display: flex; flex-direction: column; border-bottom: 1px solid var(--edge); }
   #view .viewbar { display: flex; gap: 6px; padding: 4px 8px; }
   #view select { background: #000; color: var(--fg); border: 1px solid #444; border-radius: 6px; }
@@ -102,7 +105,7 @@
 </style>
 </head>
 <body>
-<header><h1><a href="/" style="color:inherit;text-decoration:none" title="home">ETCS chat</a></h1><button id="viewbtn" type="button" title="a live ETCS app above the chat">🎨</button><span id="status">loading…</span></header>
+<header><h1><a href="/" style="color:inherit;text-decoration:none" title="home">ETCS chat</a></h1><button id="viewbtn" type="button" title="a live ETCS app above the chat"><span id="viewlogo">🎨</span><span id="viewsign">+</span></button><span id="status">loading…</span></header>
 <!-- THE VIEW [his ask, 2026-12-02]: an ETCS app above the chat to play with while we talk; Paint by default,
      any of the site's WASM apps; loaded only when first opened, so the chat stays fast. Same origin, so the
      page's cross-origin isolation holds. The deeper form, an app running inside the chat's own runtime as a
@@ -647,20 +650,26 @@
     flushOutbox();
   });
 
+  // EACH APP ITS LOGO [his ask]: the header button shows what the pane is on
+  const LOGOS = { paint: '🎨', kart: '🏎️', golf: '⛳', chess: '♟️' };
+  function setLogo() { $('viewlogo').textContent = LOGOS[$('viewapp').value] || '▣'; }
   // the view: open and close, pick the app, make it taller; the frame loads on first open only
   $('viewbtn').addEventListener('click', function () {
     const v = $('view'), opening = v.classList.contains('hidden');
     v.classList.toggle('hidden');
+    $('viewbtn').classList.toggle('open', opening);
+    $('viewsign').textContent = opening ? '−' : '+';
     if (opening && !$('viewframe').getAttribute('src')) $('viewframe').src = '/' + $('viewapp').value + '/';
     localStorage.setItem('etcs-chat-view', opening ? $('viewapp').value : '');
   });
   $('viewapp').addEventListener('change', function () {
+    setLogo();
     $('viewframe').src = '/' + $('viewapp').value + '/';
     localStorage.setItem('etcs-chat-view', $('viewapp').value);
   });
   $('viewbig').addEventListener('click', function () { $('view').classList.toggle('big'); });
   $('viewfull').addEventListener('click', function () { $('view').classList.toggle('full'); });
-  (function () { const last = localStorage.getItem('etcs-chat-view'); if (last) { $('viewapp').value = last; $('viewbtn').click(); } })();
+  (function () { const last = localStorage.getItem('etcs-chat-view'); if (last) { $('viewapp').value = last; $('viewbtn').click(); } setLogo(); })();
   boot().catch(function (e) { status('boot failed: ' + e, true); });
 })();
 </script>
