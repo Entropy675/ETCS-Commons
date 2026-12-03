@@ -49,7 +49,12 @@
   .line .who { display: block; font-size: 11px; color: var(--dim); }
   .line .who.d::after { content: " lent"; color: var(--warn); }
   form { display: flex; gap: 8px; padding: 8px 12px; border-top: 1px solid #333; }
-  #text { flex: 1; padding: 8px; background: #000; color: var(--fg); border: 1px solid #444; border-radius: 8px; font: inherit; }
+  /* THE INPUT GROWS UPWARD [his design, 2026-12-02]: one line at rest; selected, at least three and up
+     to ~six, then it scrolls inside itself, so a paragraph is visible and editable above any bottom bar */
+  #say { align-items: flex-end; }
+  #text { flex: 1; padding: 8px; background: #000; color: var(--fg); border: 1px solid #444; border-radius: 8px; font: inherit;
+          resize: none; line-height: 1.35; max-height: 9.5em; overflow-y: auto; }
+  #text:focus { min-height: 4.4em; }
   button { padding: 8px 12px; background: var(--edge); color: var(--fg); border: 0; border-radius: 8px; font: inherit; }
   button:disabled { opacity: 0.4; }
   .hidden { display: none !important; }
@@ -82,7 +87,7 @@
   <div class="row"><button id="signbtn">sign in</button><button id="localbtn" title="link with this tab's own key: a local identity">continue unsigned</button></div>
 </section>
 <div id="log"></div>
-<form id="say"><input id="text" autocomplete="off" placeholder="not linked yet" disabled><button id="send" disabled>send</button></form>
+<form id="say"><textarea id="text" rows="1" autocomplete="off" placeholder="not linked yet" disabled></textarea><button id="send" disabled>send</button></form>
 <script>
 (function () {
   'use strict';
@@ -359,6 +364,14 @@
   // link up finishes it, never sending a chunk twice.
   const DRAFT = 'etcs-chat-draft:' + ROOM, OUTBOX = 'etcs-chat-outbox:' + ROOM;
   $('text').value = localStorage.getItem(DRAFT) || '';
+  // grow with what is typed [up to the CSS max, then scroll inside]
+  function grow() { const t = $('text'); t.style.height = 'auto'; t.style.height = (t.scrollHeight + 2) + 'px'; }   // capped by the CSS max-height
+  $('text').addEventListener('input', grow);
+  // a hardware keyboard sends on Enter [Shift+Enter: a new line]; a phone's Enter is a new line, Send sends
+  const touch = window.matchMedia && window.matchMedia('(pointer: coarse)').matches;
+  $('text').addEventListener('keydown', function (e) {
+    if (e.key === 'Enter' && !e.shiftKey && !touch) { e.preventDefault(); $('say').requestSubmit(); }
+  });
   // where the viewport hint is ignored, bring the input above the keyboard once it has opened
   $('text').addEventListener('focus', function () {
     setTimeout(function () { $('text').scrollIntoView({ block: 'end', behavior: 'smooth' }); }, 300);
@@ -444,7 +457,7 @@
     const q = loadOutbox();
     q.push({ lines: chunksOf(t), sent: 0, first: '' });
     saveOutbox(q);                        // saved before the box is cleared
-    $('text').value = ''; localStorage.removeItem(DRAFT);
+    $('text').value = ''; localStorage.removeItem(DRAFT); $('text').style.height = '';
     toEnd();                              // what you send, you see
     flushOutbox();
   });
