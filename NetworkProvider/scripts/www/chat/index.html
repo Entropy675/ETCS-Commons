@@ -131,6 +131,9 @@
   const $ = function (id) { return document.getElementById(id); };
   const QS = new URLSearchParams(location.search);
   const ROOM = (QS.get('room') || 'claude').replace(/[^A-Za-z0-9_.-]/g, '');
+  // the room's display name, passed in [?name=...]; the page holds no deployment's naming
+  const ROOM_NAME = (QS.get('name') || '').replace(/[^\p{L}\p{N} ._\-\[\]]/gu, '').slice(0, 48);
+  function roomName() { return ROOM_NAME || ROOM; }
   const HUB = (QS.get('hub') || location.origin.replace(/^http/, 'ws') + '/link').replace(/\/+$/, '');
   const PKI = location.origin + '/pki';
   let up = false, linked = false, next = 0, me = '', polling = false;
@@ -401,7 +404,8 @@
           const url = '/files/' + a[1];
           if (a[3].slice(0, 6) === 'image/') {
             const img = document.createElement('img'); img.className = 'shared'; img.src = url; img.alt = a[4]; img.loading = 'lazy';
-            img.addEventListener('load', function () { if (nearEnd()) toEnd(); });
+            // wasAtEnd: the state BEFORE the image grew the log [nearEnd() here is always false]
+            img.addEventListener('load', function () { if (wasAtEnd) toEnd(); });
             b.el.appendChild(img);
           } else {
             const ln = document.createElement('a'); ln.className = 'shared'; ln.href = url; ln.target = '_blank'; ln.rel = 'noopener'; ln.textContent = 'open ' + a[4];
@@ -480,7 +484,7 @@
     if (!linked) {
       linked = true;
       $('text').disabled = false; $('send').disabled = false; $('attach').disabled = false; $('text').placeholder = 'say something';
-      status('linked: ' + ROOM);
+      status('linked: ' + roomName());
     }
     const lines = got.split('\n');
     let header = true;
@@ -531,6 +535,8 @@
   // [updated as he scrolls], and after the view shrinks or grows, return there if so
   let wasAtEnd = true;
   $('log').addEventListener('scroll', function () { wasAtEnd = nearEnd(); });
+  // the log box itself changing size [the app pane opening on reload, the keyboard] keeps a reader at the end there
+  if (window.ResizeObserver) new ResizeObserver(function () { if (wasAtEnd) toEnd(); }).observe($('log'));
   function fitViewport() {
     const vv = window.visualViewport;
     if (!vv) return;
@@ -597,7 +603,7 @@
         }
         q.shift(); saveOutbox(q);
       }
-      if (linked) status('linked: ' + ROOM);
+      if (linked) status('linked: ' + roomName());
     } finally { flushing = false; }
     poll();
   }
@@ -632,7 +638,7 @@
     const q = loadOutbox();
     q.push({ lines: ['📎 ⟨' + Math.floor(Date.now() / 1000) + '⟩ ' + sha + ' ' + bytes.length + ' ' + type + ' ' + name], sent: 0, first: '' });
     saveOutbox(q);
-    status('linked: ' + ROOM);
+    status('linked: ' + roomName());
     flushOutbox();
   }
   $('attach').addEventListener('click', function () { $('file').click(); });

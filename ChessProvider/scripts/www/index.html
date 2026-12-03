@@ -116,7 +116,11 @@
     #layout { padding-bottom: 24px; }
     #dock { --shell-h: 180px; position: fixed; left: 0; right: 0; bottom: 0; z-index: 20; transform: translateY(var(--shell-h));
             transition: transform .18s ease; }
-    #dock.open, #dock:hover, #dock:focus-within { transform: none; }
+    #dock.open { transform: none; }
+    /* hover and focus PEEK only where a real pointer hovers [a touch tap leaves both behind, so on phones the
+       panel never hid: the arrow flipped, the panel stayed]; a click that closes it also shuts the peek until
+       the pointer leaves */
+    @media (hover: hover) and (pointer: fine) { #dock:not(.shut):hover, #dock:not(.shut):focus-within { transform: none; } }
     #dock-tab { display: block; margin: 0 16px 0 auto; height: 24px; padding: 0 12px; font-size: 12px;
                 color: var(--dim); background: var(--panel); border: 1px solid var(--line); border-bottom: 0; }
     #dock-tab:hover { color: var(--sel); }
@@ -237,7 +241,12 @@
       let kept = false;
       try { kept = window.localStorage.getItem('etcs-dock-open:' + location.pathname) === '1'; } catch (e) {}
       show(kept);
-      tab.addEventListener('click', function () { show(!dock.classList.contains('open')); });
+      tab.addEventListener('click', function () {
+        const open = !dock.classList.contains('open');
+        show(open);
+        if (!open) { dock.classList.add('shut'); tab.blur(); }
+      });
+      dock.addEventListener('mouseleave', function () { dock.classList.remove('shut'); });
     })();
   </script>
 </div>
