@@ -419,7 +419,7 @@
     $('typing').classList.toggle('hidden', !who.length);
   }
   setInterval(showTyping, 1000);
-  let busyUntil = 0, uploading = false;
+  let busyUntil = 0, uploading = false, caughtUp = false, reactNoteT = 0;
   // THE JUMP THROBBER: the boot throbber's ring [session_page.js bootThrobber: 12 dots, head and tail colours],
   // ↓ where it writes ETCS; drawn only while visible
   (function () {
@@ -520,7 +520,11 @@
           chip.title = b.reacts[e].join(', '); box.appendChild(chip);
         });
         const mineB = b.author === whoAmI || mineBefore.has(b.author), mineR = author === whoAmI || mineBefore.has(author);
-        if (mineB && !mineR && seqNo >= next - 2) status(author + ' reacted ' + r[2] + ' to #' + r[1]);
+        // said only for a reaction arriving LIVE [not one replayed while catching up], and only briefly
+        if (mineB && !mineR && caughtUp) {
+          status(author + ' reacted ' + r[2] + ' to #' + r[1]);
+          clearTimeout(reactNoteT); reactNoteT = setTimeout(function () { if (linked) status('linked: ' + roomName()); }, 6000);
+        }
         if (nearEnd()) toEnd();
       }
       return;
@@ -590,7 +594,7 @@
   // STALE PAGE [his report, 03:35]: a restart that ships a new page leaves an open tab on the old code, since the
   // runtime heals its link and no loss is ever seen. Every 30 s, ask the served sw.js for its VERSION; when it
   // is not this page's own, reload [the draft and outbox are in localStorage]. PAGE_VERSION moves with sw.js.
-  const PAGE_VERSION = 'etcs-chat-33';
+  const PAGE_VERSION = 'etcs-chat-34';
   setInterval(async function () {
     try {
       const t = await (await fetch('sw.js?v=' + Date.now(), { cache: 'no-store' })).text();
@@ -643,7 +647,7 @@
     // DRAIN, THEN REST: an answer holds ~159 bytes [a line or two], so history arrived at one answer a
     // second [his 18 lines took ~10 s]; while the place moves, ask again at once, and fall back to the
     // once-a-second poll only when caught up [Follow, a stream, is the real cure]
-    if (next > before) setTimeout(poll, 0);
+    if (next > before) setTimeout(poll, 0); else caughtUp = true;   // the first answer with nothing new: history is in
     if (loadOutbox().length && !flushing) flushOutbox();
   }
   // NOTHING TYPED IS LOST [2026-12-02: a long message vanished when the link dropped as it was sent].
