@@ -329,7 +329,9 @@
   //   links [http/https only, new tab], #/##/### headings, - or * bullets, 1. numbered lists, > quotes.
   //   ⏎ is a line break [the room's lines are single lines].
   function inlineMd(el, text) {
-    const re = /(`[^`]+`|\*\*[^*]+\*\*|\*[^*\s][^*]*\*|_[^_\s][^_]*_|\[[^\]]+\]\(https?:\/\/[^\s)]+\))/;
+    // bare https:// addresses link too [his ask, 08:35: an agent's Append line cannot carry '(' ')', so its
+    // markdown links break; a bare address needs neither]
+    const re = /(`[^`]+`|\*\*[^*]+\*\*|\*[^*\s][^*]*\*|_[^_\s][^_]*_|\[[^\]]+\]\(https?:\/\/[^\s)]+\)|https?:\/\/[^\s\[\]<>"]+[^\s\[\]<>".,;:!?])/;
     let rest = text;
     while (rest) {
       const m = re.exec(rest);
@@ -340,6 +342,9 @@
       if (t[0] === '`') { node = document.createElement('code'); node.textContent = t.slice(1, -1); }
       else if (t.slice(0, 2) === '**') { node = document.createElement('b'); inlineMd(node, t.slice(2, -2)); }
       else if (t[0] === '*' || t[0] === '_') { node = document.createElement('i'); inlineMd(node, t.slice(1, -1)); }
+      else if (t.slice(0, 4) === 'http') {
+        node = document.createElement('a'); node.href = t; node.target = '_blank'; node.rel = 'noopener noreferrer'; node.textContent = t;
+      }
       else {
         const k = t.indexOf(']('); node = document.createElement('a');
         node.href = t.slice(k + 2, -1); node.target = '_blank'; node.rel = 'noopener noreferrer'; node.textContent = t.slice(1, k);
@@ -640,7 +645,7 @@
   // STALE PAGE [his report, 03:35]: a restart that ships a new page leaves an open tab on the old code, since the
   // runtime heals its link and no loss is ever seen. Every 30 s, ask the served sw.js for its VERSION; when it
   // is not this page's own, reload [the draft and outbox are in localStorage]. PAGE_VERSION moves with sw.js.
-  const PAGE_VERSION = 'etcs-chat-40';
+  const PAGE_VERSION = 'etcs-chat-41';
   setInterval(async function () {
     try {
       const t = await (await fetch('sw.js?v=' + Date.now(), { cache: 'no-store' })).text();
