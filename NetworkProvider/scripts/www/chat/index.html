@@ -94,6 +94,10 @@
   /* his ask [07:16]: icons only; the selected tab shows its name and widens */
   #viewtabs button:not(.on) .lbl { display: none; }
   #viewtabs button { padding: 6px 10px; flex: 0 0 auto; }
+  .line .mdh1 { font-size: 1.25em; font-weight: 700; margin: 4px 0; } .line .mdh2 { font-size: 1.12em; font-weight: 700; margin: 3px 0; }
+  .line .mdh3 { font-weight: 700; } .line ul, .line ol { margin: 2px 0 2px 1.2em; padding: 0; }
+  .line blockquote { margin: 2px 0; padding-left: 8px; border-left: 3px solid var(--edge); color: var(--dim); }
+  .line a { color: #a9c7ff; } .line pre .lang { font-size: 11px; color: var(--dim); margin-bottom: 2px; }
   #viewgames { display: flex; gap: 6px; }
   #viewgames.hidden { display: none; }
   #viewmore { font-size: 18px; }   /* sized to its content: a chosen tab's name never spills [his, 07:44] */
@@ -320,20 +324,60 @@
   }
   // RICH TEXT [2026-12-02]: a ledger line holds no newline, so a sent newline travels as ⏎ and comes back
   // as one; ```fenced``` is a code block, `x` is inline code. Built from text nodes: nothing is HTML.
+  // MARKDOWN [his ask, 08:03], built as DOM nodes [textContent only: a message can never inject markup]:
+  //   ```lang fences [the language as a caption], `code`, **bold**, *italic* / _italic_, [text](https://...)
+  //   links [http/https only, new tab], #/##/### headings, - or * bullets, 1. numbered lists, > quotes.
+  //   ⏎ is a line break [the room's lines are single lines].
+  function inlineMd(el, text) {
+    const re = /(`[^`]+`|\*\*[^*]+\*\*|\*[^*\s][^*]*\*|_[^_\s][^_]*_|\[[^\]]+\]\(https?:\/\/[^\s)]+\))/;
+    let rest = text;
+    while (rest) {
+      const m = re.exec(rest);
+      if (!m) { el.appendChild(document.createTextNode(rest)); break; }
+      if (m.index) el.appendChild(document.createTextNode(rest.slice(0, m.index)));
+      const t = m[0];
+      let node;
+      if (t[0] === '`') { node = document.createElement('code'); node.textContent = t.slice(1, -1); }
+      else if (t.slice(0, 2) === '**') { node = document.createElement('b'); inlineMd(node, t.slice(2, -2)); }
+      else if (t[0] === '*' || t[0] === '_') { node = document.createElement('i'); inlineMd(node, t.slice(1, -1)); }
+      else {
+        const k = t.indexOf(']('); node = document.createElement('a');
+        node.href = t.slice(k + 2, -1); node.target = '_blank'; node.rel = 'noopener noreferrer'; node.textContent = t.slice(1, k);
+      }
+      el.appendChild(node);
+      rest = rest.slice(m.index + t.length);
+    }
+  }
+  function blockMd(el, text) {
+    let list = null, listKind = '';
+    const lines = text.split('\n');
+    lines.forEach(function (line, i) {
+      const h = /^(#{1,3}) (.*)$/.exec(line), ul = /^\s*[-*] (.*)$/.exec(line), ol = /^\s*\d+[.)] (.*)$/.exec(line), q = /^> ?(.*)$/.exec(line);
+      if (ul || ol) {
+        const kind = ul ? 'ul' : 'ol';
+        if (!list || listKind !== kind) { list = document.createElement(kind); listKind = kind; el.appendChild(list); }
+        const li = document.createElement('li'); inlineMd(li, (ul || ol)[1]); list.appendChild(li); return;
+      }
+      list = null;
+      if (h) { const d = document.createElement('div'); d.className = 'mdh' + h[1].length; inlineMd(d, h[2]); el.appendChild(d); return; }
+      if (q) { const d = document.createElement('blockquote'); inlineMd(d, q[1]); el.appendChild(d); return; }
+      inlineMd(el, line);
+      if (i < lines.length - 1) el.appendChild(document.createElement('br'));
+    });
+  }
   function renderRich(el, raw) {
     el.textContent = '';
     const text = raw.replace(/⏎/g, '\n');
     const parts = text.split('```');
     parts.forEach(function (part, i) {
       if (i % 2 === 1) {                                     // inside a fence
+        const lang = /^([a-z0-9_+-]+)\n/i.exec(part);
         const pre = document.createElement('pre'), code = document.createElement('code');
-        code.textContent = part.replace(/^[a-z0-9_+-]*\n/i, '').replace(/^\n/, '');
+        if (lang) { const cap = document.createElement('div'); cap.className = 'lang'; cap.textContent = lang[1]; pre.appendChild(cap); }
+        code.textContent = part.replace(/^[a-z0-9_+-]*\n/i, '').replace(/^\n/, '').replace(/\n$/, '');
         pre.appendChild(code); el.appendChild(pre); return;
       }
-      part.split('`').forEach(function (seg, j) {
-        if (j % 2 === 1) { const c = document.createElement('code'); c.textContent = seg; el.appendChild(c); }
-        else el.appendChild(document.createTextNode(seg));
-      });
+      blockMd(el, part.replace(/^\n/, '').replace(/\n$/, ''));
     });
   }
   // PROMPTS [2026-12-02, his ask: yes/no/wait prompts that expire to "wait a moment"]
@@ -596,7 +640,7 @@
   // STALE PAGE [his report, 03:35]: a restart that ships a new page leaves an open tab on the old code, since the
   // runtime heals its link and no loss is ever seen. Every 30 s, ask the served sw.js for its VERSION; when it
   // is not this page's own, reload [the draft and outbox are in localStorage]. PAGE_VERSION moves with sw.js.
-  const PAGE_VERSION = 'etcs-chat-39';
+  const PAGE_VERSION = 'etcs-chat-40';
   setInterval(async function () {
     try {
       const t = await (await fetch('sw.js?v=' + Date.now(), { cache: 'no-store' })).text();
