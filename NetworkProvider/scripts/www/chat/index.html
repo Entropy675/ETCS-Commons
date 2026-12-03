@@ -84,6 +84,17 @@
   #view { display: flex; flex-direction: column; border-bottom: 1px solid var(--edge); }
   #view .viewbar { display: flex; gap: 6px; padding: 4px 8px; }
   #view select { background: #000; color: var(--fg); border: 1px solid #444; border-radius: 6px; }
+  /* his ask [07:03]: a bigger, touch-sized bar: tabs of at least 44px, scrolling sideways when they overflow */
+  #view .viewbar { align-items: center; padding: 6px 8px; }
+  #viewtabs { display: flex; gap: 6px; overflow-x: auto; flex: 1; scrollbar-width: none; }
+  #viewtabs button, #viewbig, #viewfull { min-height: 44px; min-width: 44px; padding: 6px 12px; font-size: 15px;
+    background: transparent; border: 1px solid #444; border-radius: 10px; white-space: nowrap; }
+  #viewtabs button.on { border-color: var(--edge); background: var(--me); }
+  #settings { padding: 12px; display: flex; flex-direction: column; gap: 10px; overflow-y: auto; }
+  #settings input { width: 100%; margin-top: 4px; padding: 8px; background: #000; color: var(--fg); border: 1px solid #444; border-radius: 6px; }
+  #settings .row { display: flex; gap: 8px; flex-wrap: wrap; }
+  #settings button { min-height: 44px; padding: 6px 12px; }
+  #settings .dim { color: var(--dim); font-size: 13px; }
   #viewframe { width: 100%; height: 38dvh; border: 0; background: #000; }
   #view.big #viewframe { height: 62dvh; }
   /* full: the app takes the whole screen [his phone: Paint's menus left too little to draw on]; ⤢ again returns */
@@ -126,10 +137,16 @@
      page's cross-origin isolation holds. The deeper form, an app running inside the chat's own runtime as a
      view in a message, is the native-interface plan. -->
 <section id="view" class="hidden">
-  <div class="viewbar"><select id="viewapp"><option value="paint">paint</option><option value="kart">kart</option>
-    <option value="golf">golf</option><option value="chess">chess</option><option value="trace">trace</option></select>
-    <button id="viewbig" type="button">⇕</button><button id="viewfull" type="button" title="the whole screen">⤢</button></div>
+  <div class="viewbar"><select id="viewapp" class="hidden"><option value="paint">paint</option><option value="kart">kart</option>
+    <option value="golf">golf</option><option value="chess">chess</option><option value="trace">trace</option><option value="settings">settings</option></select>
+    <div id="viewtabs"></div>
+    <button id="viewbig" type="button" title="taller">⇕</button><button id="viewfull" type="button" title="the whole screen">⤢</button></div>
   <iframe id="viewframe" title="ETCS app" allow="fullscreen; gamepad"></iframe>
+  <div id="settings" class="hidden">
+    <label>This room’s name, in this browser <input id="setname" maxlength="48" placeholder="as the link says"></label>
+    <div class="row"><button id="setsave" type="button">save name</button><button id="setalert" type="button">enable alerts + test buzz</button></div>
+    <div class="dim" id="setabout"></div>
+  </div>
 </section>
 <section id="signin" class="hidden">
   <div>Sign this tab in: run this on one of your loaders, then paste what it prints.</div>
@@ -148,7 +165,8 @@
   const ROOM = (QS.get('room') || 'claude').replace(/[^A-Za-z0-9_.-]/g, '');
   // the room's display name, passed in [?name=...]; the page holds no deployment's naming
   const ROOM_NAME = (QS.get('name') || '').replace(/[^\p{L}\p{N} ._\-\[\]]/gu, '').slice(0, 48);
-  function roomName() { return ROOM_NAME || ROOM; }
+  // a name saved in this browser [settings] wins over the link's
+  function roomName() { return (localStorage.getItem('etcs-chat-name:' + ROOM) || '') || ROOM_NAME || ROOM; }
   const HUB = (QS.get('hub') || location.origin.replace(/^http/, 'ws') + '/link').replace(/\/+$/, '');
   const PKI = location.origin + '/pki';
   let up = false, linked = false, next = 0, me = '', polling = false;
@@ -558,7 +576,7 @@
   // STALE PAGE [his report, 03:35]: a restart that ships a new page leaves an open tab on the old code, since the
   // runtime heals its link and no loss is ever seen. Every 30 s, ask the served sw.js for its VERSION; when it
   // is not this page's own, reload [the draft and outbox are in localStorage]. PAGE_VERSION moves with sw.js.
-  const PAGE_VERSION = 'etcs-chat-31';
+  const PAGE_VERSION = 'etcs-chat-32';
   setInterval(async function () {
     try {
       const t = await (await fetch('sw.js?v=' + Date.now(), { cache: 'no-store' })).text();
@@ -808,24 +826,51 @@
   });
 
   // EACH APP ITS LOGO [his ask]: the header button shows what the pane is on
-  const LOGOS = { paint: '🎨', kart: '🏎️', golf: '⛳', chess: '♟️', trace: '📜' };
+  const LOGOS = { paint: '🎨', kart: '🏎️', golf: '⛳', chess: '♟️', trace: '📜', settings: '⚙️' };
   function setLogo() { $('viewlogo').textContent = LOGOS[$('viewapp').value] || '▣'; }
   // what each choice loads: an app's page, or a read-only room shown by this same page [the 'trace' room:
   // an agent's session as lines, fed from its transcript]
   function viewSrc(v) { return v === 'trace' ? '/chat/?room=term&name=trace' : '/' + v + '/'; }
-  // the view: open and close, pick the app, make it taller; the frame loads on first open only
+  // THE VIEW: one choice [the hidden select holds it], shown by showView: an app in the frame, or the
+  // settings panel; the frame loads an app only when it is first shown, and keeps it while settings is open
+  function showView() {
+    const v = $('viewapp').value, settings = v === 'settings';
+    $('settings').classList.toggle('hidden', !settings);
+    $('viewframe').classList.toggle('hidden', settings);
+    if (!settings && $('viewframe').getAttribute('src') !== viewSrc(v)) $('viewframe').src = viewSrc(v);
+    if (settings) { $('setname').value = localStorage.getItem('etcs-chat-name:' + ROOM) || '';
+                    $('setabout').textContent = 'room ' + ROOM + ' · page ' + PAGE_VERSION + ' · ' + status_now(); }
+    Array.prototype.forEach.call($('viewtabs').children, function (b) { b.classList.toggle('on', b.dataset.v === v); });
+    setLogo();
+  }
+  function status_now() { return $('status').textContent || ''; }
+  Array.prototype.forEach.call($('viewapp').options, function (o) {
+    const b = document.createElement('button'); b.type = 'button'; b.dataset.v = o.value;
+    b.textContent = (LOGOS[o.value] || '▣') + ' ' + o.textContent;
+    b.addEventListener('click', function () { $('viewapp').value = o.value; $('viewapp').dispatchEvent(new Event('change')); });
+    $('viewtabs').appendChild(b);
+  });
   $('viewbtn').addEventListener('click', function () {
     const v = $('view'), opening = v.classList.contains('hidden');
     v.classList.toggle('hidden');
     $('viewbtn').classList.toggle('open', opening);
     $('viewsign').textContent = opening ? '−' : '+';
-    if (opening && !$('viewframe').getAttribute('src')) $('viewframe').src = viewSrc($('viewapp').value);
+    if (opening) showView();
     localStorage.setItem('etcs-chat-view', opening ? $('viewapp').value : '');
   });
   $('viewapp').addEventListener('change', function () {
-    setLogo();
-    $('viewframe').src = viewSrc($('viewapp').value);
+    showView();
     localStorage.setItem('etcs-chat-view', $('viewapp').value);
+  });
+  $('setsave').addEventListener('click', function () {
+    const n = $('setname').value.replace(/[^\p{L}\p{N} ._\-\[\]]/gu, '').slice(0, 48).trim();
+    if (n) localStorage.setItem('etcs-chat-name:' + ROOM, n); else localStorage.removeItem('etcs-chat-name:' + ROOM);
+    if (linked) status('linked: ' + roomName());
+  });
+  $('setalert').addEventListener('click', function () {
+    const buzz = function () { if (navigator.vibrate) navigator.vibrate([200, 100, 200]);
+      if (window.Notification && Notification.permission === 'granted') new Notification('ETCS chat', { body: 'a test alert: this is how alerts arrive' }); };
+    if (window.Notification && Notification.permission === 'default') Notification.requestPermission().then(buzz); else buzz();
   });
   $('viewbig').addEventListener('click', function () { $('view').classList.toggle('big'); });
   $('viewfull').addEventListener('click', function () { $('view').classList.toggle('full'); });
