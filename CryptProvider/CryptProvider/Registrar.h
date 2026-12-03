@@ -172,7 +172,7 @@ public:
             // a name per account: unique by its SKELETON (name_fold), the spelling shown kept; a released name
             // keeps its row, account NULL, `released` its time, and is held from other accounts kNameHold
             "CREATE TABLE IF NOT EXISTS ace_names(skeleton TEXT PRIMARY KEY, shown TEXT NOT NULL, account BLOB,"
-            " released INTEGER NOT NULL DEFAULT 0)",
+            " released INTEGER NOT NULL DEFAULT 0)",   // released != 0: held, the account kept for its own reclaim
         };
         for (const char* sql : schema)
         {
@@ -237,8 +237,10 @@ public:
             if (sk.kind != DatabaseValue::Text || sh.kind != DatabaseValue::Text) continue;
             NameRow row;
             row.shown.assign(static_cast<const char*>(sh.p), sh.n);
-            row.held = !bytes(ac, row.account);
+            bytes(ac, row.account);
+            row.released = 0;
             row.released = nm.col(3).i;
+            row.held = row.released != 0;   // the account stays on a held row, so its own account can reclaim it after a restart
             names[std::string(static_cast<const char*>(sk.p), sk.n)] = row;
         }
         names_ = std::move(names);
@@ -379,7 +381,7 @@ private:
     /*
      * A NAME AND ITS SKELETON [ruled 2026-12-03: no typosquatting]. A name is 3-24 of [a-z0-9_-], starting
      * with a letter, case folded. Its skeleton is what uniqueness is judged on: the look-alikes folded together
-     * [0->o, 1 and i->l, 3->e, 4->a, 5->s, 7->t, 8->b, 9->g, rn->m, vv->w] and '_' '-' dropped, so 'sibte',
+     * [0->o, 1 and i->l, 3->e, 4->a, 5->s, 7->t, 8 and 6->b, 9 and q->g, 2->z, u->v, rn and nn->m, vv [and uu]->w, cl->d; audit 2026-12-03] and '_' '-' dropped, so 'sibte',
      * 'Sibte', '5ibte', 'sib-te' and 'slbte' are one name. Returns the error, or "" with `shown` and `skeleton`.
      */
     static std::string name_fold(const std::string& in, std::string& shown, std::string& skeleton)
@@ -402,6 +404,8 @@ private:
                 case '0': t += 'o'; break;  case '1': case 'i': t += 'l'; break;
                 case '3': t += 'e'; break;  case '4': t += 'a'; break;  case '5': t += 's'; break;
                 case '7': t += 't'; break;  case '8': t += 'b'; break;  case '9': t += 'g'; break;
+                case '2': t += 'z'; break;  case '6': t += 'b'; break;  case 'q': t += 'g'; break;
+                case 'u': t += 'v'; break;
                 case '_': case '-': break;
                 default: t += c;
             }
@@ -409,9 +413,12 @@ private:
         for (size_t k = 0; k < t.size(); ++k)
         {
             if (k + 1 < t.size() && t[k] == 'r' && t[k + 1] == 'n') { skeleton += 'm'; ++k; }
-            else if (k + 1 < t.size() && t[k] == 'v' && t[k + 1] == 'v') { skeleton += 'w'; ++k; }
+            else if (k + 1 < t.size() && t[k] == 'n' && t[k + 1] == 'n') { skeleton += 'm'; ++k; }
+            else if (k + 1 < t.size() && t[k] == 'v' && t[k + 1] == 'v') { skeleton += 'w'; ++k; }   // also uu, uv [u folded to v]
+            else if (k + 1 < t.size() && t[k] == 'c' && t[k + 1] == 'l') { skeleton += 'd'; ++k; }
             else skeleton += t[k];
         }
+        if (skeleton.size() < 3) return "a name needs at least 3 letters that are not look-alike folds of one another or '_' '-'";
         return "";
     }
     bool account_of(const ETCS::sig::Key& key, Bytes& account) const
@@ -442,7 +449,7 @@ private:
         }
         Stmt put(*db, "INSERT OR REPLACE INTO ace_names(skeleton, shown, account, released) VALUES (?1, ?2, ?3, ?4)");
         return put && put.bind(1, DatabaseValue::text(skeleton.data(), skeleton.size())) && put.bind(2, DatabaseValue::text(row->shown.data(), row->shown.size()))
-            && put.bind(3, row->held ? DatabaseValue{} : DatabaseValue::blob(row->account.data(), 32))
+            && put.bind(3, DatabaseValue::blob(row->account.data(), 32))
             && put.bind(4, DatabaseValue::integer(row->released)) && put.step() >= 0;
     }
     // claim <name> for `account` [changing its name releases the old one into the hold]
@@ -753,9 +760,15 @@ private:
             it = it->second.until < now ? sessions_.erase(it) : std::next(it);
         if (verb == "open" && w.empty())
         {
-            // Opening costs nothing, so a full table gives way: the oldest one
-            // still waiting, else the oldest. Nobody holds the portal shut.
-            if (sessions_.size() >= kSessions) drop_oldest([](const Session&) { return true; });
+            // Opening costs nothing, so a full table gives way -- but only a WAITING session: an unauthenticated
+            // open never evicts someone signed in [audit 2026-12-03: it could]. With none waiting, refused.
+            if (sessions_.size() >= kSessions)
+            {
+                bool waiting = false;
+                for (const auto& [t, v] : sessions_) waiting = waiting || !v.signed_in;
+                if (!waiting) return "refused: the portal is full; try again in a few minutes\n";
+                drop_oldest([](const Session& v) { return !v.signed_in; });
+            }
             Bytes code{}, token{};
             if (!etcs_crypt::random_bytes(code.data(), 32) || !etcs_crypt::random_bytes(token.data(), 32))
                 return "refused: no randomness\n";
@@ -779,9 +792,16 @@ private:
                 // A word made for ANOTHER code still waiting (the page began again, or an old code was
                 // signed) is not a forgery: say so, so the member signs this page's code instead of
                 // doubting their key. It reveals only that this member signed a code that is waiting.
+                // BOUNDED [audit 2026-12-03: unbounded, it was an unauthenticated CPU drain -- one bad word cost a
+                // verify per waiting session, under the lock]: at most kOtherCodes waiting codes are tried
+                size_t tried = 0;
                 for (const auto& [t, v] : sessions_)
-                    if (!v.signed_in && v.code != code && verify(ETCS::sig::portal_statement(member, pub_, v.code), member, s))
+                {
+                    if (v.signed_in || v.code == code) continue;
+                    if (++tried > kOtherCodes) break;
+                    if (verify(ETCS::sig::portal_statement(member, pub_, v.code), member, s))
                         return "refused: that line was made for another code -- run the loader again with the code this page shows\n";
+                }
                 return "refused: the word does not verify\n";
             }
             if (!current_member(member)) return "refused: that key is not a current member of any account\n";
@@ -1019,7 +1039,7 @@ private:
     std::map<Bytes, Sealed>             sealed_;       // by row name
     std::map<std::string, Session>      sessions_;     // by token, hex
     std::chrono::seconds                life_{ 900 };
-    static constexpr size_t             kSessions = 1024, kPerMember = 8, kIssued = 4096;
+    static constexpr size_t             kSessions = 1024, kPerMember = 8, kIssued = 4096, kOtherCodes = 4;
     static constexpr std::chrono::seconds kWaiting{ 300 };  // a session not yet signed in
     std::map<Bytes, Row>                members_;   // by the secret's BLAKE2b of the key
     std::map<std::string, NameRow>      names_;     // by skeleton [name_fold]
