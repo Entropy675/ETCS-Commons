@@ -41,7 +41,9 @@
   #signin code { display: block; padding: 6px; margin: 6px 0; background: #000; word-break: break-all; font-size: 12px; user-select: all; }
   #signin textarea { width: 100%; height: 4em; background: #000; color: var(--fg); border: 1px solid #444; font: 12px ui-monospace, monospace; }
   #signin .row { display: flex; gap: 8px; margin-top: 6px; }
-  #log { flex: 1; overflow-y: auto; padding: 8px 12px; display: flex; flex-direction: column; gap: 6px; }
+  /* min-height: 0 lets the list shrink inside the flex column and be the one that scrolls; without it
+     the whole page grew and scrolled, and following new lines watched the wrong element [his phone] */
+  #log { flex: 1; min-height: 0; overflow-y: auto; padding: 8px 12px; display: flex; flex-direction: column; gap: 6px; }
   .line { max-width: 85%; padding: 6px 10px; border-radius: 10px; background: var(--them); align-self: flex-start; white-space: pre-wrap; word-break: break-word; }
   .line.me { background: var(--me); align-self: flex-end; }
   .line .who { display: block; font-size: 11px; color: var(--dim); }
@@ -184,10 +186,13 @@
     status('linking to ' + ROOM + '…');
     setInterval(poll, 1000);
   }
+  // STICKY: follow new lines while the reader is within a thumb of the bottom; measured before a line lands
+  function nearEnd() { const log = $('log'); return log.scrollTop + log.clientHeight >= log.scrollHeight - 80; }
+  function toEnd() { const log = $('log'); log.scrollTop = log.scrollHeight; }
   // the open steps block, if the last thing shown was a step of the same author
   let steps = null;
   function showStep(seqNo, author, text) {
-    const log = $('log'), atEnd = log.scrollTop + log.clientHeight >= log.scrollHeight - 8;
+    const log = $('log'), atEnd = nearEnd();
     if (!steps || steps.author !== author) {
       const d = document.createElement('details');
       d.className = 'steps';
@@ -202,7 +207,7 @@
     steps.ol.appendChild(li);
     steps.n += 1;
     steps.sum.textContent = author + ' · ' + steps.n + (steps.n === 1 ? ' step: ' : ' steps: ') + text;
-    if (atEnd) log.scrollTop = log.scrollHeight;
+    if (atEnd) toEnd();
   }
   // the last bubble shown, so a continuation chunk ("⋯ ...") can join it
   let lastBubble = null;
@@ -228,7 +233,7 @@
       prior.body.textContent += ' ' + text.slice(2);
       prior.who.textContent = author + ' #' + prior.first + '-' + seqNo + (prior.at ? '  ' + prior.at : '');
       const log = $('log');
-      if (log.scrollTop + log.clientHeight >= log.scrollHeight - 40) log.scrollTop = log.scrollHeight;
+      if (nearEnd()) toEnd();
       return;
     }
     steps = null;                       // a normal line closes the block
@@ -245,9 +250,9 @@
     el.appendChild(who); el.appendChild(body);
     lastBubble = { author: author, body: body, who: who, first: seqNo, at: tm.at };
     lastByAuthor[author] = lastBubble;
-    const log = $('log'), atEnd = log.scrollTop + log.clientHeight >= log.scrollHeight - 8;
+    const log = $('log'), atEnd = nearEnd();
     log.appendChild(el);
-    if (atEnd) log.scrollTop = log.scrollHeight;
+    if (atEnd) toEnd();
   }
   let whoAmI = '';
   // THE KEYS THIS BROWSER HAS BEEN CREDITED AS: an unsigned tab gets a new key on every reload, so
@@ -300,9 +305,22 @@
   $('text').addEventListener('focus', function () {
     setTimeout(function () { $('text').scrollIntoView({ block: 'end', behavior: 'smooth' }); }, 300);
   });
-  if (window.visualViewport) window.visualViewport.addEventListener('resize', function () {
+  // SIZE FROM THE VISIBLE AREA [Firefox on Android does not resize the layout for the keyboard, his
+  // phone, 2026-12-02]: the page takes visualViewport's height, so the input bar sits above the keyboard
+  // in any browser; the dvh rule and the viewport hint stay for those that honour them
+  function fitViewport() {
+    const vv = window.visualViewport;
+    if (!vv) return;
+    document.body.style.height = vv.height + 'px';
+    document.documentElement.style.height = vv.height + 'px';
+    window.scrollTo(0, 0);
     if (document.activeElement === $('text')) $('text').scrollIntoView({ block: 'end' });
-  });
+  }
+  if (window.visualViewport) {
+    window.visualViewport.addEventListener('resize', fitViewport);
+    window.visualViewport.addEventListener('scroll', fitViewport);
+    fitViewport();
+  }
   $('text').addEventListener('input', function () { localStorage.setItem(DRAFT, $('text').value); });
   function loadOutbox() { try { return JSON.parse(localStorage.getItem(OUTBOX) || '[]'); } catch (e) { return []; } }
   function saveOutbox(q) { localStorage.setItem(OUTBOX, JSON.stringify(q)); }
@@ -366,6 +384,7 @@
     q.push({ lines: chunksOf(t), sent: 0, first: '' });
     saveOutbox(q);                        // saved before the box is cleared
     $('text').value = ''; localStorage.removeItem(DRAFT);
+    toEnd();                              // what you send, you see
     flushOutbox();
   });
 
