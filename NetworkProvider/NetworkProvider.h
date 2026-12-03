@@ -1074,6 +1074,14 @@ DEFINE_WORK_FUNC(BlobStore, MaxBytes) { (void)ctx; uint64_t n = 0; data >> n; co
 DEFINE_WORK_FUNC(BlobStore, Request)  { (void)ctx; self.Request(data); }
 DEFINE_WORK_FUNC(BlobStore, Filter)   { (void)ctx; self.Accepts(data); }
 DEFINE_WORK_FUNC(BlobStore, Delete)   { (void)ctx; (void)data; self.Delete(); }
+// ── LedgerFeed (LedgerFeed.h) ──────────────────────────────────────────────
+DEFINE_WORK_FUNC(LedgerFeed, Ledger)  { (void)ctx; ETCS::RID r = 0; data >> r; const bool ok = self.Ledger(r); data.reset(); data << ok; }
+DEFINE_WORK_FUNC(LedgerFeed, Mount)   { (void)ctx; std::string s; data >> s; const bool ok = self.Mount(s); data.reset(); data << ok; }
+// Prefix <the rest of the line>: spaces kept [an alert's prefix is '‼ ']
+DEFINE_WORK_FUNC(LedgerFeed, Prefix)  { (void)ctx; std::string v = data.restAsString(); if (!v.empty() && v[0] == ' ') v.erase(0, 1); const bool ok = self.Prefix(v); data.reset(); data << ok; }
+DEFINE_WORK_FUNC(LedgerFeed, Request) { (void)ctx; self.Request(data); }
+DEFINE_WORK_FUNC(LedgerFeed, Filter)  { (void)ctx; self.Accepts(data); }
+DEFINE_WORK_FUNC(LedgerFeed, Delete)  { (void)ctx; (void)data; self.Delete(); }
 
 // ── Mailbox (Mailbox.h) ────────────────────────────────────────────────────
 // Create <record> <me> -- read that Record's lines as me's mail, from its head now on.
