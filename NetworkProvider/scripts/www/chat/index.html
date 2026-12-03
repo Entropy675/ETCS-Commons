@@ -202,8 +202,17 @@
     steps.sum.textContent = author + ' · ' + steps.n + (steps.n === 1 ? ' step: ' : ' steps: ') + text;
     if (atEnd) log.scrollTop = log.scrollHeight;
   }
+  // the last bubble shown, so a continuation chunk ("⋯ ...") can join it
+  let lastBubble = null;
   function show(seqNo, author, text) {
-    if (text.slice(0, 2) === '· ') return showStep(seqNo, author, text.slice(2));
+    if (text.slice(0, 2) === '· ') { lastBubble = null; return showStep(seqNo, author, text.slice(2)); }
+    if (text.slice(0, 2) === '⋯ ' && lastBubble && lastBubble.author === author) {
+      lastBubble.body.textContent += ' ' + text.slice(2);
+      lastBubble.who.textContent = author + ' #' + lastBubble.first + '-' + seqNo;
+      const log = $('log');
+      if (log.scrollTop + log.clientHeight >= log.scrollHeight - 40) log.scrollTop = log.scrollHeight;
+      return;
+    }
     steps = null;                       // a normal line closes the block
     const el = document.createElement('div');
     const mine = author.charAt(1) === ':' && (author === whoAmI || mineBefore.has(author));
@@ -211,7 +220,10 @@
     const who = document.createElement('span');
     who.className = 'who' + (author.slice(0, 2) === 'd:' ? ' d' : '');
     who.textContent = author + ' #' + seqNo;
-    el.appendChild(who); el.appendChild(document.createTextNode(text));
+    const body = document.createElement('span');
+    body.textContent = text.slice(0, 2) === '⋯ ' ? text.slice(2) : text;
+    el.appendChild(who); el.appendChild(body);
+    lastBubble = { author: author, body: body, who: who, first: seqNo };
     const log = $('log'), atEnd = log.scrollTop + log.clientHeight >= log.scrollHeight - 8;
     log.appendChild(el);
     if (atEnd) log.scrollTop = log.scrollHeight;
@@ -260,8 +272,31 @@
     const t = $('text').value.replace(/\n/g, ' ').trim();
     if (!t) return;
     $('text').value = '';
-    const n = await call('pair', 'Append', t);
-    if (!n) { status('not appended: the keeper refused it, or the link is down', true); return; }
+    // CHUNKS THAT FIT ONE ANSWER [Since holds ~159 bytes with the author in front]: split at spaces, or
+    // on a character boundary for a long word; every chunk after the first starts "⋯ " and joins the
+    // first on every screen [show]; the keeper still marks any line too long as a backstop
+    const enc = new TextEncoder(), LIMIT = 120;
+    const chunks = [];
+    let cur = '';
+    for (const w of t.split(' ')) {
+      const tryIt = cur ? cur + ' ' + w : w;
+      if (enc.encode(tryIt).length <= LIMIT) { cur = tryIt; continue; }
+      if (cur) chunks.push(cur);
+      let rest = w;
+      while (enc.encode(rest).length > LIMIT) {
+        let cut = 0, bytes = 0;
+        for (const ch of rest) { const b = enc.encode(ch).length; if (bytes + b > LIMIT) break; bytes += b; cut += ch.length; }
+        chunks.push(rest.slice(0, cut)); rest = rest.slice(cut);
+      }
+      cur = rest;
+    }
+    if (cur) chunks.push(cur);
+    let n = null;
+    for (let i = 0; i < chunks.length; i++) {
+      const got = await call('pair', 'Append', (i ? '⋯ ' : '') + chunks[i]);
+      if (!got) { status('not appended: the keeper refused it, or the link is down', true); return; }
+      if (i === 0) n = got;
+    }
     // What this tab is credited as is what the keeper wrote on its first line.
     const back = await call('pair', 'Since', n.trim());
     const first = back && back.split('\n')[1];
