@@ -49,6 +49,15 @@
   button { padding: 8px 12px; background: var(--edge); color: var(--fg); border: 0; border-radius: 8px; font: inherit; }
   button:disabled { opacity: 0.4; }
   .hidden { display: none !important; }
+  /* WORK IN PROGRESS: consecutive step lines ("· ...") from one author fold into one block that
+     expands into the steps; a normal line from anyone closes it [2026-12-02] */
+  details.steps { max-width: 85%; align-self: flex-start; background: var(--them); border-radius: 10px;
+                  border-left: 3px solid var(--edge); padding: 4px 10px; font-size: 13px; color: var(--dim); }
+  details.steps summary { cursor: pointer; list-style: none; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+  details.steps summary::before { content: "▸ "; }
+  details.steps[open] summary::before { content: "▾ "; }
+  details.steps ol { margin: 4px 0 2px 0; padding-left: 20px; }
+  details.steps li { white-space: pre-wrap; word-break: break-word; margin: 2px 0; }
 </style>
 </head>
 <body>
@@ -173,7 +182,29 @@
     status('linking to ' + ROOM + '…');
     setInterval(poll, 1000);
   }
+  // the open steps block, if the last thing shown was a step of the same author
+  let steps = null;
+  function showStep(seqNo, author, text) {
+    const log = $('log'), atEnd = log.scrollTop + log.clientHeight >= log.scrollHeight - 8;
+    if (!steps || steps.author !== author) {
+      const d = document.createElement('details');
+      d.className = 'steps';
+      const sum = document.createElement('summary');
+      const ol = document.createElement('ol');
+      d.appendChild(sum); d.appendChild(ol);
+      log.appendChild(d);
+      steps = { author: author, el: d, sum: sum, ol: ol, n: 0 };
+    }
+    const li = document.createElement('li');
+    li.textContent = text; li.title = author + ' #' + seqNo;
+    steps.ol.appendChild(li);
+    steps.n += 1;
+    steps.sum.textContent = author + ' · ' + steps.n + (steps.n === 1 ? ' step: ' : ' steps: ') + text;
+    if (atEnd) log.scrollTop = log.scrollHeight;
+  }
   function show(seqNo, author, text) {
+    if (text.slice(0, 2) === '· ') return showStep(seqNo, author, text.slice(2));
+    steps = null;                       // a normal line closes the block
     const el = document.createElement('div');
     const mine = author.charAt(1) === ':' && author === whoAmI;
     el.className = 'line' + (mine ? ' me' : '');
