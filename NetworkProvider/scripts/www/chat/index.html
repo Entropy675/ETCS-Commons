@@ -645,7 +645,7 @@
   // STALE PAGE [his report, 03:35]: a restart that ships a new page leaves an open tab on the old code, since the
   // runtime heals its link and no loss is ever seen. Every 30 s, ask the served sw.js for its VERSION; when it
   // is not this page's own, reload [the draft and outbox are in localStorage]. PAGE_VERSION moves with sw.js.
-  const PAGE_VERSION = 'etcs-chat-42';
+  const PAGE_VERSION = 'etcs-chat-43';
   setInterval(async function () {
     try {
       const t = await (await fetch('sw.js?v=' + Date.now(), { cache: 'no-store' })).text();
@@ -671,7 +671,7 @@
   // OLDER LINES, on scrolling to the top: drained from `oldest - TAIL` up to `oldest`, rendered off to the side
   // with the render state saved [so new lines still join the right bubbles], then put before what is shown,
   // the scroll shifted by what was added so the view does not jump
-  const TAIL = 150;
+  const TAIL = 40;     // a short first load, older pages of 40 by scrolling [his, 09:08]
   let started = false, oldest = 0, loadingOld = false;
   async function loadOlder() {
     if (loadingOld || oldest <= 0 || !linked) return;
