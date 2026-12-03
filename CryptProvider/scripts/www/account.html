@@ -72,6 +72,9 @@
       <p>On a loader of your account, run:</p>
       <pre id="portal-cmd"></pre>
       <p class="dim">It prints one line. Paste it here.</p>
+      <p>Or, from a device already signed in to your account: open its account page and approve this one with
+         this link [or code]. Check that it shows <b id="check"></b> before approving.</p>
+      <div class="row"><input type="text" id="approvelink" readonly><button id="copylink" type="button">Copy</button></div>
       <div class="row"><input type="text" id="word" placeholder="<key> <signature>" autocomplete="off" spellcheck="false">
         <button id="signin">Sign in</button></div>
     </div>
@@ -87,6 +90,12 @@
     </table>
     <p class="dim">A retired key keeps the certificate it holds until its epoch ends, and is never registered again.
        A key that moves here while it holds a registration arrives at its next one, when its loader next updates.</p>
+
+    <h1>Approve a device</h1>
+    <p>On the new device, press Begin; paste the link or code it shows here. Approve only if the check matches
+       what that device shows: someone else’s code would sign <i>them</i> in as you.</p>
+    <div class="row"><input type="text" id="approvecode" placeholder="link or code from the new device" autocomplete="off" spellcheck="false">
+      <span>check: <b id="approvecheck">—</b></span><button id="approve">Approve</button></div>
 
     <h1>Add a device</h1>
     <p>On the new device, run:</p>
@@ -123,6 +132,7 @@
     if (registrar.length !== 64 || refused(opened)) { $("begin").disabled = false; return say(refused(opened) ? opened : registrar, "bad"); }
     [code, token] = opened.split(" ");
     $("portal-cmd").textContent = "etcs --portal " + registrar + " " + code;
+    showWaitingLink();
     $("waiting").hidden = false; $("word").value = ""; $("word").focus();
     say("Waiting for a loader of your account.");
     clearInterval(poll);
@@ -143,6 +153,24 @@
     if (refused(s)) return say(s, "bad");
     state();
   }
+
+  // APPROVE BY LINK [identity step 5]: a waiting page offers its code as a link; a signed-in page approves it.
+  // The check [the code's first 6 hex, shown on both] is what stops approving a code someone else showed you.
+  function codeFrom(t) { const m = /([0-9a-f]{64})/.exec((t || "").toLowerCase()); return m ? m[1] : ""; }
+  function showWaitingLink() {
+    $("approvelink").value = location.origin + location.pathname + "#approve=" + code;
+    $("check").textContent = code.slice(0, 6);
+  }
+  $("copylink").addEventListener("click", () => { $("approvelink").select(); navigator.clipboard && navigator.clipboard.writeText($("approvelink").value); });
+  $("approvecode").addEventListener("input", () => { const c = codeFrom($("approvecode").value); $("approvecheck").textContent = c ? c.slice(0, 6) : "—"; });
+  $("approve").addEventListener("click", async () => {
+    const c = codeFrom($("approvecode").value);
+    if (!c) return say("That is not a code or a link with one.", "bad");
+    const s2 = await ask("portal/approve", token + " " + c);
+    if (refused(s2)) return say(s2, "bad");
+    $("approvecode").value = ""; $("approvecheck").textContent = "—";
+    say("Approved: the new device signs in by itself.", "ok");
+  });
 
   async function signedIn(key) {
     clearInterval(poll);

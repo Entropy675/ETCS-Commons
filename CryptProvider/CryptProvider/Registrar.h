@@ -849,6 +849,26 @@ private:
             x.label = w[1];
             return "labelled\n";
         }
+        // approve <code>: a signed-in session vouches for a NEW device's waiting portal [its page shows the code
+        // as a QR or link]: that portal signs in as this session's member, with no loader word. The phishing
+        // shape [being shown someone else's code] is met on the pages: both show the code's first 6 hex as a
+        // check to compare before approving. Only a code still waiting; the member's session cap holds.
+        if (verb == "approve" && w.size() == 2)
+        {
+            ETCS::sig::Key code{};
+            if (!etcs_crypt::unhex(w[1], code.data(), 32)) return "refused: not a code\n";
+            Session* y = nullptr;
+            for (auto& [t, v] : sessions_) if (!v.signed_in && v.code == code) y = &v;
+            if (!y) return "refused: no portal is waiting on that code\n";
+            const Clock::time_point t0 = Clock::now();
+            size_t held = 0;
+            for (const auto& [t, v] : sessions_) held += v.signed_in && v.member == x.member;
+            const ETCS::sig::Key member = x.member;
+            if (held >= kPerMember) drop_oldest([&](const Session& v) { return v.signed_in && v.member == member; });
+            y->member = member; y->signed_in = true; y->until = t0 + life_; y->since = t0;
+            ETCS_LOG("Registrar", "a portal session was approved by another session of its account");
+            return "approved\n";
+        }
         // name <name>: this account's name [claimed, or changed]; unname: released
         if ((verb == "name" && w.size() == 2) || (verb == "unname" && w.size() == 1))
         {
