@@ -169,6 +169,10 @@ public:
             " retired INTEGER NOT NULL DEFAULT 0, epoch BLOB, next BLOB)",
             "CREATE TABLE IF NOT EXISTS ace_epochs(epoch BLOB PRIMARY KEY, seen INTEGER NOT NULL)",
             "CREATE TABLE IF NOT EXISTS ace_sealed(member BLOB PRIMARY KEY, sealed BLOB NOT NULL)",
+            // a name per account: unique by its SKELETON (name_fold), the spelling shown kept; a released name
+            // keeps its row, account NULL, `released` its time, and is held from other accounts kNameHold
+            "CREATE TABLE IF NOT EXISTS ace_names(skeleton TEXT PRIMARY KEY, shown TEXT NOT NULL, account BLOB,"
+            " released INTEGER NOT NULL DEFAULT 0)",
         };
         for (const char* sql : schema)
         {
@@ -225,6 +229,19 @@ public:
             sealed[mb] = sv;
         }
         sealed_ = std::move(sealed);
+        std::map<std::string, NameRow> names;
+        Stmt nm(*db, "SELECT skeleton, shown, account, released FROM ace_names");
+        for (int r; nm && (r = nm.step()) == 1; )
+        {
+            const DatabaseValue sk = nm.col(0), sh = nm.col(1), ac = nm.col(2);
+            if (sk.kind != DatabaseValue::Text || sh.kind != DatabaseValue::Text) continue;
+            NameRow row;
+            row.shown.assign(static_cast<const char*>(sh.p), sh.n);
+            row.held = !bytes(ac, row.account);
+            row.released = nm.col(3).i;
+            names[std::string(static_cast<const char*>(sk.p), sk.n)] = row;
+        }
+        names_ = std::move(names);
         std::vector<Bytes> given;
         Stmt ep(*db, "SELECT epoch FROM ace_epochs ORDER BY seen");
         for (int r; ep && (r = ep.step()) == 1; )
@@ -326,7 +343,7 @@ public:
         if (seg.size() == 2 && seg[1] == "registrar") return inline_answer(io, key_hex_);
         if (seg.size() == 2 && seg[1] == "chain") return by_reference(io, chain_hex_);
         const bool portal = seg.size() == 3 && seg[1] == "portal";
-        if (!portal && (seg.size() < 2 || (seg[1] != "register" && seg[1] != "admit" && seg[1] != "retire")))
+        if (!portal && (seg.size() < 2 || (seg[1] != "register" && seg[1] != "admit" && seg[1] != "retire" && seg[1] != "whois")))
             return inline_answer(io, "no such path\n");
         if (!req.posted() || (!portal && seg.size() != 2))
             return inline_answer(io, "refused: a word is POSTed to " + mount_ + "/" + seg[1] + ", as the loader said it\n");
@@ -345,6 +362,7 @@ public:
             req.reply = registered(w[0], w[1], w[2], w[3]);
             return by_reference(io, req.reply);
         }
+        if (seg[1] == "whois" && w.size() == 1) return inline_answer(io, whois(w[0]));
         if (seg[1] == "admit" && w.size() == 4) return inline_answer(io, admitted(w[2], w[0], w[3], w[1]));
         if (seg[1] == "retire" && w.size() == 3) return inline_answer(io, retired(w[1], w[0], w[2]));
         inline_answer(io, "refused: not the words " + seg[1] + " takes\n");
@@ -354,6 +372,139 @@ private:
     using Bytes = std::array<uint8_t, 32>;
     // `epoch` is the last it was registered in; `next`, an account it moves to at its next.
     struct Row { Bytes account{}; bool retired = false; Bytes epoch{}; Bytes next{}; };
+    // an account's name: `held` once released [no account], until `released` + kNameHold
+    struct NameRow { std::string shown; Bytes account{}; bool held = false; int64_t released = 0; };
+    static constexpr int64_t kNameHold = 30 * 24 * 3600;
+
+    /*
+     * A NAME AND ITS SKELETON [ruled 2026-12-03: no typosquatting]. A name is 3-24 of [a-z0-9_-], starting
+     * with a letter, case folded. Its skeleton is what uniqueness is judged on: the look-alikes folded together
+     * [0->o, 1 and i->l, 3->e, 4->a, 5->s, 7->t, 8->b, 9->g, rn->m, vv->w] and '_' '-' dropped, so 'sibte',
+     * 'Sibte', '5ibte', 'sib-te' and 'slbte' are one name. Returns the error, or "" with `shown` and `skeleton`.
+     */
+    static std::string name_fold(const std::string& in, std::string& shown, std::string& skeleton)
+    {
+        shown.clear(); skeleton.clear();
+        if (in.size() < 3 || in.size() > 24) return "a name is 3 to 24 characters";
+        for (char c : in)
+        {
+            const char l = (c >= 'A' && c <= 'Z') ? char(c - 'A' + 'a') : c;
+            if (!((l >= 'a' && l <= 'z') || (l >= '0' && l <= '9') || l == '_' || l == '-'))
+                return "a name is letters, digits, '_' and '-' only";
+            shown += l;
+        }
+        if (shown[0] < 'a' || shown[0] > 'z') return "a name starts with a letter";
+        std::string t;
+        for (char c : shown)
+        {
+            switch (c)
+            {
+                case '0': t += 'o'; break;  case '1': case 'i': t += 'l'; break;
+                case '3': t += 'e'; break;  case '4': t += 'a'; break;  case '5': t += 's'; break;
+                case '7': t += 't'; break;  case '8': t += 'b'; break;  case '9': t += 'g'; break;
+                case '_': case '-': break;
+                default: t += c;
+            }
+        }
+        for (size_t k = 0; k < t.size(); ++k)
+        {
+            if (k + 1 < t.size() && t[k] == 'r' && t[k + 1] == 'n') { skeleton += 'm'; ++k; }
+            else if (k + 1 < t.size() && t[k] == 'v' && t[k + 1] == 'v') { skeleton += 'w'; ++k; }
+            else skeleton += t[k];
+        }
+        return "";
+    }
+    bool account_of(const ETCS::sig::Key& key, Bytes& account) const
+    {
+        Bytes idx{};
+        if (!derive("ETCSMEM1", key, idx.data())) return false;
+        const auto it = members_.find(idx);
+        if (it == members_.end() || it->second.retired) return false;
+        account = it->second.account;
+        return true;
+    }
+    static int64_t unix_now() { return static_cast<int64_t>(std::time(nullptr)); }
+    // the name an account holds now, its skeleton and shown spelling; false if none
+    bool name_of(const Bytes& account, std::string& skeleton, std::string& shown) const
+    {
+        for (const auto& [sk, r] : names_) if (!r.held && r.account == account) { skeleton = sk; shown = r.shown; return true; }
+        return false;
+    }
+    // write one name row through [or delete it]; false if the database refused
+    bool keep_name(const std::string& skeleton, const NameRow* row)
+    {
+        ETCS::Held<Database_> db = ETCS::resolve_held<Database_>("Database", db_);
+        if (!db) return false;
+        if (!row)
+        {
+            Stmt del(*db, "DELETE FROM ace_names WHERE skeleton = ?1");
+            return del && del.bind(1, DatabaseValue::text(skeleton.data(), skeleton.size())) && del.step() >= 0;
+        }
+        Stmt put(*db, "INSERT OR REPLACE INTO ace_names(skeleton, shown, account, released) VALUES (?1, ?2, ?3, ?4)");
+        return put && put.bind(1, DatabaseValue::text(skeleton.data(), skeleton.size())) && put.bind(2, DatabaseValue::text(row->shown.data(), row->shown.size()))
+            && put.bind(3, row->held ? DatabaseValue{} : DatabaseValue::blob(row->account.data(), 32))
+            && put.bind(4, DatabaseValue::integer(row->released)) && put.step() >= 0;
+    }
+    // claim <name> for `account` [changing its name releases the old one into the hold]
+    std::string claim_name(const Bytes& account, const std::string& wanted)
+    {
+        std::string shown, sk;
+        const std::string why = name_fold(wanted, shown, sk);
+        if (!why.empty()) return "refused: " + why + "\n";
+        const int64_t now = unix_now();
+        const auto it = names_.find(sk);
+        if (it != names_.end())
+        {
+            const NameRow& r = it->second;
+            if (!r.held && r.account != account) return "refused: that name, or one that looks like it, is taken\n";
+            if (r.held && r.account != account && now < r.released + kNameHold)
+                return "refused: that name was released recently and is held for its last account until "
+                       + std::to_string(r.released + kNameHold) + "\n";
+        }
+        std::string old_sk, old_shown;
+        const bool had = name_of(account, old_sk, old_shown);
+        if (had && old_sk == sk && old_shown == shown) return "named " + shown + "\n";
+        NameRow mine; mine.shown = shown; mine.account = account;
+        if (had && old_sk != sk)
+        {
+            NameRow rel = names_[old_sk]; rel.held = true; rel.released = now;
+            if (!keep_name(old_sk, &rel)) return "refused: the name could not be kept\n";
+            names_[old_sk] = rel;
+        }
+        if (!keep_name(sk, &mine)) return "refused: the name could not be kept\n";
+        names_[sk] = mine;
+        ETCS_LOG("Registrar", "an account took a name");
+        return "named " + shown + "\n";
+    }
+    std::string release_name(const Bytes& account)
+    {
+        std::string sk, shown;
+        if (!name_of(account, sk, shown)) return "refused: this account holds no name\n";
+        NameRow rel = names_[sk]; rel.held = true; rel.released = unix_now();
+        if (!keep_name(sk, &rel)) return "refused: the name could not be kept\n";
+        names_[sk] = rel;
+        return "released " + shown + "\n";
+    }
+    // whois <name | key hex>: a key's account's name, or whether a name is free
+    std::string whois(const std::string& q)
+    {
+        ETCS::sig::Key key{};
+        if (q.size() == 64 && etcs_crypt::unhex(q, key.data(), 32))
+        {
+            Bytes account{};
+            if (!account_of(key, account)) return "refused: that key is not a current member\n";
+            std::string sk, shown;
+            return name_of(account, sk, shown) ? "name " + shown + "\n" : std::string("no name\n");
+        }
+        std::string shown, sk;
+        const std::string why = name_fold(q, shown, sk);
+        if (!why.empty()) return "refused: " + why + "\n";
+        const auto it = names_.find(sk);
+        if (it == names_.end()) return "free\n";
+        if (!it->second.held) return "taken\n";
+        return unix_now() < it->second.released + kNameHold ? "held until " + std::to_string(it->second.released + kNameHold) + "\n"
+                                                             : std::string("free\n");
+    }
     using Sealed = std::array<uint8_t, 16 + 32>;           // a key under the secret's seal: mac, then the key
     using Clock = std::chrono::steady_clock;
     // since: when it signed in; label: what its device calls itself (portal/label), one word
@@ -698,6 +849,13 @@ private:
             x.label = w[1];
             return "labelled\n";
         }
+        // name <name>: this account's name [claimed, or changed]; unname: released
+        if ((verb == "name" && w.size() == 2) || (verb == "unname" && w.size() == 1))
+        {
+            Bytes account{};
+            if (!account_of(x.member, account)) return "refused: the session's member holds no account\n";
+            return verb == "name" ? claim_name(account, w[1]) : release_name(account);
+        }
         if (verb == "lend" && w.size() == 3) return lend(x.member, w[1], w[2]);
         if (verb == "retire" && w.size() == 2)
         {
@@ -844,6 +1002,7 @@ private:
     static constexpr size_t             kSessions = 1024, kPerMember = 8, kIssued = 4096;
     static constexpr std::chrono::seconds kWaiting{ 300 };  // a session not yet signed in
     std::map<Bytes, Row>                members_;   // by the secret's BLAKE2b of the key
+    std::map<std::string, NameRow>      names_;     // by skeleton [name_fold]
     std::map<Bytes, size_t>             current_;   // per account, its members not retired
     std::map<std::string, std::string>  issued_;    // answers already made, by their words; emptied when full
 };
