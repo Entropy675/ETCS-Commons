@@ -49,7 +49,7 @@ ETCS_TAG_BLOCK_BASIC(FileHtmlPage,
     EnsureFallback, Resolve, ListPaths, Delete
 )
 
-// TarpitNode — a self-registering Filter_ + gate-level consumer. See
+// TarpitNode — a self-registering filter (Gate_::Accepts) + gate-level consumer. See
 // TarpitNode.h's own top comment for why this is a standalone type rather
 // than special-cased logic in HttpServer/ConnectionManager.
 ETCS_TAG_BLOCK_BASIC(TarpitNode,

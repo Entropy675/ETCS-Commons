@@ -244,6 +244,9 @@ public:
         return true;
     }
 
+    // Ephemeral: has it moved since its first state. Idle is the first state.
+    bool IsActiveConcrete() const override { return state_ != State::Idle; }
+
     State GetState() const { return state_; }
 
 private:

@@ -199,9 +199,9 @@ inline std::string ChessOpEvent::operator()()
 // and only DELEGATES the position to CChess.
 //
 // Bases: EphemeralBase (resettable, with a real notion of being finished),
-// DeletableBase (destroyed on demand), FilterBase (decides which request paths
-// are its own). Still NOT Gate_/Switchable_: no open/closed axis of its own --
-// that belongs to the server in front of it.
+// LifecycleBase (destroyed on demand), GateBase (decides which request paths
+// are its own: Accepts). It has no open/closed axis of its own -- that belongs
+// to the server in front of it -- so its skin stands open (see OpenConcrete).
 //
 // Identity is a client-generated TOKEN carried in the path, not a connection:
 // this server answers Connection: close, so a SocketConnectionState is minted
@@ -215,8 +215,8 @@ inline std::string ChessOpEvent::operator()()
 // would spend, and the first legal move for a side is exactly that.
 class ChessGame :
     public EphemeralBase<ChessGame>,
-    public DeletableBase<ChessGame>,
-    public FilterBase<ChessGame>
+    public LifecycleBase<ChessGame>,
+    public GateBase<ChessGame>
 {
     friend struct ChessStream;  // the only caller of the *Locked bodies
     friend class  ChessLobby;   // holds an edge to this match
@@ -243,7 +243,7 @@ public:
     std::string Leave(const std::string& tok)          { return op(Kind::Leave, "", tok); }
     std::string KeyVerb(const std::string& k = "")     { return op(Kind::Key, k); }
 
-    // ── EphemeralBase / DeletableBase ─────────────────────────────────────
+    // ── EphemeralBase / LifecycleBase ─────────────────────────────────────
     bool ResetConcrete() { return op(Kind::Reset) != "BUSY"; }
 
     // Reads the CACHED terminal flag rather than recomputing. Two reasons, the
@@ -265,7 +265,16 @@ public:
         return true;
     }
 
-    // ── FilterBase ────────────────────────────────────────────────────────
+    // ── GateBase: the skin's standing state ───────────────────────────────
+    // What FilterBase was is Gate's Accepts now, so this type claims the skin.
+    // It judges crossings and has no open/closed axis of its own -- that
+    // belongs to the server in front of it -- so its skin stands open for as
+    // long as it exists and refuses to be closed.
+    bool OpenConcrete(const ETCS::Buffer&) { return true; }
+    bool CloseConcrete()                   { return false; }
+    bool IsOpenConcrete() const            { return true; }
+
+    // ── GateBase: Accepts ─────────────────────────────────────────────────
     // Deliberately NOT routed through the stream. It reads only match_key_, and
     // is called from route dispatch on a pool thread for EVERY request -- a
     // round trip here would serialize path matching behind game logic for paths
@@ -274,7 +283,7 @@ public:
     // The tradeoff: match_key_ must be treated as set-once (Key at setup, not
     // mid-game). If it ever needs to change at runtime, this becomes an event.
     //
-    // Filter_'s contract is "empty io means declined", so a decline MUST clear
+    // The route dispatch reads an empty io as declined, so a decline MUST clear
     // the buffer -- returning false while leaving the descriptor in place reads
     // to the caller as an acceptance whose key happens to be the descriptor,
     // which silently accepts every crossing.

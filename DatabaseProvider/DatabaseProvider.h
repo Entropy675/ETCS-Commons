@@ -19,7 +19,7 @@ DEFINE_WORK_FUNC_TYPED(LocalDatabase, Connect, (std::string, path))
     (void)ctx;
     ETCS_LOG("Connect", "Opening SQLite database at: " << path);
     ETCS::Buffer pathBuf(path);
-    self.CreateConnection(pathBuf);
+    self.Open(pathBuf);          // the connection is the skin (Gate)
 }
 
 DEFINE_WORK_FUNC(LocalDatabase, InitializeSchema)
@@ -37,7 +37,7 @@ DEFINE_WORK_FUNC(LocalDatabase, Disconnect)
 {
     (void)data; (void)ctx;
     ETCS_LOG("Disconnect", "Closing database connection.");
-    self.CloseConnection();
+    self.Close();                // Gate
 }
 
 DEFINE_WORK_FUNC(LocalDatabase, ExecuteRaw)

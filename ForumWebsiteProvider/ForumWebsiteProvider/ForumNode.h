@@ -36,8 +36,8 @@
 // compensation is that a missing database degrades to a forum that serves fine
 // and persists nothing, which is the correct failure mode for an optional edge.
 class ForumNode :
-    public DeletableBase<ForumNode>,
-    public FilterBase<ForumNode>
+    public LifecycleBase<ForumNode>,
+    public GateBase<ForumNode>
 {
     friend struct ForumStream;
     friend class  ForumThread;
@@ -90,6 +90,15 @@ public:
         });
         return stream_;
     }
+
+    // ── GateBase: the skin's standing state ───────────────────────────────
+    // What FilterBase was is Gate's Accepts now, so this type claims the skin.
+    // It judges crossings and has no open/closed axis of its own -- that
+    // belongs to the server in front of it -- so its skin stands open for as
+    // long as it exists and refuses to be closed.
+    bool OpenConcrete(const ETCS::Buffer&) { return true; }
+    bool CloseConcrete()                   { return false; }
+    bool IsOpenConcrete() const            { return true; }
 
     // One filter for everything under the mount. Deliberately NOT routed
     // through the stream: it runs for every request on the server, including

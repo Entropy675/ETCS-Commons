@@ -21,10 +21,10 @@ ETCS_MODULE_EXPORT_MAIN(DatabaseProvider, "LocalDatabase") // "LocalDatabase Rem
 // is a sequence, and RowProduce/RowConsume is what lets a consumer take it a
 // row at a time instead of materialising the whole thing first.
 //
-// Both tags a provider exports here claim the SAME family, `Database`
-// (ontology/DatabaseBase.h). The tag name states the expected locale because
-// that is what a script knows at spawn; the family says nothing about it,
-// because locality is not part of what a database owes.
+// Both tags a provider exports here claim the SAME families, Foreign and Gate
+// (ontology/Foreign.h). The tag name states the expected locale because that
+// is what a script knows at spawn; the families say nothing about it, because
+// locality is not part of what a database owes.
 ETCS_TAG_BLOCK_HYBRID(
     LocalDatabase, 
     (Delete, Connect, Disconnect, ExecuteRaw, Query, InitializeSchema, BeginTransaction, ExecuteTransaction, Commit, Rollback), 

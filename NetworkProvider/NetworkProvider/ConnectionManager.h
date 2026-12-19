@@ -52,7 +52,7 @@
 // executes no code of ours), and closing the descriptor is what actually
 // returns it. See Gate.h for why that obligation exists at all.
 class ConnectionManager :
-    public GateBase<ConnectionManager>, public DeletableBase<ConnectionManager>,
+    public GateBase<ConnectionManager>, public LifecycleBase<ConnectionManager>,
     public EphemeralBase<ConnectionManager>
 {
 public:
@@ -372,7 +372,7 @@ public:
 
     bool IsOpenConcrete() const { return listen_fd_ != -1; }
 
-    // --- Ephemeral_ / Deletable_ concrete surface ---
+    // --- Ephemeral_ / Lifecycle_ concrete surface ---
 
     bool ResetConcrete()
     {
@@ -938,7 +938,7 @@ private:
 
     // Ask a subscriber's filter whether it wants this crossing. `io` carries the
     // descriptor in and, on acceptance, the crossing's equivalence key out --
-    // an EMPTY result is the decline (see Filter_'s own comment, Filter.h).
+    // an EMPTY result is the decline (see Accepts' own comment, Gate.h).
     //
     // Runs on the io_completion thread, inside onConnection: a module-side
     // entity-to-entity call() goes straight through WorkBundle with no event
@@ -956,8 +956,8 @@ private:
             return false;
         }
 
-        // Snapshot the probe BEFORE the call. Filter_'s own contract
-        // (Filter.h) is "probe in, key out -- empty means decline", which
+        // Snapshot the probe BEFORE the call. Accepts' own contract
+        // (Gate.h) is "probe in, key out -- empty means decline", which
         // is only meaningful once AcceptsConcrete actually RAN. A target
         // resolved to the wrong entity, or given a filter_action its tag
         // does not provide, does not throw here -- call()'s own dispatch
@@ -973,7 +973,7 @@ private:
         // for every single connection this gate accepts.
         //
         // A byte-identical, still non-empty `io` is the tell: any genuine
-        // AcceptsConcrete either declines by emptying `io` (every Filter_
+        // AcceptsConcrete either declines by emptying `io` (every filter
         // in this codebase does -- TarpitNode::AcceptsConcrete included)
         // or accepts by writing an actual key, which is never simply the
         // untouched probe handed in. Comparing raw bytes rather than
@@ -1355,7 +1355,7 @@ private:
     // already does.
     //
     // Why this has to exist at all: HttpServer::DispatchRoute's own
-    // route-level Filter_ call (chess, forum) already sees the path, because
+    // route-level Filter call (chess, forum) already sees the path, because
     // by the time it runs, HttpServer::Serve's own recv has already read and
     // parsed the request. askFilter's own gate-level call, by contrast, has
     // always run at ACCEPT time -- before a single byte is read -- which is
@@ -1371,7 +1371,7 @@ private:
     // either one's needs belongs in one place. What stays HERE, and does
     // NOT move into the shared loop, is only "what to do once parsed":
     // handing the connection to dispatchToSubscribers, so a filtered
-    // consumer's own Filter_ (TarpitNode::AcceptsConcrete, say) can finally
+    // consumer's own filter (TarpitNode::AcceptsConcrete, say) can finally
     // see a path.
     void preParseThenDispatch(SocketConnectionState* conn)
     {

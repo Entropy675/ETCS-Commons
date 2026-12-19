@@ -18,8 +18,8 @@
 // Self comes FIRST because it is the segment that becomes implicit when the
 // request arrives at your own machine: a peer's own URL is just /<match>/<verb>.
 class ChessNode :
-    public DeletableBase<ChessNode>,
-    public FilterBase<ChessNode>
+    public LifecycleBase<ChessNode>,
+    public GateBase<ChessNode>
 {
     friend struct ChessStream;
     friend class  ChessGame;
@@ -90,6 +90,15 @@ public:
         });
         return stream_;
     }
+
+    // ── GateBase: the skin's standing state ───────────────────────────────
+    // What FilterBase was is Gate's Accepts now, so this type claims the skin.
+    // It judges crossings and has no open/closed axis of its own -- that
+    // belongs to the server in front of it -- so its skin stands open for as
+    // long as it exists and refuses to be closed.
+    bool OpenConcrete(const ETCS::Buffer&) { return true; }
+    bool CloseConcrete()                   { return false; }
+    bool IsOpenConcrete() const            { return true; }
 
     // One filter for everything under the mount. Deliberately NOT routed
     // through the stream: it runs for every request on the server, including

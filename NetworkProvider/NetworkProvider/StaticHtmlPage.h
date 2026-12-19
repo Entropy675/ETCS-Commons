@@ -1,11 +1,12 @@
 #ifndef STATICHTMLPAGE_H__
 #define STATICHTMLPAGE_H__
 #include "../../../ontology.h"
+#include "HtmlPage.h"
 #include <string>
 
 class StaticHtmlPage :
-    public HtmlPageBase<StaticHtmlPage>, public EphemeralBase<StaticHtmlPage>,
-    public DeletableBase<StaticHtmlPage>
+    public HtmlPage, public EphemeralBase<StaticHtmlPage>,
+    public LifecycleBase<StaticHtmlPage>
 {
 public:
     WIRE_TYPE_IDENTITY(StaticHtmlPage);
@@ -32,8 +33,8 @@ public:
         return true;
     }
 
-    bool IsActiveConcrete()     const { return true; }
-    bool IsFileBackedConcrete() const { return false; }
+    bool IsActiveConcrete() const { return true; }
+    bool IsFileBacked() const override { return false; }
 
     // The three assets, addressed by fixed path. Non-owning: the returned
     // pointers are into this page's own NBuffers and stay valid only while it
@@ -44,9 +45,9 @@ public:
     // A leading-slash-less path is accepted too, so this works identically
     // whether it is reached directly (a server routing "/style.css") or via a
     // tree mount (FileHtmlPage handing down a bare segment).
-    HtmlPage_::ResolvedAsset ResolveConcrete(const std::string& request_path) const
+    HtmlPage::ResolvedAsset Resolve(const std::string& request_path) const override
     {
-        HtmlPage_::ResolvedAsset result;
+        HtmlPage::ResolvedAsset result;
 
         std::string p = request_path;
         if (!p.empty() && p.front() != '/') p.insert(p.begin(), '/');

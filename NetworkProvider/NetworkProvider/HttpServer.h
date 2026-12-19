@@ -13,7 +13,7 @@
 // Start, generates the structure that shape implies.
 //
 // Owns two kinds of typed children:
-//   - Pages (any HtmlPage_ family type). Added by a script BEFORE Start, via
+//   - Pages (this module's page types, HtmlPage.h). Added by a script BEFORE Start, via
 //     `web.add(FileHtmlPage tree)`. Serve walks them in attach order and takes
 //     the first that resolves a given path, so several trees can be mounted at
 //     once and the ordering is the script's own, visible in typed_child_order_.
@@ -23,24 +23,24 @@
 //     server, one gate, and the gate exists exactly as long as the server is
 //     started.
 //
-// Switchable_ rather than Gate_ (see Switchable.h): this owns no external
-// handle. The gate is its child's concern, and Start()'s taking no config is
-// what keeps the two families distinct -- a gate is a gate ONTO something and
-// must be told what; a switch has no external referent to name. Everything
-// configurable here is set beforehand by its own work actions, so each setting
-// succeeds or fails on its own visible line.
+// A Gate_ opened with no config (see Gate.h, "WHAT WAS SWITCHABLE"): Start is
+// Open(""), Stop is Close, IsStarted is IsOpen. This owns no external handle
+// of its own -- the listener is its child's skin -- so Open has nothing to be
+// told and ignores what it is handed. Everything configurable here is set
+// beforehand by its own work actions, so each setting succeeds or fails on its
+// own visible line.
 class HttpServer :
-    public SwitchableBase<HttpServer>, public DeletableBase<HttpServer>
+    public GateBase<HttpServer>, public LifecycleBase<HttpServer>
 {
 public:
     WIRE_TYPE_IDENTITY(HttpServer);
 
     HttpServer() = default;
-    virtual ~HttpServer() { StopConcrete(); }
+    virtual ~HttpServer() { CloseConcrete(); }
 
-    // --- Switchable_ concrete surface ---
+    // --- Gate_ concrete surface ---
 
-    bool StartConcrete()
+    bool OpenConcrete(const ETCS::Buffer&)
     {
         if (manager_) { ETCS_LOG("HttpServer", "Start: already started."); return false; }
 
@@ -106,7 +106,7 @@ public:
         return true;
     }
 
-    bool StopConcrete()
+    bool CloseConcrete()
     {
         if (!manager_) { started_ = false; return true; }
 
@@ -120,13 +120,13 @@ public:
         return true;
     }
 
-    bool IsStartedConcrete() const { return started_; }
+    bool IsOpenConcrete() const { return started_; }
 
-    // --- Deletable_ concrete surface ---
+    // --- Lifecycle_ concrete surface ---
 
     bool DeleteConcrete()
     {
-        StopConcrete();
+        CloseConcrete();
         std::string conjugate_key = getSourceModule().toString() + ":" + getSourceTag().toString();
         ETCS_LOG("HttpServer", "Delete: firing self-DestroyEvent for RID:"
                  << getRID() << " (" << conjugate_key << ")");
@@ -273,7 +273,7 @@ public:
     // filter_rid/filter_action are OPTIONAL (0/"" means unfiltered), same
     // convention AddRoute already uses one layer up: a script that wants a
     // gate-level consumer to see only SOME connections (a tarpit matching
-    // scan-shaped paths, say) passes its own Filter_ action here instead of
+    // scan-shaped paths, say) passes its own Filter action here instead of
     // having to reach into a manager this type mints internally and is
     // never otherwise script-addressable. Forwarded to
     // ConnectionManager::RegisterConsumer verbatim -- this method does not
@@ -403,7 +403,7 @@ public:
                                  << " threw: " << ex.what() << " -- declining.");
                         continue;
                     }
-                    // Two conditions, not one. Empty is the contract (Filter_
+                    // Two conditions, not one. Empty is the contract (Gate_::Accepts
                     // declines by clearing), but a filter that forgets to clear
                     // would silently claim every path -- so an UNCHANGED probe
                     // counts as a decline too. Same reasoning as the untouched-
@@ -438,7 +438,7 @@ public:
     }
 
     // Resolve a request path against this server's own pages, attach order, first match wins.
-    HtmlPage_::ResolvedAsset ResolvePath(const std::string& path) const
+    HtmlPage::ResolvedAsset ResolvePath(const std::string& path) const
     {
         std::vector<std::pair<ETCS::Buffer, ETCS::RID>> children;
         getTypedChildren(children);
@@ -448,18 +448,29 @@ public:
             ETCS::Entity* child = getTypedChild(tag, rid);
             if (!child) continue;
 
-            // Family membership by interface pointer, not by tag name: any
-            // HtmlPage_ answers, including types this module has never heard
-            // of. ETCS_MAKE_INSTANCE registers this under the bare family
-            // name for every member (see ETCS_API.h).
-            void* raw = child->getInterfacePointer(ETCS::Buffer("HtmlPage"));
-            if (!raw) continue;
+            const HtmlPage* page = asPage(tag, child);
+            if (!page) continue;
 
-            HtmlPage_* page = static_cast<HtmlPage_*>(raw);
-            HtmlPage_::ResolvedAsset asset = page->Resolve(path);
+            HtmlPage::ResolvedAsset asset = page->Resolve(path);
             if (asset.matched) return asset;
         }
-        return HtmlPage_::ResolvedAsset{};
+        return HtmlPage::ResolvedAsset{};
+    }
+
+    // A typed child as a page, or nullptr if it is not one.
+    //
+    // By TAG: getTypedChildren hands back the tag alongside the RID, and in
+    // this runtime the tag IS the type, so the concrete type is established
+    // before the pointer is. The page types are this module's own and the set
+    // is closed here, where they are defined. getTrueType() yields the
+    // most-derived address, which is what makes the static_cast correct.
+    static HtmlPage* asPage(const ETCS::Buffer& tag, ETCS::Entity* child)
+    {
+        if (tag == ETCS::Buffer("FileHtmlPage"))
+            return static_cast<FileHtmlPage*>(child->getTrueType());
+        if (tag == ETCS::Buffer("StaticHtmlPage"))
+            return static_cast<StaticHtmlPage*>(child->getTrueType());
+        return nullptr;
     }
 
 private:

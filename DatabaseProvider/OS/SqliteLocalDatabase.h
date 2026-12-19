@@ -3,17 +3,58 @@
 
 #include "../../../ontology.h"
 #include "../sqlite/sqlite3.h"
+#include <atomic>
+#include <cstddef>
+#include <cstdint>
 #include <iostream>
+#include <string>
 
 #if defined(__EMSCRIPTEN__)
 #include <emscripten.h>
 #include <emscripten/threading.h>
 #endif
 
+// ONE VALUE, EITHER DIRECTION. What a caller binds into a statement and what a
+// row hands back, in the five kinds SQL has. Pointers are borrowed, never
+// owned: on the way in they must outlive the Bind call (the leaf copies), on
+// the way out they are valid until the next Step or the Finalize -- the same
+// rule every engine's column accessors already follow, stated once here.
+//
+// This type's own, with the bound statement it serves (Prepare/Bind/Step/
+// Column/Finalize below): a bound statement is one engine's spelling of SQL,
+// so it belongs to the type that wraps the engine, not to a family.
+struct DatabaseValue
+{
+    enum Kind : uint8_t { Null = 0, Integer, Real, Text, Blob };
+    Kind        kind = Null;
+    int64_t     i = 0;
+    double      d = 0.0;
+    const void* p = nullptr;     // Text: bytes, no terminator required; Blob: bytes
+    size_t      n = 0;
+
+    static DatabaseValue integer(int64_t v)              { DatabaseValue o; o.kind = Integer; o.i = v; return o; }
+    static DatabaseValue real(double v)                  { DatabaseValue o; o.kind = Real;    o.d = v; return o; }
+    static DatabaseValue text(const char* s, size_t len) { DatabaseValue o; o.kind = Text;    o.p = s; o.n = len; return o; }
+    static DatabaseValue blob(const void* b, size_t len) { DatabaseValue o; o.kind = Blob;    o.p = b; o.n = len; return o; }
+};
+
 /*
- * The sqlite leaf. Claims `Database` -- the one family -- and nothing about
- * locality, because locality is not a constraint on what a database owes
- * (ontology/DatabaseBase.h). What makes this the LOCAL one is that it opens a
+ * The sqlite leaf. A database is a stranger that remembers: an engine that
+ * does not speak ETCS, spoken to in its own language, behind a skin. So this
+ * type claims Foreign and Gate (ontology/Foreign.h, "WHAT WAS DATABASE"):
+ *
+ *   Gate      the connection is the skin. Open takes the connection string
+ *             (here a path), Close lets it go, IsOpen says whether there is
+ *             one. What CreateConnection / CloseConnection were.
+ *   Foreign   a statement is an Exchange: SQL text out, its rows back.
+ *             Speaks is "sql".
+ *
+ * Everything else here is the type's own SQL surface: the schema, the
+ * transactions, and the bound statement (Prepare/Bind/Step/Column/Finalize).
+ * Bulk rows leave over the stream half (RowProduce/QueryProduce).
+ *
+ * It says nothing about locality, because locality is not a constraint on
+ * what a database owes. What makes this the LOCAL one is that it opens a
  * path on this machine's filesystem, which is a fact about this class, stated
  * by this class, and visible to a script as the tag it spawns.
  *
@@ -33,12 +74,13 @@
  * class would be this one with an #ifdef moved.
  */
 class SqliteLocalDatabase : 
-    public DatabaseBase<SqliteLocalDatabase>, public DeletableBase<SqliteLocalDatabase>
+    public ForeignBase<SqliteLocalDatabase>, public GateBase<SqliteLocalDatabase>,
+    public LifecycleBase<SqliteLocalDatabase>
 {
     WIRE_TYPE_IDENTITY(SqliteLocalDatabase); // does public: for you :) 
     
     SqliteLocalDatabase() = default;
-    ~SqliteLocalDatabase() override { CloseConnectionConcrete(); }
+    ~SqliteLocalDatabase() override { CloseConcrete(); }
 
     // --- CRTP Concrete Implementations ---
     bool DeleteConcrete() override 
@@ -49,9 +91,12 @@ class SqliteLocalDatabase :
         return ETCS::DestroyEvent{conjugate_key.c_str(), this}();
     }
 
-    void CreateConnectionConcrete(const ETCS::Buffer& db_info) override 
+    // ── Gate: the connection is the skin ────────────────────────────────────
+    // Open with the connection string. True when the skin is open afterwards,
+    // which includes "it already was": a second Open changes nothing.
+    bool OpenConcrete(const ETCS::Buffer& db_info)
     {
-        if (connected) return;
+        if (connected) return true;
 
         // Use the assignment operator you defined: Buffer& operator=(const Buffer& other)
         // This copies buf, written, and read_offset correctly.
@@ -70,20 +115,135 @@ class SqliteLocalDatabase :
             ETCS_LOG("Failed to open DB: " << sqlite3_errmsg((sqlite3*)db));
             connected = false;
         }
+        return connected;
     }
 
-    void CloseConnectionConcrete() override
+    // True if THIS call closed it, false if there was nothing open.
+    bool CloseConcrete()
     {
-        if (!connected || !db) return;
+        if (!connected || !db) return false;
 
         sqlite3_close((sqlite3*)db);
         db = nullptr;
         connected = false;
         dbPath.clear(); // Ensure no leakage of config as per your comment
         persist();      // the last write may still be only in memory (see persist_if_settled)
+        return true;
     }
 
-    bool InitializeSchemaConcrete(const ETCS::Buffer& schema) override
+    bool IsOpenConcrete() const { return connected; }
+
+    // ── Foreign: one statement out, its answer back ─────────────────────────
+    ETCS::Buffer SpeaksConcrete() const { return ETCS::Buffer("sql"); }
+
+    /*
+     * THE QUESTION is SQL text, one statement or several separated by ';'.
+     * THE ANSWER is the rows the last row-returning statement gave, in this
+     * provider's record form (the one RowProduce streams, here in one buffer):
+     *
+     *     "#" <col> \t <col> ... \n        the column names, once
+     *     <val> \t <val> ... \n            one line per row
+     *
+     * Values pass through sqlite's own text conversion; a tab, newline or
+     * backslash inside one is escaped ("\t", "\n", "\\") so a row can never
+     * gain a field. A caller that wants bytes asks for hex(col). A statement
+     * that returns no rows answers empty.
+     *
+     * False, with the answer empty, when the skin is closed, a statement
+     * fails, or the rows do not fit a network buffer: a clipped answer read
+     * back as data is worse than a refusal, and anything that size belongs on
+     * the stream half.
+     */
+    bool ExchangeConcrete(const ETCS::NBuffer& question, ETCS::NBuffer& answer,
+                          ETCS::SignalContext ctx)
+    {
+        answer.reset();
+        if (!connected || !db) return false;
+
+        auto escape_into = [](std::string& out, const unsigned char* v)
+        {
+            for (const unsigned char* c = v; c && *c; ++c)
+            {
+                if      (*c == '\t') out += "\\t";
+                else if (*c == '\\') out += "\\\\";
+                else if (*c == '\n') out += "\\n";
+                else                 out += static_cast<char>(*c);
+            }
+        };
+
+        const std::string sql = question.toString();
+        const char* at = sql.c_str();
+        std::string out;
+        bool ok = true;
+        bool too_big = false;
+        while (ok && *at)
+        {
+            if (ctx.isInterrupted() || ctx.isTerminated()) { ok = false; break; }
+            sqlite3_stmt* stmt = nullptr;
+            const char* tail = nullptr;
+            if (sqlite3_prepare_v2((sqlite3*)db, at, -1, &stmt, &tail) != SQLITE_OK)
+            {
+                ETCS_LOG("Exchange: " << sqlite3_errmsg((sqlite3*)db) << " -- " << at);
+                ok = false;
+                break;
+            }
+            at = tail;
+            if (!stmt) continue;     // whitespace or a lone ';' is no statement, and no error
+
+            const int cols = sqlite3_column_count(stmt);
+            bool header = false;
+            int rc = 0;
+            while ((rc = sqlite3_step(stmt)) == SQLITE_ROW)
+            {
+                if (!header)
+                {
+                    out.assign("#");
+                    for (int i = 0; i < cols; ++i)
+                    {
+                        if (i > 0) out += '\t';
+                        out += sqlite3_column_name(stmt, i);
+                    }
+                    out += '\n';
+                    header = true;
+                }
+                for (int i = 0; i < cols; ++i)
+                {
+                    if (i > 0) out += '\t';
+                    escape_into(out, sqlite3_column_text(stmt, i));
+                }
+                out += '\n';
+                if (out.size() + 1 > ETCS::NBuffer::bufsize) { too_big = true; break; }
+            }
+            if (too_big) ok = false;
+            else if (rc != SQLITE_DONE)
+            {
+                ETCS_LOG("Exchange: " << sqlite3_errmsg((sqlite3*)db));
+                ok = false;
+            }
+            sqlite3_finalize(stmt);
+        }
+        persist_if_settled();        // a write may have landed, as after ExecuteRaw
+        if (too_big)
+            ETCS_LOG("Exchange: the answer exceeds a network buffer ("
+                     << ETCS::NBuffer::bufsize << " bytes) -- refused. Use RowProduce.");
+        if (!ok) return false;
+        if (!out.empty()) answer.writeString(out.c_str());
+        return true;
+    }
+
+    // ── Relational / Kinship: the stand-in ──────────────────────────────────
+    // A stand-in is the local entity standing for what the stranger holds
+    // (ontology/Kinship.h). No type declares a mirror surface for a database
+    // yet, so this relation names no target and lands on nothing: BindStandIn
+    // refuses and Apply answers false until there is a surface to name.
+    ETCS::Buffer TargetsConcrete() const { return ETCS::Buffer(""); }
+    bool ApplyConcrete(ETCS::Entity&, ETCS::SignalContext) { return false; }
+
+    // ── the type's own SQL surface ──────────────────────────────────────────
+    // What the Database family once declared and one engine actually spells:
+    // the schema, raw statements, the bound statement and transactions.
+
+    bool InitializeSchema(const ETCS::Buffer& schema)
     {
         if (!connected || !db) return false;
 
@@ -107,7 +267,7 @@ class SqliteLocalDatabase :
         return true;
     }
 
-    bool ExecuteRawConcrete(ETCS::Buffer& data) override
+    bool ExecuteRaw(ETCS::Buffer& data)
     {
         if (!connected || !db) return false;
 
@@ -130,14 +290,17 @@ class SqliteLocalDatabase :
         return true;
     }
 
-    // ── the bound-statement surface (ontology/Database.h) ───────────────────
+    // ── the bound statement ─────────────────────────────────────────────────
     //
-    // Thin by design: each is one sqlite call plus the family's answer shape.
-    // SQLITE_TRANSIENT on every bind, because the family says the caller's
-    // bytes need only outlive the Bind -- a std::string built for the call is
-    // the common case, and letting sqlite keep a pointer into it would make
-    // that a use-after-free the moment the caller's frame moved on.
-    void* PrepareConcrete(const char* sql) override
+    // Thin by design: each is one sqlite call plus one answer shape. The
+    // handle is opaque on purpose -- an engine's statement type is the
+    // engine's -- and Step answers in three states because "no more rows" and
+    // "it failed" are different facts a caller acts on differently.
+    // SQLITE_TRANSIENT on every bind, because the caller's bytes need only
+    // outlive the Bind -- a std::string built for the call is the common case,
+    // and letting sqlite keep a pointer into it would make that a
+    // use-after-free the moment the caller's frame moved on.
+    void* Prepare(const char* sql)                                 // nullptr on failure, logged
     {
         if (!connected || !db || !sql) return nullptr;
         sqlite3_stmt* stmt = nullptr;
@@ -149,7 +312,8 @@ class SqliteLocalDatabase :
         return stmt;
     }
 
-    bool BindConcrete(void* stmt, int index, const DatabaseValue& v) override
+    // index is 1-based, as SQL numbers them
+    bool Bind(void* stmt, int index, const DatabaseValue& v)
     {
         if (!stmt) return false;
         auto* s = (sqlite3_stmt*)stmt;
@@ -166,7 +330,8 @@ class SqliteLocalDatabase :
         return rc == SQLITE_OK;
     }
 
-    int StepConcrete(void* stmt) override
+    // 1 a row is ready, 0 done, -1 failed
+    int Step(void* stmt)
     {
         if (!stmt) return -1;
         const int rc = sqlite3_step((sqlite3_stmt*)stmt);
@@ -176,7 +341,8 @@ class SqliteLocalDatabase :
         return -1;
     }
 
-    bool ColumnConcrete(void* stmt, int col, DatabaseValue& out) override
+    // col is 0-based, as results are numbered
+    bool Column(void* stmt, int col, DatabaseValue& out)
     {
         if (!stmt) return false;
         auto* s = (sqlite3_stmt*)stmt;
@@ -197,12 +363,88 @@ class SqliteLocalDatabase :
 
     // Finalize is where a bound WRITE lands, so it is the persist point for
     // this surface -- the counterpart of ExecuteRaw's line above.
-    void FinalizeConcrete(void* stmt) override
+    void Finalize(void* stmt)
     {
         if (!stmt) return;
         sqlite3_finalize((sqlite3_stmt*)stmt);
         persist_if_settled();
     }
+
+    // Helper for the Type Factory functions to access the handle
+    void* GetHandle() { return db; }
+
+    ETCS::Buffer ClearSchema()
+    {
+        ETCS::Buffer proxy = schemaGenerator;
+        schemaGenerator.clear();
+        return proxy;
+    }
+
+    // ── transactions ────────────────────────────────────────────────────────
+    bool BeginTransaction()
+    {
+        bool expected = false;
+        if (!in_transaction.compare_exchange_strong(expected, true))
+            return false; // already in transaction, atomically rejected
+        ETCS::Buffer cmd("BEGIN TRANSACTION;");
+        if (!ExecuteRaw(cmd))
+        {
+            in_transaction.store(false); // failed, release
+            return false;
+        }
+        return true;
+    }
+
+    bool Commit()
+    {
+        bool expected = true;
+        if (!in_transaction.compare_exchange_strong(expected, false))
+            return false; // no active transaction
+        ETCS::Buffer cmd("COMMIT;");
+        if (!ExecuteRaw(cmd))
+        {
+            in_transaction.store(true); // failed, restore
+            return false;
+        }
+        return true;
+    }
+
+    bool Rollback()
+    {
+        bool expected = true;
+        if (!in_transaction.compare_exchange_strong(expected, false))
+            return false;
+        ETCS::Buffer cmd("ROLLBACK;");
+        if (!ExecuteRaw(cmd))
+        {
+            in_transaction.store(true);
+            return false;
+        }
+        return true;
+    }
+
+    bool IsInTransaction() const { return in_transaction; }
+
+    // RAII transaction scope — calls rollback on destruction if not committed
+    struct TransactionGuard
+    {
+        SqliteLocalDatabase& db;
+        bool committed = false;
+
+        TransactionGuard(SqliteLocalDatabase& db) : db(db) { db.BeginTransaction(); }
+        ~TransactionGuard() { if (!committed) db.Rollback(); }
+        bool commit() { committed = true; return db.Commit(); }
+    };
+
+    TransactionGuard Transaction() { return TransactionGuard(*this); }
+
+protected:
+    // What the Database family held for its leaves; this type's now.
+    void* db = nullptr;
+    ETCS::Buffer dbPath;
+    ETCS::Buffer schemaGenerator;
+    bool connected = false;
+    std::atomic<bool> in_transaction{false};
 
 private:
     /*

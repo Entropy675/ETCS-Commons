@@ -40,7 +40,7 @@
 // ---------------------------------------------------------------------------
 // Shell — an ETCS control thread you can hand scripts to.
 //
-// [Thread + Deletable + Lifecycle]. Thread is the whole point: a shell IS an
+// [Thread + Lifecycle]. Thread is the whole point: a shell IS an
 // actor, not a thing that owns one. It holds signal authority, carries a
 // closure, and is the only kind of entity that can produce another control
 // thread -- which is why Detach lives on IWireThread and why a shell is the one
@@ -72,7 +72,6 @@
 // which is what makes it reachable by a merkle walk later.
 // ---------------------------------------------------------------------------
 class Shell : public ThreadBase<Shell>,
-                   public DeletableBase<Shell>,
                    public LifecycleBase<Shell>
 {
 public:
@@ -241,7 +240,7 @@ public:
                  << (this->Halted() ? " [halted]" : ""));
     }
 
-    // ── Lifecycle_ / Deletable_ ───────────────────────────────────────────
+    // ── Lifecycle_ ────────────────────────────────────────────────────────
 
     /*
      * Stop before anything is taken away. A shell owns a control thread, so the

@@ -33,8 +33,8 @@ class ForumNode;
 // That is why the node persists threads and does not persist selves. A self is
 // a session; a thread is the record.
 class ForumSelf :
-    public DeletableBase<ForumSelf>,
-    public FilterBase<ForumSelf>
+    public LifecycleBase<ForumSelf>,
+    public GateBase<ForumSelf>
 {
     friend struct ForumStream;
     friend class  ForumNode;
@@ -46,6 +46,15 @@ public:
 
     ForumSelf()          = default;
     virtual ~ForumSelf() = default;
+
+    // ── GateBase: the skin's standing state ───────────────────────────────
+    // What FilterBase was is Gate's Accepts now, so this type claims the skin.
+    // It judges crossings and has no open/closed axis of its own -- that
+    // belongs to the server in front of it -- so its skin stands open for as
+    // long as it exists and refuses to be closed.
+    bool OpenConcrete(const ETCS::Buffer&) { return true; }
+    bool CloseConcrete()                   { return false; }
+    bool IsOpenConcrete() const            { return true; }
 
     // A self answers to its own identity. Present so it can be routed to
     // directly once it is the only self on a node (the P2P case), even though

@@ -145,7 +145,7 @@ DEFINE_WORK_FUNC(ChessGame, Delete)
 DEFINE_WORK_FUNC(ChessGame, Filter)
 {
     (void)ctx;
-    self.Accepts(data);   // empty result == declined, by Filter_'s own contract
+    self.Accepts(data);   // empty result == declined (see ChessGame::AcceptsConcrete)
 }
 
 // ── ChessLobby ────────────────────────────────────────────────────────────────

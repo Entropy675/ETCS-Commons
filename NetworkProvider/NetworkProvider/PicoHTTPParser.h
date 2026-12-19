@@ -7,7 +7,7 @@
 #include "../picohttpparser/picohttpparser.h"
 
 class PicoHTTPParser : 
-    public ParserBase<PicoHTTPParser>, public DeletableBase<PicoHTTPParser>
+    public ParserBase<PicoHTTPParser>, public LifecycleBase<PicoHTTPParser>
 {
 public:
 
@@ -220,6 +220,9 @@ public:
         std::memset(headers_, 0, sizeof(headers_));
         return true;
     }
+
+    // Ephemeral: has it moved since its first state. Idle is the first state.
+    bool IsActiveConcrete() const override { return state_ != State::Idle; }
 
     bool DeleteConcrete() 
     {

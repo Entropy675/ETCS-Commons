@@ -284,9 +284,10 @@ struct ForumPost
 // later, with one entry point so the two cannot diverge.
 //
 // Bases: EphemeralBase (a thread can be reset, and has a real notion of being
-// closed), DeletableBase, FilterBase. Not Gate_/Switchable_: no open/closed
-// axis of its own beyond `locked_`, which is a property of the conversation
-// rather than of a resource handle.
+// closed), LifecycleBase, GateBase (Accepts: which request paths are its own).
+// It has no open/closed axis of its own beyond `locked_`, which is a property
+// of the conversation rather than of a resource handle, so its skin stands
+// open (see OpenConcrete).
 //
 // Identity is a client-generated TOKEN in the path, not a connection: the
 // server answers Connection: close, so nothing on the wire outlives a fetch.
@@ -297,8 +298,8 @@ struct ForumPost
 // claim has to cost something only a participant would spend.
 class ForumThread :
     public EphemeralBase<ForumThread>,
-    public DeletableBase<ForumThread>,
-    public FilterBase<ForumThread>
+    public LifecycleBase<ForumThread>,
+    public GateBase<ForumThread>
 {
     friend struct ForumStream;
     friend class  ForumSelf;
@@ -325,7 +326,7 @@ public:
     std::string StatusLine() const                        { return op(Kind::Status); }
     std::string HeadHash() const                          { return op(Kind::Head); }
 
-    // ── EphemeralBase / DeletableBase ─────────────────────────────────────
+    // ── EphemeralBase / LifecycleBase ─────────────────────────────────────
     bool ResetConcrete() { return op(Kind::Verb, "reset") != "BUSY"; }
 
     // Reads the cached flag rather than recomputing, same as ChessGame: a plain
@@ -343,13 +344,22 @@ public:
         return true;
     }
 
-    // ── FilterBase ────────────────────────────────────────────────────────
+    // ── GateBase: the skin's standing state ───────────────────────────────
+    // What FilterBase was is Gate's Accepts now, so this type claims the skin.
+    // It judges crossings and has no open/closed axis of its own -- that
+    // belongs to the server in front of it -- so its skin stands open for as
+    // long as it exists and refuses to be closed.
+    bool OpenConcrete(const ETCS::Buffer&) { return true; }
+    bool CloseConcrete()                   { return false; }
+    bool IsOpenConcrete() const            { return true; }
+
+    // ── GateBase: Accepts ─────────────────────────────────────────────────
     // Deliberately NOT routed through the stream. It reads only thread_key_ and
     // is called on a pool thread for EVERY request, including paths that turn
     // out not to be ours -- a round trip would serialize all path matching
     // behind forum logic.
     //
-    // Filter_'s contract is "empty io means declined", so a decline MUST clear
+    // The route dispatch reads an empty io as declined, so a decline MUST clear
     // the buffer: returning false while leaving the descriptor in place reads
     // to the caller as an acceptance whose key happens to be the descriptor.
     //

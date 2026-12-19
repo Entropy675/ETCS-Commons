@@ -23,8 +23,8 @@ class ChessNode;
 // node dropping a stale self. That is the honest version of "weak persistence":
 // the name means something exactly as long as you keep it alive.
 class ChessLobby :
-    public DeletableBase<ChessLobby>,
-    public FilterBase<ChessLobby>
+    public LifecycleBase<ChessLobby>,
+    public GateBase<ChessLobby>
 {
     friend struct ChessStream;
     friend class  ChessNode;
@@ -36,6 +36,15 @@ public:
 
     ChessLobby()          = default;
     virtual ~ChessLobby() = default;
+
+    // ── GateBase: the skin's standing state ───────────────────────────────
+    // What FilterBase was is Gate's Accepts now, so this type claims the skin.
+    // It judges crossings and has no open/closed axis of its own -- that
+    // belongs to the server in front of it -- so its skin stands open for as
+    // long as it exists and refuses to be closed.
+    bool OpenConcrete(const ETCS::Buffer&) { return true; }
+    bool CloseConcrete()                   { return false; }
+    bool IsOpenConcrete() const            { return true; }
 
     // A self answers to its own identity. Present so a lobby can be routed to
     // directly once it is the only lobby on a node (the P2P case), even though

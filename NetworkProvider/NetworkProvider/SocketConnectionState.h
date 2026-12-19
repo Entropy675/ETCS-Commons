@@ -7,7 +7,10 @@
 #include <atomic>
 #include <cstring>
 #include <unistd.h>
-// SocketConnectionState — concrete ConnectionState_ leaf for NetworkProvider.
+// SocketConnectionState — one open connection's runtime state, NetworkProvider's
+// own type. What the ConnectionState family once declared (the fd, the page
+// reference, whether it is still open) is this type's plain surface below: one
+// provider has connections of this shape, so the shape is the provider's.
 // Spawned exclusively via Entity::addTag<SocketConnectionState>() from a
 // ConnectionManager's own accept completion (see ConnectionManager.h) — never
 // top-level `spawn`ed on its own, though it IS independently listable/
@@ -64,14 +67,14 @@
 // teardown (evokeDestructor(&e->getArena()), called by registerDtor<T>'s
 // own lambda strictly AFTER ~SocketConnectionState() -- including
 // parser_'s own implicit destruction -- has already fully completed).
-// LIFETIME: Ephemeral_ only, deliberately NOT Deletable_. A connection has no
+// LIFETIME: Ephemeral_ only, deliberately NOT Lifecycle_. A connection has no
 // lifetime independent of the manager that accepted it -- nothing else can
-// reach one, and it cannot outlive its parent. Claiming Deletable_ forced a
+// reach one, and it cannot outlive its parent. Claiming a deletable life forced a
 // DestroyEvent (loader ordering thread) per connection on both accept and
 // teardown; dropping it makes the manager's pool the lifetime authority and
 // Reset the return path.
 class SocketConnectionState : 
-    public ConnectionStateBase<SocketConnectionState>, public EphemeralBase<SocketConnectionState>
+    public EphemeralBase<SocketConnectionState>
 {
 private:
     // Free / Serving / Draining, and the third is load-bearing. Reset is
@@ -259,7 +262,7 @@ public:
         // it after the CAS instead would leave the same hole one instruction
         // wide: a Reset landing there sees zero, finalizes, and republishes a
         // connection this claimer is still about to submit I/O on.
-        SetClientFdConcrete(fd);
+        SetClientFd(fd);
         markActive();
         return true;
     }
@@ -300,7 +303,7 @@ public:
         if (prev == 1) finalizeIfDraining();
     }
 
-    // --- ConnectionState_ / EphemeralBase concrete surface ---
+    // --- EphemeralBase concrete surface ---
 
     // Begins the drain; does NOT complete it. Returns true once the transition
     // is under way, idempotent on an already-draining or free connection.
@@ -349,21 +352,26 @@ public:
     // IsConnectionOpen() (fd validity) deliberately does not make.
     bool IsActiveConcrete() const
     { return phase_.load(std::memory_order_acquire) != Phase::Free; }
-    int  GetClientFdConcrete() const { return client_fd_.load(std::memory_order_acquire); }
-    void SetClientFdConcrete(int fd) { client_fd_.store(fd, std::memory_order_release); }
-    ETCS::RID GetPageRIDConcrete() const       { return page_rid_; }
-    void       SetPageRIDConcrete(ETCS::RID r) { page_rid_ = r; }
+
+    // --- the connection's own surface ---
+    // The OS-level fd this connection is communicating over, exposed so work
+    // functions operating on this entity by RID can reach the transport.
+    int  GetClientFd() const { return client_fd_.load(std::memory_order_acquire); }
+    void SetClientFd(int fd) { client_fd_.store(fd, std::memory_order_release); }
+    // The RID of the page entity currently served on this connection.
+    // 0 means "no page assigned yet" (caller should default).
+    ETCS::RID GetPageRID() const       { return page_rid_; }
+    void       SetPageRID(ETCS::RID r) { page_rid_ = r; }
     // Derived, not a second flag. open_ was written by Reset, by
     // CloseConnection and by SetClientFd from three different threads with no
     // ordering between them; phase_ already carries the same fact.
-    bool IsConnectionOpenConcrete() const
+    bool IsConnectionOpen() const
     {
         return phase_.load(std::memory_order_acquire) == Phase::Serving
             && client_fd_.load(std::memory_order_acquire) != -1;
     }
     // --- Implementation surface used by NetworkProvider.h's consumer ---
-    // Additional public methods beyond the ConnectionState_ ontology
-    // contract — same pattern MbedTLSContext uses for ParseConcrete/
+    // Additional public methods, same pattern MbedTLSContext uses for
     // loadCACert beyond its own ontology surface.
     // exchange, not test-then-set: makes the close exactly-once even if two
     // paths reach it, which is what stops a double close silently killing an
@@ -380,7 +388,7 @@ public:
     // and HttpServer::Serve's do_recv/do_send (NetworkProvider.h) -- see
     // TLSServerContext.h's own top comment for why the actual io_uring
     // submissions live in THOSE files rather than here or inside tls_
-    // itself. Not part of the ConnectionState_ ontology contract, same as
+    // itself. This type's own, same as
     // GetParser()/RecvBuffer()/SendBuffer() immediately above.
     TLSServerContext& GetTLS() { return tls_; }
     int  GetSendLen() const  { return send_len_; }
@@ -428,7 +436,7 @@ private:
         // RecycleForNextRequest -- this is the ONLY function that runs
         // when a connection is actually giving up its fd and returning to
         // the pool for a DIFFERENT, unrelated peer to claim (see
-        // TryClaim's own comment: SetClientFdConcrete happens there, on
+        // TryClaim's own comment: SetClientFd happens there, on
         // the NEXT peer's accept). A live mbedtls_ssl_context freed here
         // between two requests on the SAME connection would mean every
         // keep-alive request after the first re-handshakes from scratch

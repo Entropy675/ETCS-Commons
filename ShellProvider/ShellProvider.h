@@ -21,7 +21,7 @@
  * ShellProvider -- one tag, and deliberately one.
  *
  *   Shell  -- an ETCS control thread you can hand scripts to
- *             [Thread + Deletable + Lifecycle]. One class, Shell.h; the
+ *             [Thread + Lifecycle]. One class, Shell.h; the
  *             platform fork is the Terminal, not the Shell -- the contract
  *             name says the role, not the terminal API (Shell.h).
  *

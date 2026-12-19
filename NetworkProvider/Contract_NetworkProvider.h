@@ -28,7 +28,7 @@
     //
     // NOTE on HTTPParser: it is now a Parser_ leaf and nothing else. The
     // accept/serve role it used to carry moved to ConnectionManager (Gate_)
-    // and HttpServer (Switchable_) -- see ConnectionManager.h's own comment
+    // and HttpServer (a Gate_ opened with no config) -- see ConnectionManager.h's own comment
     // for why fusing them into one type forced every consumer to
     // re-implement the connection lifecycle.
 #else

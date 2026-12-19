@@ -14,11 +14,11 @@
 // machinery and no more.
 //
 // Matching happens against the PARSED REQUEST PATH, which askFilter's own
-// probe has never carried on its own (ConnectionManager.h's Filter_ dispatch
+// probe has never carried on its own (ConnectionManager.h's filter dispatch
 // has always run at accept time, before a single byte is read). This type
 // stays deliberately ignorant of that -- it just answers Matches(path) -- so
 // TarpitNode (TarpitNode.h) is what bridges the two: it IS wired in as a
-// gate-level Filter_, and ConnectionManager's own conditional pre-parse
+// gate-level filter, and ConnectionManager's own conditional pre-parse
 // (preParseThenDispatch, gated on a filtered subscriber existing at all --
 // see ConnectionManager.h) is what gives its AcceptsConcrete a parsed
 // request to hand this class before askFilter ever runs.

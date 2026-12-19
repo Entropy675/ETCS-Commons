@@ -14,8 +14,8 @@
     #include "OS/SqliteLocalDatabase.h"
 
     /*
-     * TWO TAGS, ONE FAMILY -- and the family is `Database` (ontology/
-     * DatabaseBase.h), which says nothing about where the bytes are.
+     * TWO TAGS, ONE SHAPE -- a stranger behind a skin, Foreign and Gate
+     * (ontology/Foreign.h), which says nothing about where the bytes are.
      *
      * The tag name states the EXPECTED LOCALE, because that is the causal
      * fact a script actually knows at spawn time: is this data on my disk, or
@@ -39,7 +39,7 @@
      *     #include "OS/PostgresRemoteDatabase.h"
      *     typedef PostgresRemoteDatabase RemoteDatabase;
      *
-     * It claims the SAME family and adds no ontology of its own. Where it
+     * It claims the SAME families and adds no ontology of its own. Where it
      * differs is in what it composes: `ETCS::Remote` (core/MirrorBuffer.h) is
      * a marker base that flips its stream edges to a socket transport, which
      * is how a type declares its locale to the runtime today -- detected by

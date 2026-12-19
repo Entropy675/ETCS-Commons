@@ -52,18 +52,15 @@
 // different one, because it is the only one that re-reads.
 //
 // What a FileHtmlPage node is NEVER used for: holding a real file's own
-// bytes across the html/css/js triple it inherits from HtmlPageBase. That
+// bytes across the html/css/js triple it inherits from HtmlPage. That
 // triple is deliberately left UNUSED for Directory/File/Mount-kind nodes
 // -- see content_'s own comment for why a file's bytes live in a plain
-// std::string instead. FileHtmlPage still derives from
-// HtmlPageBase<FileHtmlPage> (not Entity directly) purely to stay in the
-// same ontology family StaticHtmlPage is in, matching its own
-// ResetConcrete/IsActiveConcrete/IsFileBackedConcrete override contract —
-// useful if routing code ever wants to treat "anything HtmlPageBase
-// family" uniformly, and costs nothing beyond a few unused inherited
-// members.
+// std::string instead. FileHtmlPage still derives from this module's
+// HtmlPage (HtmlPage.h) so the server asks it and StaticHtmlPage the same
+// question, Resolve, through one base -- which costs nothing beyond a few
+// unused inherited members.
 class FileHtmlPage : 
-    public HtmlPageBase<FileHtmlPage>, public DeletableBase<FileHtmlPage>, 
+    public HtmlPage, public LifecycleBase<FileHtmlPage>, 
     public EphemeralBase<FileHtmlPage>
 {
 public:
@@ -80,7 +77,7 @@ public:
     FileHtmlPage() = default;
     virtual ~FileHtmlPage() = default;
 
-    // --- HtmlPageBase concrete surface ---
+    // --- Ephemeral / Lifecycle concrete surface ---
     bool ResetConcrete()
     {
         // Deliberately does NOT touch children_by_name_, fallback_page_,
@@ -108,8 +105,8 @@ public:
         return ETCS::DestroyEvent{conjugate_key.c_str(), this}();
     }
     
-    bool IsActiveConcrete()     const { return true; }
-    bool IsFileBackedConcrete() const { return kind_ == Kind::File; }
+    bool IsActiveConcrete() const { return true; }
+    bool IsFileBacked() const override { return kind_ == Kind::File; }
 
     // --- Node identity ---
     Kind               GetKind()        const { return kind_; }
@@ -155,7 +152,7 @@ public:
     }
     StaticHtmlPage* GetFallbackPage() const { return fallback_page_; }
 
-    // Default path-extension fallback for ResolveConcrete: when a request
+    // Default path-extension fallback for Resolve: when a request
     // segment does not match any child as written (e.g. "/index"), try the
     // same segment with this extension appended (e.g. "/index.html") before
     // declaring a miss. Empty means no fallback -- exact-name only, which is
@@ -363,9 +360,9 @@ public:
     // response from either way (matching the existing
     // "%.*s"/Content-Length snprintf pattern NetworkProvider.h's own
     // TestPage/StartWebserver already use).
-    HtmlPage_::ResolvedAsset ResolveConcrete(const std::string& request_path) const
+    HtmlPage::ResolvedAsset Resolve(const std::string& request_path) const override
     {
-        HtmlPage_::ResolvedAsset result;
+        HtmlPage::ResolvedAsset result;
 
         std::vector<std::string> segments;
         size_t start = 0;

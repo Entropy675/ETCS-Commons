@@ -232,19 +232,19 @@ DEFINE_WORK_FUNC(HttpServer, Start)
     // should answer to that script's own signal scope, not to whatever
     // happened to be in scope when the entity was first created.
     self.SetRunContext(ctx);
-    self.Start();
+    self.Open(ETCS::Buffer(""));   // Gate: a server is a skin opened with no config
 }
 
 DEFINE_WORK_FUNC(HttpServer, Stop)
 {
     (void)data; (void)ctx;
-    self.Stop();
+    self.Close();
 }
 
 DEFINE_WORK_FUNC(HttpServer, IsStarted)
 {
     (void)ctx;
-    bool started = self.IsStarted();
+    bool started = self.IsOpen();
     data.reset();
     data << started;
 }
@@ -264,7 +264,7 @@ DEFINE_WORK_FUNC(HttpServer, ListPaths)
     {
         ETCS::Entity* child = self.getTypedChild(tag, rid);
         if (!child) continue;
-        if (!child->getInterfacePointer(ETCS::Buffer("HtmlPage"))) continue;
+        if (!HttpServer::asPage(tag, child)) continue;
 
         ETCS_LOG("HttpServer::ListPaths", "  [" << tag.toString() << " RID:" << rid << "]");
         // FileHtmlPage is the only page type that enumerates; a static page
@@ -302,7 +302,7 @@ DEFINE_WORK_FUNC(HttpServer, Delete)
 // ServeTree, which were four near-identical recv/parse/route/send loops
 // differing only in how they resolved a path -- a hardcoded string, an
 // if/else over three fixed names, and a tree walk. Routing now dispatches
-// through HtmlPage_::Resolve, so this body is transport and protocol only,
+// through HtmlPage::Resolve, so this body is transport and protocol only,
 // and a new page type needs no change here at all.
 //
 // Both RIDs are weak references crossing into this server from the manager's
@@ -377,7 +377,7 @@ DEFINE_WORK_FUNC(HttpServer, Serve)
         // path; a page is stored content. route_body must outlive the send
         // below, since asset.data points into it rather than copying.
         ETCS::Buffer route_body;
-        HtmlPage_::ResolvedAsset asset;
+        HtmlPage::ResolvedAsset asset;
         if (self.DispatchRoute(path, route_body, ctx))
         {
             asset.matched   = true;
@@ -985,14 +985,18 @@ DEFINE_WORK_FUNC(TLSContext, TestConnection)
         return;
     }
 
+    // One half on the one connected fd. The peer is outside this runtime, so
+    // this side is one MirrorBuffer, not a pair, and the fd is handed over as
+    // an fd (core/MirrorBuffer.h, "The remote half"). It is the consuming
+    // half, as the half handed to Parse always was here: it reads the fd and
+    // has no write fd, so bioSend has nothing to send on and a handshake
+    // cannot complete through this action until TLS is a Wrapper on the
+    // connection (see the note above this block).
     ETCS::SharedPage* page = ETCS::SharedPage::allocate(ETCS::MemoryArena::getInstance(), 0);
-    ETCS::MirrorBuffer producer, consumer;
-    ETCS::MirrorBuffer::makePair<ETCS::StrategySocket, ETCS::SharedPage>(
-        producer, consumer, page,
-        static_cast<uint64_t>(net_ctx.fd),
-        static_cast<uint64_t>(net_ctx.fd));
+    ETCS::MirrorBuffer link;
+    ETCS::MirrorBuffer::makeRemoteHalf(link, false, page, net_ctx.fd, 0, self.getRID());
 
-    self.ParseConcrete(consumer, ctx);
+    self.ParseConcrete(link, ctx);
 
     if (self.GetState() == MbedTLSContext::State::Complete ||
         self.GetState() == MbedTLSContext::State::Ready)
@@ -1000,9 +1004,11 @@ DEFINE_WORK_FUNC(TLSContext, TestConnection)
     else
         data.writeString("FAIL: handshake");
 
+    // The half owns its end of the connection: its teardown closes the fd, so
+    // mbedtls is left with nothing to close a second time.
+    ETCS::MirrorBuffer::teardownRemoteHalf(link, page);
+    net_ctx.fd = -1;
     mbedtls_net_free(&net_ctx);
-    ETCS::MirrorBuffer::teardownPair<ETCS::StrategySocket, ETCS::SharedPage>(
-        producer, consumer, page);
 }
 
 DEFINE_WORK_FUNC(TLSContext, Handshake)
@@ -1236,7 +1242,7 @@ DEFINE_WORK_FUNC(FileHtmlPage, Resolve)
 {
     (void)ctx;
     std::string path = data.toString();
-    HtmlPage_::ResolvedAsset asset = self.Resolve(path);
+    HtmlPage::ResolvedAsset asset = self.Resolve(path);
     data.reset();
     if (asset.matched)
         data.writeString(("MATCH " + asset.mime_type + " "
@@ -1252,7 +1258,7 @@ DEFINE_WORK_FUNC(FileHtmlPage, Delete)
 }
 
 // ===========================================================================
-// TarpitNode — a self-registering Filter_ + gate-level consumer, the same
+// TarpitNode — a self-registering filter (Gate_::Accepts) + gate-level consumer, the same
 // two-action shape ChessNode/ChessGame already use for route-level
 // filtering (ChessProvider.h's own Filter/Request pair). Registered via
 // HttpServer::AddHandler's optional filter arguments (forwarded straight to

@@ -16,12 +16,12 @@
 // (ChessProvider/ChessProvider/ChessNode.h): a script spawns one, points it
 // at a server via `web.add(HttpServer AddHandler) @tarpit Request @tarpit
 // Filter`, and from that point on HttpServer/ConnectionManager know nothing
-// about tarpits at all -- they only know Filter_ and a gate-level consumer,
+// about tarpits at all -- they only know a named Filter action and a gate-level consumer,
 // the same two things chess and forum have always used. No flag, no special
 // case in the types that dispatch to it.
 //
 // WHY THIS TYPE EXISTS AT ALL, and why it could not simply be another
-// AddRoute-level filter like chess's own: a route-level Filter_
+// AddRoute-level filter like chess's own: a route-level filter
 // (HttpServer::DispatchRoute) only ever runs for a request HttpServer::Serve
 // has ALREADY claimed, read, parsed and is about to answer -- so by the time
 // a route filter gets a look, this connection's fate (some HttpServer,
@@ -33,7 +33,7 @@
 // registers through ConnectionManager::RegisterConsumer, not
 // HttpServer::AddRoute.
 //
-// The one real wrinkle: a gate-level Filter_ has never been able to see a
+// The one real wrinkle: a gate-level filter has never been able to see a
 // PATH before, because ConnectionManager::askFilter has always run at
 // accept time, before a single byte is read. See
 // ConnectionManager::preParseThenDispatch (ConnectionManager.h) for the
@@ -43,7 +43,7 @@
 // this existing.
 //
 // AcceptsConcrete's probe is (manager_rid, conn_rid) -- askFilter's own
-// unchanged format, the same one every OTHER gate-level Filter_ would get --
+// unchanged format, the same one every OTHER gate-level filter would get --
 // not a path string. A route-level filter (ChessNode::AcceptsConcrete) gets
 // handed the path directly because HttpServer::DispatchRoute's own probe
 // format is different (it writes the path itself, per-request, because it
@@ -62,7 +62,7 @@
 // never will, a different failure policy) should not have to reason about
 // the other.
 class TarpitNode :
-    public DeletableBase<TarpitNode>, public FilterBase<TarpitNode>
+    public LifecycleBase<TarpitNode>, public GateBase<TarpitNode>
 {
 public:
     WIRE_TYPE_IDENTITY(TarpitNode);
@@ -70,16 +70,26 @@ public:
     TarpitNode()          = default;
     virtual ~TarpitNode() = default;
 
-    // --- Filter_ concrete surface ---
+    // --- Gate_ concrete surface ---
+    //
+    // What FilterBase was is Gate's Accepts now, so this type claims the skin.
+    // It judges crossings and has no open/closed axis of its own -- that
+    // belongs to the listener in front of it -- so its skin stands open for as
+    // long as it exists and refuses to be closed.
+    bool OpenConcrete(const ETCS::Buffer&) { return true; }
+    bool CloseConcrete()                   { return false; }
+    bool IsOpenConcrete() const            { return true; }
+
+    // Accepts:
     //
     // io carries (manager_rid, conn_rid) IN -- see this class's own top
     // comment for why that is the probe format rather than a path -- and,
     // on acceptance, an equivalence key OUT: the matched path itself,
     // mirroring the empty-means-decline / non-empty-means-accept shape
-    // every other Filter_ in this codebase already uses (Filter.h).
+    // every other judging skin in this codebase already uses (Gate.h).
     // ConnectionManager itself never interprets this key; it exists purely
     // for the log line askFilter's own caller already writes.
-    // LOGS EVERY OUTCOME, deliberately, unlike most Filter_ implementations.
+    // LOGS EVERY OUTCOME, deliberately, unlike most Accepts implementations.
     // A route-level filter that declines is one of several being polled and
     // its silence is readable against the "routed '<path>' -> RID:..." line
     // that follows. This one is the ONLY gate-level filter, it runs before
@@ -124,7 +134,7 @@ public:
         return true;
     }
 
-    // --- Deletable_ concrete surface ---
+    // --- Lifecycle_ concrete surface ---
     bool DeleteConcrete()
     {
         std::string conjugate_key = getSourceModule().toString() + ":" + getSourceTag().toString();

@@ -144,7 +144,7 @@ DEFINE_WORK_FUNC(ForumThread, Delete)
 DEFINE_WORK_FUNC(ForumThread, Filter)
 {
     (void)ctx;
-    self.Accepts(data);   // empty result == declined, by Filter_'s own contract
+    self.Accepts(data);   // empty result == declined (see ForumThread::AcceptsConcrete)
 }
 
 // ── ForumSelf ─────────────────────────────────────────────────────────────────
