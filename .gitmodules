@@ -16,3 +16,6 @@
 [submodule "RenderProvider/vulkan-headers"]
 	path = RenderProvider/vulkan-headers
 	url = https://github.com/KhronosGroup/Vulkan-Headers.git
+[submodule "ChessProvider/stb"]
+	path = ChessProvider/stb
+	url = https://github.com/nothings/stb.git
