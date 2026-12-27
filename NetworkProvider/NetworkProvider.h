@@ -374,20 +374,26 @@ DEFINE_WORK_FUNC(HttpServer, Serve)
         }
 
         // Routes first, pages second. A route is a live entity answering a
-        // path; a page is stored content. route_body must outlive the send
-        // below, since asset.data points into it rather than copying.
+        // path; a page is stored content.
         ETCS::Buffer route_body;
         HtmlPage::ResolvedAsset asset;
-        if (self.DispatchRoute(path, route_body, ctx))
+        const bool routed = self.DispatchRoute(path, route_body, ctx);
+        if (routed) asset = HtmlPage::ResolvedAsset::FromBuffer(route_body, "text/plain");
+        else        asset = self.ResolvePath(path);
+
+        // STORED CONTENT IS NAMED BY ITS BYTES. A page or a file goes out with
+        // its ETag and `no-cache`: the client keeps its copy, asks each time
+        // whether that is still the one, and is answered 304 with no body while
+        // it is. A route's answer is live, so it gets neither.
+        std::string etag;
+        bool        not_modified = false;
+        if (!routed && asset.matched)
         {
-            asset.matched   = true;
-            asset.data      = route_body.buf;
-            asset.length    = route_body.written;
-            asset.mime_type = "text/plain";
-        }
-        else
-        {
-            asset = self.ResolvePath(path);
+            etag = asset.EntityTag();
+            const std::string_view method(c->GetParser().GetMethod(), c->GetParser().GetMethodLen());
+            const std::string_view has = c->GetParser().GetHeader("If-None-Match");
+            not_modified = (method == "GET" || method == "HEAD")
+                        && (has == "*" || has.find(etag) != std::string_view::npos);
         }
 
         // Build custom headers string from connection/state object
@@ -396,6 +402,9 @@ DEFINE_WORK_FUNC(HttpServer, Serve)
         {
             custom_headers_str += header.first + ": " + header.second + "\r\n";
         }
+
+        const std::string caching_hdr =
+            etag.empty() ? std::string() : "ETag: " + etag + "\r\nCache-Control: no-cache\r\n";
 
         // HTTP/1.1 is persistent by default; only close when the client
         // asked, or when this connection has served its budget. Closing
@@ -412,7 +421,15 @@ DEFINE_WORK_FUNC(HttpServer, Serve)
              << " keep=" << keep);
 
         int send_len = 0;
-        if (asset.matched)
+        if (not_modified)
+        {
+            const int n = snprintf(c->SendBuffer().data(), c->SendBuffer().size(),
+                "HTTP/1.1 304 Not Modified\r\nConnection: %s\r\nKeep-Alive: timeout=%d\r\n%s%s\r\n",
+                conn_hdr, SocketConnectionState::TIMEOUT_SECONDS,
+                caching_hdr.c_str(), custom_headers_str.c_str());
+            send_len = (n < 0) ? 0 : (int)std::min((size_t)n, c->SendBuffer().size() - 1);
+        }
+        else if (asset.matched)
         {
             // Only the true fallback -- an extension MimeForExtension has
             // no explicit case for -- downloads instead of opening in-tab.
@@ -440,24 +457,18 @@ DEFINE_WORK_FUNC(HttpServer, Serve)
                 disposition_hdr = "Content-Disposition: attachment; filename=\"" + filename + "\"\r\n";
             }
 
-            // HEADERS ONLY through snprintf; the body is memcpy'd after.
-            // %.*s stops at the first NUL, and a wasm module STARTS with
-            // one -- the magic is literally '\0' 'a' 's' 'm' -- so a
-            // single format call wrote Content-Length: N with a body of
-            // zero bytes for every wasm file, whatever the buffer sizes.
-            // The bytes were dropped at FORMAT time, not storage time,
-            // which is why enlarging NBuffer could not touch this.
-            // memcpy is NUL-safe; this is the binary-body path.
+            // HEADERS ONLY through snprintf; the body is memcpy'd after,
+            // because it is bytes: a wasm module starts with a NUL, where
+            // %.*s would stop.
             //
             // snprintf's return is the length it WANTED to write, not
-            // what fit -- passing it straight to SetSendLen meant an
-            // oversized response had do_send reading PAST the buffer.
-            // Everything below is clamped to what SendBuffer holds.
+            // what fit, so it is checked against the buffer before use.
             //
-            // SendBuffer() is fixed (ETCS_NETWORK_MAX_HEADER_SIZE * 4):
-            // THAT macro is the knob for large assets, not NBuffer. The
-            // real fix for unbounded assets is a chunked send loop feeding
-            // several IOSubmission::Send calls, not yet wired here.
+            // The body goes behind the headers as far as it fits, and what
+            // is left of it is sent from the page's own bytes
+            // (SocketConnectionState::SetSendTail). A page of up to about
+            // 64 KB is therefore one send, and a larger one costs this
+            // connection no memory.
             const size_t cap = c->SendBuffer().size();
             const int hdr_fmt = snprintf(c->SendBuffer().data(), cap,
                 "HTTP/1.1 200 OK\r\n"
@@ -465,26 +476,22 @@ DEFINE_WORK_FUNC(HttpServer, Serve)
                 "Content-Length: %zu\r\n"
                 "Connection: %s\r\n"
                 "Keep-Alive: timeout=%d\r\n"
-                "%s%s\r\n",
-                asset.mime_type.c_str(), asset.length, conn_hdr,
+                "%s%s%s\r\n",
+                asset.mime_type.c_str(), asset.length(), conn_hdr,
                 SocketConnectionState::TIMEOUT_SECONDS,
-                disposition_hdr.c_str(), custom_headers_str.c_str());
+                disposition_hdr.c_str(), caching_hdr.c_str(), custom_headers_str.c_str());
 
-            const size_t hdr_len =
-                (hdr_fmt < 0) ? 0 : std::min((size_t)hdr_fmt, cap - 1);
-
-            if (hdr_fmt < 0 || asset.length > cap - hdr_len)
+            if (hdr_fmt < 0 || (size_t)hdr_fmt >= cap
+                || asset.length() > ETCS_NETWORK_MAX_ASSET_SIZE)
             {
-                // Refuse honestly rather than emit Content-Length: N and
-                // deliver fewer bytes -- that lie IS the client's
-                // partial-transfer / connection-reset symptom. Same
-                // refuse-rather-than-misreport contract as Start
+                // Refuse honestly rather than send headers that were cut
+                // short. Same refuse-rather-than-misreport contract as Start
                 // refusing to come up in plaintext.
-                ETCS_LOG("HttpServer::Serve", "REFUSING '" << path << "' ("
-                         << asset.length << " bytes): SendBuffer holds " << cap
-                         << " (" << (cap - hdr_len) << " free after headers)"
-                         << " -- raise ETCS_NETWORK_MAX_HEADER_SIZE.");
-                const char* err = "asset exceeds send buffer";
+                ETCS_LOG("HttpServer::Serve", "REFUSING '" << path << "': "
+                         << asset.length() << " bytes (limit "
+                         << ETCS_NETWORK_MAX_ASSET_SIZE << ", ETCS_NETWORK_MAX_ASSET_SIZE), "
+                         << hdr_fmt << " bytes of headers (limit " << cap << ").");
+                const char* err = "response exceeds the server's limits";
                 const int e = snprintf(c->SendBuffer().data(), cap,
                     "HTTP/1.1 500 Internal Server Error\r\nConnection: %s\r\n"
                     "Content-Length: %zu\r\n%s\r\n%s",
@@ -496,8 +503,11 @@ DEFINE_WORK_FUNC(HttpServer, Serve)
                 // Deliberately overwrites snprintf's NUL terminator: the
                 // header block ends with its own CRLF, and the body is
                 // raw bytes, not a C string.
-                std::memcpy(c->SendBuffer().data() + hdr_len, asset.data, asset.length);
-                send_len = (int)(hdr_len + asset.length);
+                const size_t hdr_len = (size_t)hdr_fmt;
+                const size_t first   = std::min(asset.length(), cap - hdr_len);
+                std::memcpy(c->SendBuffer().data() + hdr_len, asset.data(), first);
+                send_len = (int)(hdr_len + first);
+                if (first < asset.length()) c->SetSendTail(asset.bytes, first);
             }
         }
         else
@@ -513,7 +523,7 @@ DEFINE_WORK_FUNC(HttpServer, Serve)
 
         ETCS_LOG("HttpServer::Serve", "Serving: "
                  << std::string(c->GetParser().GetMethod(), c->GetParser().GetMethodLen())
-                 << " " << path << " (" << (asset.matched ? "200" : "404") << ")");
+                 << " " << path << " (" << (not_modified ? "304" : asset.matched ? "200" : "404") << ")");
 
         // SEND UNTIL IT IS ALL GONE. A TCP send returns how many bytes the
         // socket ACCEPTED, not how many were asked for -- for a large
@@ -543,7 +553,7 @@ DEFINE_WORK_FUNC(HttpServer, Serve)
             // released on every path out unless handed to new async work.
             ConnRef entry = ConnRef::Wrap(c);
 
-            const size_t total = static_cast<size_t>(c->GetSendLen());
+            const size_t total = c->SendTotal();
             if (total == 0 || offset >= total)
             {
                 // Only a connection whose response fully landed can be
@@ -596,11 +606,12 @@ DEFINE_WORK_FUNC(HttpServer, Serve)
                 return;
             }
 
+            const auto run = c->SendFrom(offset);
             ETCS::IOSubmission send_sub;
             send_sub.op         = ETCS::IOOp::Send;
             send_sub.fd         = c->GetClientFd();
-            send_sub.buffer     = c->SendBuffer().data() + offset;
-            send_sub.buffer_len = total - offset;
+            send_sub.buffer     = const_cast<char*>(run.ptr);   // a Send only reads
+            send_sub.buffer_len = run.len;
             send_sub.priority   = static_cast<int>(ETCS::Priority::Medium);
             send_sub.ctx        = ctx;
 
@@ -865,32 +876,19 @@ DEFINE_WORK_FUNC(HTTPParser, Delete)
 DEFINE_STREAM_FUNC_CONSUME(HTTPParser, ConsumeRequest)
 {
     (void)data;
-    LocalPipePair lpp(ctx);
     self.SetMode(PicoHTTPParser::Mode::Request);
+    self.Parse(stream, ctx);
 
-    ETCS::Buffer frame;
-    while (stream.readRaw(frame))
+    if (self.GetState() == PicoHTTPParser::State::Complete)
     {
-        if (ctx.isInterrupted() || ctx.isTerminated()) break;
-
-        lpp.producer.writeRaw(frame);
-        self.Parse(lpp.consumer, ctx);
-
-        if (self.GetState() == PicoHTTPParser::State::Complete)
-        {
-            ETCS_LOG("HTTPParser::ConsumeRequest",
-                     std::string(self.GetMethod(), self.GetMethodLen()) << " "
-                     << std::string(self.GetPath(), self.GetPathLen()));
-            break;
-        }
-        if (self.GetState() == PicoHTTPParser::State::Error)
-        {
-            ETCS_LOG("HTTPParser::ConsumeRequest", "Parse error");
-            break;
-        }
+        ETCS_LOG("HTTPParser::ConsumeRequest",
+                 std::string(self.GetMethod(), self.GetMethodLen()) << " "
+                 << std::string(self.GetPath(), self.GetPathLen()));
     }
-
-    lpp.producer.closeWrite();
+    else if (self.GetState() == PicoHTTPParser::State::Error)
+    {
+        ETCS_LOG("HTTPParser::ConsumeRequest", "Parse error");
+    }
 }
 
 DEFINE_STREAM_FUNC_PRODUCE(HTTPParser, ProduceResponse)
@@ -1071,31 +1069,18 @@ DEFINE_STREAM_FUNC_PRODUCE(TLSContext, SendData)
 DEFINE_STREAM_FUNC_CONSUME(TLSContext, ReceiveData)
 {
     (void)data; (void)self;
-    LocalPipePair lpp(ctx);
     HTTPParser http;
     http.SetMode(PicoHTTPParser::Mode::Response);
+    http.Parse(stream, ctx);
 
-    ETCS::Buffer frame;
-    while (stream.readRaw(frame))
+    if (http.GetState() == PicoHTTPParser::State::Error)
     {
-        if (ctx.isInterrupted() || ctx.isTerminated()) break;
-
-        lpp.producer.writeRaw(frame);
-        http.Parse(lpp.consumer, ctx);
-
-        if (http.GetState() == PicoHTTPParser::State::Error)
-        {
-            ETCS_LOG("TLSContext::ReceiveData", "HTTP parse error");
-            break;
-        }
-        if (http.GetState() == PicoHTTPParser::State::Complete)
-        {
-            ETCS_LOG("TLSContext::ReceiveData", "HTTP " << http.GetStatus() << " received");
-            break;
-        }
+        ETCS_LOG("TLSContext::ReceiveData", "HTTP parse error");
     }
-
-    lpp.producer.closeWrite();
+    else if (http.GetState() == PicoHTTPParser::State::Complete)
+    {
+        ETCS_LOG("TLSContext::ReceiveData", "HTTP " << http.GetStatus() << " received");
+    }
 }
 
 // ===========================================================================
@@ -1246,7 +1231,7 @@ DEFINE_WORK_FUNC(FileHtmlPage, Resolve)
     data.reset();
     if (asset.matched)
         data.writeString(("MATCH " + asset.mime_type + " "
-                          + std::to_string(asset.length) + " bytes").c_str());
+                          + std::to_string(asset.length()) + " bytes").c_str());
     else
         data.writeString("NOT FOUND");
 }

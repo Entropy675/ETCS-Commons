@@ -13,6 +13,7 @@
 #include <vector>
 #include <string>
 #include <mutex>
+#include <condition_variable>
 #include <memory>
 #include <thread>
 #include <cstring>
@@ -69,7 +70,7 @@ public:
     // line, not an exception unwinding through the executor.
     bool OpenConcrete(const ETCS::Buffer& config)
     {
-        if (listen_fd_ != -1)
+        if (IsStanding())
         {
             ETCS_LOG("ConnectionManager", "Open: already open on port " << port_
                      << " (RID:" << getRID() << ") -- close it first.");
@@ -106,9 +107,10 @@ public:
             return false;
         }
 
-        listen_fd_ = fd;
-        port_      = port;
+        port_ = port;
         stopping_.store(false, std::memory_order_release);
+        { std::lock_guard<std::mutex> lock(pool_mutex_); standing_ = true; }
+        listen_fd_.store(fd, std::memory_order_release);
 
         // Registered BEFORE the first submission, so the scope exists for the
         // entire time the chain does -- there is no window where an accept is
@@ -140,94 +142,63 @@ public:
     // BEFORE the close so an in-flight completion that fires during teardown
     // sees it and declines to resubmit, rather than racing to re-arm a chain
     // against a descriptor that is about to be (or already has been) closed.
+    //
+    // ONE CLOSER. Whoever takes the number out of listen_fd_ does the closing;
+    // to anyone else the gate is already closed, or closing on that thread.
+    // Release, which has to outlast the closer, waits for it.
     bool CloseConcrete()
     {
-        if (listen_fd_ == -1) return true;
+        const int fd = listen_fd_.exchange(-1, std::memory_order_acq_rel);
+        if (fd != -1) closeGate(fd);
+        return true;
+    }
 
+private:
+    // The closer's body. Until its last line standing_ is up, which is what keeps
+    // a Delete on another thread from freeing this under it (ReleaseConcrete).
+    void closeGate(const int closing_fd)
+    {
         stopping_.store(true, std::memory_order_release);
 
         // Joined BEFORE the drain: it captures `this` bare and both of its
         // jobs touch the pool, so it has to be gone before anything below
-        // starts tearing that down. stopping_ is already set, so it exits at
-        // its next check rather than sleeping out a full tick.
+        // starts tearing that down. Woken from its tick rather than waited out.
         if (maintain_running_.exchange(false, std::memory_order_acq_rel)
             && maintain_thread_.joinable())
-            maintain_thread_.join();
-
-        // THE FD NUMBER IS RETIRED HERE, BUT THE DESCRIPTOR IS CLOSED AFTER
-        // THE DRAIN -- see the close below. Taking it out of listen_fd_ now
-        // keeps Close idempotent (a second call returns at the top) and stops
-        // submitAccept re-arming, while leaving the descriptor itself open
-        // for as long as anything still names it.
-        //
-        // That split is the fix for a real hang. This function used to
-        // ::close(listen_fd_) immediately after submitting the cancel below,
-        // and io_uring_prep_cancel_fd resolves its fd when the KERNEL
-        // processes the SQE, not when we submit it -- so the close raced
-        // ahead, the cancel matched nothing, and every outstanding accept
-        // stayed pending forever. io_uring holds its own reference to the
-        // file, so closing the descriptor does NOT retire them either. With
-        // a 32-deep accept window that is 32 references that never come
-        // back. The old 5s ceiling hid it as a pause; without the ceiling it
-        // is a hang, which is how it was finally found.
-        //
-        // SocketConnectionState::ResetConcrete already documents this exact
-        // hazard and already solves it this exact way ("NO CLOSE HERE ...
-        // the close moves to finalizeIfDraining, which already waits for
-        // io_inflight_ to reach zero -- so the number is only released once
-        // nothing names it"). This gate simply never got the same treatment.
-        const int closing_fd = listen_fd_;
-        listen_fd_ = -1;
-
-        // The close is what actually unparks anything waiting on this fd and
-        // is the Gate_ contract's real obligation (see Gate.h). The cancel is
-        // what retires the accept window promptly rather than leaving it
-        // parked on a descriptor nobody will ever connect to again.
-        //
-        // Deliberately skipped during arena teardown. Constructing an
-        // IOSubmission allocates (its SignalContext carries Buffers), and by
-        // the time this runs from ~MemoryArena's own dtor-chain walk,
-        // isTeardown_ is already set -- so the allocation throws
-        // "Allocation after teardown", and that exception unwinds straight
-        // through ~IOSubmission into std::terminate. A real, reproduced abort
-        // on every Ctrl+C with the server running.
-        //
-        // Nothing is lost by skipping it there: the pool's own threads are
-        // already joined by that point in shutdown, so there is no
-        // outstanding submission left for a cancel to reach, and the OS
-        // reclaims the descriptor at process exit regardless.
-        // Whether the mechanism that retires the accept window actually got
-        // armed. The drain below is causal -- it waits for a count to reach
-        // zero rather than for time to pass -- so it may only wait when
-        // something is actually capable of driving that count down. If the
-        // cancel was skipped (teardown) or refused (ring full), the pending
-        // accepts have nothing left to retire them and waiting on them would
-        // be waiting on an event that is never coming.
-        bool cancel_armed = false;
-        if (!ETCS::MemoryArena::getInstance().isTearingDown())
         {
-            ETCS::IOSubmission cancel;
-            cancel.op  = ETCS::IOOp::Cancel;
-            cancel.fd  = closing_fd;
-            cancel.ctx = open_ctx_;
-            cancel_armed = ETCS::ThreadPool::getInstance().submit(std::move(cancel));
-            if (!cancel_armed)
-                ETCS_LOG("ConnectionManager", "Close: cancel submission REFUSED (SQ full) -- "
-                         << inflight_.load() << " accept(s) cannot be retired and will be "
-                            "abandoned rather than waited on.");
+            { std::lock_guard<std::mutex> lock(maintain_mutex_); }   // it is asleep, or has yet to look
+            maintain_stop_.notify_all();
+            maintain_thread_.join();
         }
+
+        // SHUT DOWN HERE, CLOSED AFTER THE DRAIN. The shutdown is what unparks
+        // anything waiting on this descriptor (the Gate_ contract's obligation,
+        // see Gate.h): every pending accept completes with an error, and so
+        // does one that a callback already past stopping_ submits after it. A
+        // cancel would reach only the ones the kernel already has. The number
+        // is out of listen_fd_, which keeps Close idempotent and stops
+        // submitAccept re-arming, and goes back to the OS only once nothing
+        // names it: an accept still queued on a reused number would take
+        // someone else's connection.
+        //
+        // A gate must not come to static destruction open. The pool's threads
+        // are still running there, but the lists the accept scope would find
+        // this entity in are gone. So the exit raises the root's signal, which
+        // ends every pending accept and brings its callback here, and waits
+        // for the accept scope to close (await_scopes_closed, CommandExecutor.h).
+        ::shutdown(closing_fd, SHUT_RDWR);
 
         // Retire connections still MID-HANDSHAKE before draining on them.
         //
         // This is what makes the causal drain below actually converge rather
-        // than merely refuse to lie. The cancel above names listen_fd_, which
+        // than merely refuse to lie. The shutdown above names listen_fd_, which
         // says nothing about any connection's own fd, and the maintenance
         // thread that would otherwise reap a stalled handshake through
         // checkTimeout was joined further up -- so a peer that completes TCP
         // and then says nothing has an outstanding recv that nobody is left
         // to retire. Waiting on that count would be waiting on an event that
-        // is never coming. Reset submits that connection's own cancel, which
-        // surfaces its recv as -ECANCELED, which runs the completion, which
+        // is never coming. Reset shuts that connection's own socket, which
+        // completes its recv, which runs the completion, which
         // settles the handshake as failed and decrements the count. Forcing
         // the event beats timing out on its absence.
         //
@@ -281,12 +252,11 @@ public:
         //
         // If neither holds we keep waiting, indefinitely and on purpose. An
         // in-flight completion that can still arrive WILL arrive: every path
-        // that could otherwise strand one already submits a Cancel to force
-        // it out as -ECANCELED (ResetConcrete, and this function's own
-        // cancel above), so the counts converge on their own without anyone
-        // timing them. A genuine hang here means an invariant is already
-        // broken, and hanging visibly at the point of breakage is a better
-        // outcome than continuing past it -- the wait is what makes the
+        // that could otherwise strand one shuts its socket to force it out
+        // (ResetConcrete, and this function above), so the counts converge on
+        // their own without anyone timing them. A genuine hang here means an
+        // invariant is already broken, and hanging visibly at the point of
+        // breakage is a better outcome than continuing past it -- the wait is what makes the
         // breakage a stoppable event rather than a silent corruption that
         // surfaces somewhere unrelated later.
         //
@@ -296,9 +266,8 @@ public:
         // for why the accept count alone stopped being sufficient once the
         // handshake phase made onConnection asynchronous.
         int spin = 0;
-        while (cancel_armed
-               && (inflight_.load(std::memory_order_acquire) > 0
-                   || tls_handshakes_.load(std::memory_order_acquire) > 0))
+        while (inflight_.load(std::memory_order_acquire) > 0
+               || tls_handshakes_.load(std::memory_order_acquire) > 0)
         {
             ETCS::ThreadPool& pool = ETCS::ThreadPool::getInstance();
 
@@ -354,22 +323,30 @@ public:
             // documents -- this can run on a ThreadPool thread, and a hot
             // spin there starves the very completions being waited on, which
             // would turn a finite wait into a real deadlock.
-            ETCS::LMAXSequentialSharedPage::progressiveYield(spin);
+            ETCS::LMAXSequentialSharedPage::relax(spin);
         }
 
         // NOW the descriptor goes back to the OS -- once the drain above has
-        // established that nothing still names it. Closing any earlier is
-        // what broke the cancel; see the closing_fd comment above.
+        // established that nothing still names it.
         ::close(closing_fd);
-
-        accept_scope_.reset();
-        accept_ctx_ = ETCS::SignalContext{};
 
         ETCS_LOG("ConnectionManager", "Close: stopped listening on port " << port_
                  << " (RID:" << getRID() << ").");
-        return true;
+
+        // The scope first, and only then the word that the gate is down. The
+        // scope takes its flag off this entity as it goes, and a Delete that was
+        // waiting for it goes ahead, but no further than Release, which waits for
+        // standing_. A server's own Delete waits for nothing else here: this is
+        // its child, and only the scopes of the entity being deleted are waited
+        // for. So the unlock is the last touch.
+        accept_ctx_ = ETCS::SignalContext{};
+        accept_scope_.reset();
+        std::lock_guard<std::mutex> lock(pool_mutex_);
+        standing_ = false;
+        gate_down_.notify_all();
     }
 
+public:
     bool IsOpenConcrete() const { return listen_fd_ != -1; }
 
     // --- Ephemeral_ / Lifecycle_ concrete surface ---
@@ -388,15 +365,31 @@ public:
 
     bool IsActiveConcrete() const { return listen_fd_ != -1; }
 
-    bool DeleteConcrete()
+    // Everything this gate has going is over when this returns: the gate shut,
+    // by whichever thread is shutting it, and every connection given back, so
+    // nothing is left that could touch either. Before the destroy, whichever
+    // way that comes, because the cascade frees the connections.
+    void ReleaseConcrete()
     {
         CloseConcrete();
+        std::vector<SocketConnectionState*> live;
+        {
+            std::unique_lock<std::mutex> lock(pool_mutex_);
+            gate_down_.wait(lock, [this] { return !standing_; });
+            for (SocketConnectionState* c : pool_) if (c && c->IsActive()) live.push_back(c);
+        }
+        for (SocketConnectionState* c : live) c->Reset();
+        in_use_.awaitNone();
+    }
+
+    bool DeleteConcrete()
+    {
         std::string conjugate_key = getSourceModule().toString() + ":" + getSourceTag().toString();
         ETCS_LOG("ConnectionManager", "Delete: firing self-DestroyEvent for RID:"
                  << getRID() << " (" << conjugate_key << ")");
-        // Cascades to every live SocketConnectionState child -- the default
-        // now, and correct: a manager going away takes its connections with
-        // it, since nothing else has any way to reach them.
+        // Cascades to every SocketConnectionState child -- the default now, and
+        // correct: a manager going away takes its connections with it, since
+        // nothing else has any way to reach them. All of them are free.
         return ETCS::DestroyEvent{conjugate_key.c_str(), this}();
     }
 
@@ -448,6 +441,7 @@ public:
         return subscribers_.size();
     }
 
+    bool IsStanding() const { std::lock_guard<std::mutex> lock(pool_mutex_); return standing_; }
     int  GetListenFd() const { return listen_fd_; }
     int  GetPort()     const { return port_; }
 
@@ -627,7 +621,7 @@ private:
         bool filtered() const { return filter_rid != 0 && !filter_action.empty(); }
     };
 
-    // Concurrent outstanding accepts. inflight_ already counts them and Close
+    // Concurrent outstanding accepts. armed_ already counts them and Close
     // already drains on it, so the window needs no new bookkeeping.
     //
     // 32, not 8. Confirmed by TcpExtListenOverflows climbing (18 over one
@@ -654,14 +648,20 @@ private:
     static constexpr int    kBacklog      = 128;
 
     std::thread        maintain_thread_;
+    std::mutex         maintain_mutex_;      // its sleep between ticks,
+    std::condition_variable maintain_stop_;  // which Close ends
     std::atomic<bool>  maintain_running_{false};
     std::atomic<long>  rearms_{0};
     // Touched only by the maintenance thread, so a plain int is correct --
     // see reapIdle's own stuck report for what it paces.
     int                stuck_report_tick_ = 0;
 
-    int                 listen_fd_ = -1;
+    std::atomic<int>    listen_fd_{-1};
     int                 port_      = 0;
+    // armed_ is the accept window: submissions with no completion yet.
+    // inflight_ is what Close drains on: the same, and every completion until
+    // its callback has returned.
+    std::atomic<int>    armed_{0};
     std::atomic<int>    inflight_{0};
     std::atomic<bool>   stopping_{false};
 
@@ -713,11 +713,11 @@ private:
     //
     // Convergence is FORCED, not awaited: CloseConcrete resets every
     // still-handshaking connection before it drains on this, so each one's
-    // own cancel surfaces its outstanding recv as -ECANCELED and settles it.
+    // own shutdown completes its outstanding recv and settles it.
     // Without that step this count would genuinely never reach zero for a
     // peer that completes TCP and then goes silent -- the maintenance thread
     // that would normally reap it via checkTimeout is joined before the
-    // drain, and the cancel on listen_fd_ says nothing about a connection's
+    // drain, and the shutdown of listen_fd_ says nothing about a connection's
     // own fd. See that call site for why only handshaking connections are
     // retired and established ones are left alone.
     std::atomic<int>    tls_handshakes_{0};
@@ -781,14 +781,24 @@ private:
     // Sized in powers of two: double at >2/3 in use, halve at <1/3. The gap
     // between the two thresholds is what stops a load hovering at a boundary
     // from growing and shrinking on alternate accepts.
+    //
+    // A halving also waits for quiet_: as many accepts in a row under 1/3 as
+    // the pool has slots. A lull between two bursts looks idle to any single
+    // accept, and minting or destroying a slot is a round-trip to the loader.
+    // Counted this way, a halving destroys at most one slot for every two
+    // accepts that had no use for it.
     static constexpr size_t kMinPool = 8;
     static constexpr size_t kMaxPool = 4096;
 
     mutable std::mutex                  pool_mutex_;
     std::vector<SocketConnectionState*> pool_;
     size_t                              pool_cursor_ = 0;
-    std::atomic<int>                    in_use_{0};
-    std::atomic<bool>                   growing_{false};
+    size_t                              quiet_ = 0;         // under pool_mutex_
+    ConnectionsInUse                    in_use_;
+    bool                                standing_ = false;  // under pool_mutex_: Open until the closer is done
+    std::condition_variable             gate_down_;         // standing_ went
+    bool                                growing_ = false;   // under pool_mutex_
+    std::condition_variable             pool_grown_;        // a growth ended
 
     // Rotating cursor rather than a scan from zero: in the steady state the
     // next slot is free, so the common case is one CAS.
@@ -799,9 +809,14 @@ private:
     // behind it, which is the coupling the pool exists to remove. Growth mints
     // outside the lock and splices in; shrink collects victims under the lock
     // and destroys them after releasing it.
+    //
+    // REFUSED ONLY WHEN THE POOL CANNOT GROW. An accept that finds no free slot
+    // grows the pool, or waits out the growth another accept already started,
+    // and claims again. Each round has a larger pool than the last, so the loop
+    // ends in a claim or at kMaxPool.
     SocketConnectionState* acquireConnection(int fd)
     {
-        for (int attempt = 0; attempt < 2; ++attempt)
+        while (true)
         {
             SocketConnectionState* claimed = nullptr;
             bool want_grow = false;
@@ -816,7 +831,7 @@ private:
                     if (c && c->TryClaim(fd))
                     {
                         pool_cursor_ = (idx + 1) % n;
-                        in_use_.fetch_add(1, std::memory_order_acq_rel);
+                        in_use_.take();
                         claimed = c;
                         break;
                     }
@@ -824,11 +839,23 @@ private:
                 rebalanceLocked(want_grow, victims);
             }
 
+            // Each destroy waits on the loader. A gate that is closing keeps
+            // the rest: they go when it does.
             for (SocketConnectionState* v : victims)
-                ETCS::DestroyEvent{"NetworkProvider:SocketConnectionState", v, true}();
+            {
+                if (!closing())
+                {
+                    ETCS::DestroyEvent{"NetworkProvider:SocketConnectionState", v, true}();
+                    continue;
+                }
+                std::lock_guard<std::mutex> lock(pool_mutex_);
+                pool_.push_back(v);
+            }
 
             if (claimed) { if (want_grow) growPool(); return claimed; }
-            if (!growPool()) break;
+            const Growth g = growPool();
+            if (g == Growth::Full) break;
+            if (g == Growth::Elsewhere) awaitGrowth();
         }
 
         ETCS_LOG("ConnectionManager", "pool exhausted at " << pool_.size()
@@ -836,39 +863,68 @@ private:
         return nullptr;
     }
 
+    // Told to stop, by Close or by a signal on the accept chain.
+    bool closing() const
+    {
+        return stopping_.load(std::memory_order_acquire)
+            || accept_ctx_.isInterrupted() || accept_ctx_.isTerminated();
+    }
+
+    enum class Growth { Grown, Elsewhere, Full };
+
     // Mints outside pool_mutex_, splices in under it. growing_ keeps two
-    // concurrent accepts from each minting a full block.
-    bool growPool()
+    // concurrent accepts from each minting a full block: the second is told
+    // the growth is Elsewhere.
+    Growth growPool()
     {
         size_t cur, target;
         {
             std::lock_guard<std::mutex> lock(pool_mutex_);
+            if (growing_) return Growth::Elsewhere;
             cur    = pool_.size();
             target = (cur == 0) ? kMinPool : cur * 2;
-            if (target > kMaxPool) return false;
+            if (target > kMaxPool) return Growth::Full;
+            growing_ = true;
         }
-        if (growing_.exchange(true, std::memory_order_acq_rel)) return false;
 
+        // The end of a growth is said on every way out, a throwing mint
+        // included: an accept may be asleep on it.
         std::vector<SocketConnectionState*> fresh;
-        for (size_t i = cur; i < target; ++i)
+        struct Ends
         {
-            SocketConnectionState* c = addTag<SocketConnectionState>();
-            if (!c) { ETCS_LOG("ConnectionManager", "addTag<SocketConnectionState> failed at " << i); break; }
-            c->SetPoolCounter(&in_use_);
-            fresh.push_back(c);
+            ConnectionManager&                         cm;
+            const std::vector<SocketConnectionState*>& fresh;
+            ~Ends()
+            {
+                std::lock_guard<std::mutex> lock(cm.pool_mutex_);
+                for (SocketConnectionState* c : fresh) cm.pool_.push_back(c);
+                cm.growing_ = false;
+                cm.pool_grown_.notify_all();
+            }
+        };
+        {
+            Ends ends{*this, fresh};
+            fresh.reserve(target - cur);
+            for (size_t i = cur; i < target; ++i)
+            {
+                if (closing()) break;   // each mint waits on the loader
+                SocketConnectionState* c = addTag<SocketConnectionState>();
+                if (!c) { ETCS_LOG("ConnectionManager", "addTag<SocketConnectionState> failed at " << i); break; }
+                c->SetPoolCounter(&in_use_);
+                fresh.push_back(c);
+            }
         }
 
-        size_t now = 0;
-        {
-            std::lock_guard<std::mutex> lock(pool_mutex_);
-            for (SocketConnectionState* c : fresh) pool_.push_back(c);
-            now = pool_.size();
-        }
-        growing_.store(false, std::memory_order_release);
+        ETCS_LOG("ConnectionManager", "pool grown " << cur << " -> " << cur + fresh.size()
+                 << " (in use " << in_use_.count() << ")");
+        return fresh.empty() ? Growth::Full : Growth::Grown;
+    }
 
-        ETCS_LOG("ConnectionManager", "pool grown " << cur << " -> " << now
-                 << " (in use " << in_use_.load() << ")");
-        return !fresh.empty();
+    // Asleep until the growth in flight has ended, whoever runs it.
+    void awaitGrowth()
+    {
+        std::unique_lock<std::mutex> lock(pool_mutex_);
+        pool_grown_.wait(lock, [this] { return !growing_; });
     }
 
     // Reports what to do rather than doing it: both actions block on the
@@ -876,11 +932,14 @@ private:
     void rebalanceLocked(bool& want_grow, std::vector<SocketConnectionState*>& victims)
     {
         const size_t n    = pool_.size();
-        const int    used = in_use_.load(std::memory_order_acquire);
+        const int    used = in_use_.count();
 
+        if (static_cast<size_t>(used) * 3 >= n) quiet_ = 0;
         if (static_cast<size_t>(used) * 3 >= n * 2) { want_grow = true; return; }
         if (n <= kMinPool) return;
         if (static_cast<size_t>(used) * 3 >= n) return;
+        if (++quiet_ < n) return;
+        quiet_ = 0;
 
         const size_t target = n / 2;
         // Free entries only. A Draining or Clearing connection is skipped
@@ -1010,7 +1069,7 @@ private:
     // Bring the outstanding-accept count back up to the window.
     void topUpAccepts()
     {
-        for (int live = inflight_.load(std::memory_order_acquire);
+        for (int live = armed_.load(std::memory_order_acquire);
              live < static_cast<int>(kAcceptWindow);
              ++live)
             submitAccept();
@@ -1043,13 +1102,17 @@ private:
             while (maintain_running_.load(std::memory_order_acquire)
                    && !stopping_.load(std::memory_order_acquire))
             {
-                ETCS_SLEEP_MS(kMaintainMs);
+                {
+                    std::unique_lock<std::mutex> tick(maintain_mutex_);
+                    maintain_stop_.wait_for(tick, std::chrono::milliseconds(kMaintainMs), [this]
+                        { return stopping_.load(std::memory_order_acquire); });
+                }
                 if (stopping_.load(std::memory_order_acquire) || listen_fd_ == -1) break;
                 if (accept_ctx_.isInterrupted() || accept_ctx_.isTerminated()) break;
 
                 reapIdle();
 
-                const int live = inflight_.load(std::memory_order_acquire);
+                const int live = armed_.load(std::memory_order_acquire);
                 if (live < static_cast<int>(kAcceptWindow))
                 {
                     ETCS_LOG("ConnectionManager", "MAINT: accept window at " << live
@@ -1062,7 +1125,7 @@ private:
     }
 
     // Snapshot under the lock, act outside it: checkTimeout can Reset, which
-    // submits a cancel and can run finalize, and none of that should happen
+    // shuts a socket and can run finalize, and none of that should happen
     // while an accept is blocked waiting for pool_mutex_.
     void reapIdle()
     {
@@ -1081,7 +1144,7 @@ private:
         // STUCK REPORT. A connection that is IsActive() but no longer open
         // is mid-drain: Reset has run, but finalizeIfDraining has not, which
         // means io_inflight_ has not reached zero. That is NORMAL for a tick
-        // or two while a cancel surfaces the outstanding op as -ECANCELED --
+        // or two while the shutdown completes the outstanding op --
         // and PERMANENT if a reference was leaked, because nothing else will
         // ever drive that count down and the connection's pool slot is gone
         // for the process's lifetime.
@@ -1119,6 +1182,7 @@ private:
         if (accept_ctx_.isInterrupted() || accept_ctx_.isTerminated()) return;
 
         inflight_.fetch_add(1, std::memory_order_acq_rel);
+        armed_.fetch_add(1, std::memory_order_acq_rel);
 
         ETCS::IOSubmission sub;
         sub.op       = ETCS::IOOp::Accept;
@@ -1140,10 +1204,15 @@ private:
         // zero before releasing it, so no completion can outlive the entity.
         sub.callback = [this](ETCS::IOCompletion comp) mutable
         {
-            // Decrement FIRST, on every path out -- Close's drain below can
-            // only reach zero if every submission counts itself done
-            // regardless of outcome.
-            inflight_.fetch_sub(1, std::memory_order_acq_rel);
+            // Out of the window at once, and out of Close's drain on every
+            // path out, once nothing below can touch this entity any more.
+            armed_.fetch_sub(1, std::memory_order_acq_rel);
+            struct Counted
+            {
+                std::atomic<int>* n;
+                void done() { if (n) n->fetch_sub(1, std::memory_order_acq_rel); n = nullptr; }
+                ~Counted()  { done(); }
+            } counted{&inflight_};
 
             // An interrupt on the accept scope means the chain is over, and
             // since the chain is the only thing keeping accept_scope_ alive,
@@ -1174,7 +1243,13 @@ private:
                              << " usage=" << g.getUsage()
                              << " dtor_records=" << g.getDtorRecordCount());
                 }
-                CloseConcrete();
+                // Taken before this completion's own count goes, and the count
+                // before the close that drains on it: between the two it is
+                // the closer's scope that holds this entity. Someone else's to
+                // close, and nothing here is touched again.
+                const int fd = listen_fd_.exchange(-1, std::memory_order_acq_rel);
+                counted.done();
+                if (fd != -1) closeGate(fd);
                 return;
             }
 
@@ -1206,6 +1281,7 @@ private:
         };
         if (!ETCS::ThreadPool::getInstance().submit(std::move(sub)))
         {
+            armed_.fetch_sub(1, std::memory_order_acq_rel);
             inflight_.fetch_sub(1, std::memory_order_acq_rel);
             if (retry >= 200)
             {
@@ -1504,7 +1580,7 @@ private:
         // lock addTag and getTypedChild both need -- O(live connections) of
         // lock-held work on every accept, to log a count. pool_.size() is the
         // same number.
-        ETCS_LOG("CM.mem", "pool=" << pool_.size() << " in_use=" << in_use_.load());
+        ETCS_LOG("CM.mem", "pool=" << pool_.size() << " in_use=" << in_use_.count());
     }
 };
 

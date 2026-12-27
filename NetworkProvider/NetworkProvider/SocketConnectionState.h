@@ -5,8 +5,39 @@
 #include "TLSServerContext.h"
 #include <array>
 #include <atomic>
+#include <condition_variable>
 #include <cstring>
+#include <memory>
+#include <mutex>
+#include <string>
+#include <sys/socket.h>
 #include <unistd.h>
+
+// How many of a manager's connections are claimed, and the wait for none.
+// Given back under the lock, whose release is the giver's last touch: a manager
+// that has waited may be freed at once.
+class ConnectionsInUse
+{
+public:
+    int  count() const { return n_.load(std::memory_order_acquire); }
+    void take()        { n_.fetch_add(1, std::memory_order_acq_rel); }
+    void give()
+    {
+        std::lock_guard<std::mutex> lock(mu_);
+        if (n_.fetch_sub(1, std::memory_order_acq_rel) == 1) none_.notify_all();
+    }
+    void awaitNone()
+    {
+        std::unique_lock<std::mutex> lock(mu_);
+        none_.wait(lock, [this] { return count() == 0; });
+    }
+
+private:
+    std::atomic<int>        n_{0};
+    std::mutex              mu_;
+    std::condition_variable none_;
+};
+
 // SocketConnectionState — one open connection's runtime state, NetworkProvider's
 // own type. What the ConnectionState family once declared (the fd, the page
 // reference, whether it is still open) is this type's plain surface below: one
@@ -78,7 +109,7 @@ class SocketConnectionState :
 {
 private:
     // Free / Serving / Draining, and the third is load-bearing. Reset is
-    // ASYNCHRONOUS: it cancels and closes, but outstanding io_uring
+    // ASYNCHRONOUS: it shuts the socket, but outstanding io_uring
     // submissions still have to retire before this object can be handed to a
     // new client. Draining is "not reusable yet, not serving anyone" -- with
     // only two states a reused connection could receive a completion belonging
@@ -107,7 +138,7 @@ private:
     // only place a connection becomes reusable. Raw pointer rather than a back
     // reference to the manager: this type has no business knowing what a
     // ConnectionManager is.
-    std::atomic<int>*  pool_counter_ = nullptr;
+    ConnectionsInUse*  pool_counter_ = nullptr;
     std::chrono::steady_clock::time_point last_activity_ = std::chrono::steady_clock::now();
 public:
     // Public so Serve can advertise it in the Keep-Alive header -- a client
@@ -122,21 +153,11 @@ private:
     // which would now just be sizeof(char*) = 8) — same fix PicoHTTPParser's
     // own accum_ needed for the identical reason.
     static constexpr size_t kRecvBufSize = ETCS_NETWORK_MAX_HEADER_SIZE;
-    /*
- * THE ONLY BUFFER AN ASSET HAS TO FIT IN, until the send path can chunk.
- *
- * Sized off ETCS_NETWORK_MAX_ASSET_SIZE rather than off the header constant,
- * because a whole .wasm goes out in one send and a request header does not.
- * They were the same macro, so raising it for the binary raised recv, both
- * cipher buffers and the parser accumulator with it -- four buffers that never
- * needed a byte more, on every pooled connection, memset in the constructor
- * below and therefore resident. Measured at 160 MiB of RSS for an idle server.
- *
- * STILL THE WRONG SHAPE, and ETCS_API.h says why: this should grow and shrink
- * on the same rebalance ConnectionManager already runs over its slots, not be
- * fixed at whatever the largest asset happens to be.
- */
-    static constexpr size_t kSendBufSize = ETCS_NETWORK_MAX_ASSET_SIZE;
+    // The head of a response: its headers and as much of the body as fits
+    // behind them, so a small page is one send. The rest of a larger body goes
+    // out of the page's own bytes (SetSendTail) and never through here, which
+    // is why no asset's size shows up in what a pooled connection holds.
+    static constexpr size_t kSendBufSize = ETCS_NETWORK_MAX_HEADER_SIZE;
     // TLS ciphertext staging, in and out. ETCS_NETWORK_MAX_HEADER_SIZE
     // (64KB) comfortably covers several max-size (~16KB) TLS records
     // queued at once -- same "named constant, not sizeof(...)" discipline
@@ -160,6 +181,7 @@ private:
         char*  data() const { return ptr; }
         size_t size() const { return len; }
     };
+    struct ByteRun { const char* ptr; size_t len; };
 
 public:
     WIRE_TYPE_IDENTITY(SocketConnectionState);
@@ -267,7 +289,7 @@ public:
         return true;
     }
 
-    void SetPoolCounter(std::atomic<int>* c) { pool_counter_ = c; }
+    void SetPoolCounter(ConnectionsInUse* c) { pool_counter_ = c; }
 
     // Bracket every IOSubmission that names this connection's fd. NoteComplete
     // must be the LAST thing a completion callback does: it can publish this
@@ -310,38 +332,28 @@ public:
     // IsActive() stays true until the last completion retires.
     bool ResetConcrete()
     {
-        Phase expect = Phase::Serving;
-        if (!phase_.compare_exchange_strong(expect, Phase::Draining,
-                                            std::memory_order_acq_rel))
-            return true;
+        // A reference of its own, before anything else and only from a live
+        // one: while it is held the last completion cannot close the
+        // descriptor and hand its number to a newer connection.
+        int live = io_inflight_.load(std::memory_order_acquire);
+        while (live > 0 && !io_inflight_.compare_exchange_weak(live, live + 1,
+                                                               std::memory_order_acq_rel)) {}
+        const bool held = live > 0;
 
-        // Cancel surfaces pending recv/send as -ECANCELED so their callbacks
-        // run promptly instead of the drain waiting on a peer that may never
-        // send again. Skipped during arena teardown for the same reason
-        // ConnectionManager::CloseConcrete skips it -- constructing an
-        // IOSubmission allocates, and allocation after teardown throws through
-        // a destructor into std::terminate.
-        //
-        // NO CLOSE HERE. io_uring_prep_cancel_fd resolves the fd when the
-        // KERNEL processes the SQE, not when we submit it. Closing now returns
-        // the number to the kernel immediately, the next accept is handed the
-        // same fd, Serve submits a recv on it, and the cancel then lands on the
-        // NEW connection's recv. The close moves to finalizeIfDraining, which
-        // already waits for io_inflight_ to reach zero -- so the number is only
-        // released once nothing names it.
-        // Read once. Between the CAS above and here, another thread's final
-        // NoteComplete can reach Clearing and close -- so this must not read
-        // client_fd_ twice and must not write it at all.
-        const int fd = client_fd_.load(std::memory_order_acquire);
-        if (io_inflight_.load(std::memory_order_acquire) > 0
-            && fd != -1
-            && !ETCS::MemoryArena::getInstance().isTearingDown())
+        Phase expect = Phase::Serving;
+        const bool mine = phase_.compare_exchange_strong(expect, Phase::Draining,
+                                                         std::memory_order_acq_rel);
+        // The shutdown completes a pending recv or send at once, instead of the
+        // drain waiting on a peer that may never send again, and completes as
+        // promptly one that a callback already past the phase submits after
+        // it. A cancel would miss that one, and nobody would be left to end it.
+        if (mine && held)
         {
-            ETCS::IOSubmission cancel;
-            cancel.op = ETCS::IOOp::Cancel;
-            cancel.fd = fd;
-            ETCS::ThreadPool::getInstance().submit(std::move(cancel));
+            const int fd = client_fd_.load(std::memory_order_acquire);
+            if (fd != -1) ::shutdown(fd, SHUT_RDWR);
         }
+        if (held) { NoteComplete(); return true; }
+        if (!mine) return true;
 
         finalizeIfDraining();
         return true;
@@ -393,6 +405,30 @@ public:
     TLSServerContext& GetTLS() { return tls_; }
     int  GetSendLen() const  { return send_len_; }
     void SetSendLen(int len) { send_len_ = len; }
+
+    // THE RESPONSE IS TWO RUNS OF BYTES: send_buf_ up to send_len_, then what
+    // is left of the body, read where the page keeps it. The tail holds a
+    // share of those bytes, so a page that is reset, replaced or deleted
+    // while they are going out lets go of its own share and the send still
+    // reads what it started with. Dropped with the response: by
+    // RecycleForNextRequest, or by finalizeIfDraining once no submission can
+    // still be reading.
+    void SetSendTail(std::shared_ptr<const std::string> bytes, size_t from)
+    {
+        tail_      = std::move(bytes);
+        tail_from_ = from;
+    }
+    size_t SendTotal() const
+    { return static_cast<size_t>(send_len_) + (tail_ ? tail_->size() - tail_from_ : 0); }
+    // The unbroken run of the response that starts at offset. One send covers
+    // at most this; an offset below SendTotal() always has one.
+    ByteRun SendFrom(size_t offset) const
+    {
+        const size_t head = static_cast<size_t>(send_len_);
+        if (offset < head || !tail_) return ByteRun{send_buf_ + offset, head - offset};
+        const size_t at = tail_from_ + (offset - head);
+        return ByteRun{tail_->data() + at, tail_->size() - at};
+    }
     void SetRecvLen(int len) { recv_len_ = len; }
 
     // Keep-alive bookkeeping. Bounded so one client cannot hold a pooled
@@ -413,6 +449,7 @@ public:
         if (send_len_ > 0) std::memset(send_buf_, 0, static_cast<size_t>(send_len_));
         recv_len_ = 0;
         send_len_ = 0;
+        tail_.reset();
         markActive();
     }
 private:
@@ -453,23 +490,26 @@ private:
         page_rid_ = 0;
         parser_.ResetConcrete();
         // Only the bytes actually written. A blind memset of both buffers is
-        // 40KB per request on a path otherwise bounded by syscalls; recv is
+        // 128KB per request on a path otherwise bounded by syscalls; recv is
         // bounded by recv_len_ and send by send_len_, so nothing beyond those
         // is ever read.
         if (recv_len_ > 0) std::memset(recv_buf_, 0, static_cast<size_t>(recv_len_));
         if (send_len_ > 0) std::memset(send_buf_, 0, static_cast<size_t>(send_len_));
         recv_len_ = 0;
         send_len_ = 0;
+        tail_.reset();
 
-        // Counter before Free: a claimer that wins the instant Free lands will
-        // increment, and the two must not cross.
-        if (pool_counter_) pool_counter_->fetch_sub(1, std::memory_order_acq_rel);
+        ConnectionsInUse* const in_use = pool_counter_;
 
         // Seed the next claimer's dispatch reference BEFORE publishing Free.
         io_inflight_.store(1, std::memory_order_release);
 
         // LAST. Nothing may touch this object after this store.
         phase_.store(Phase::Free, std::memory_order_release);
+
+        // The manager's count after Free, so a manager that reads none knows
+        // that no connection of its is still being worked on.
+        if (in_use) in_use->give();
     }
 
     std::atomic<int> client_fd_{-1};
@@ -510,6 +550,8 @@ private:
 
     char* recv_buf_ = nullptr;
     char* send_buf_ = nullptr;
+    std::shared_ptr<const std::string> tail_;       // the page's bytes, shared
+    size_t                             tail_from_ = 0;
 
     // Plain composed member, not arena-redirected the way parser_ is --
     // TLSServerContext is not an Entity (see its own top comment) and owns

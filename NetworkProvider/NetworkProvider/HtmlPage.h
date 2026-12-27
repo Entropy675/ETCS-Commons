@@ -4,6 +4,7 @@
 #include "../../../ontology.h"
 #include <filesystem>
 #include <fstream>
+#include <memory>
 #include <string>
 
 // HtmlPage -- what this module's server asks of a page, and this module's own.
@@ -31,21 +32,45 @@ public:
     void SetCssRaw(const ETCS::NBuffer& overwrite)  { css_content_ = overwrite; }
     void SetJsRaw(const ETCS::NBuffer& overwrite)   { js_content_ = overwrite; }
 
-    // ResolvedAsset -- a flattened, non-owning {data, length, mime} triple:
-    // the one answer shape every page gives. The server builds its whole HTTP
-    // response from this without knowing whether the source was a disk tree
-    // or a synthesized buffer.
+    // ResolvedAsset -- {bytes, mime}: the one answer shape every page gives.
+    // The server builds its whole HTTP response from this without knowing
+    // whether the source was a disk tree or a synthesized buffer.
     //
-    // Non-owning by design: data points into whatever the resolving page
-    // already holds (a std::string's bytes, an NBuffer's buf), valid only as
-    // long as that page is alive and unmodified. Callers build a response
-    // from it immediately and must never store it, as the data can go stale.
+    // THE BYTES ARE SHARED AND NEVER CHANGE. Whoever holds the answer may keep
+    // reading them for as long as it holds it, whatever becomes of the page: a
+    // page that has new content makes new bytes. A page that rewrites its
+    // content in place answers with a copy (FromBuffer).
     struct ResolvedAsset
     {
-        bool        matched   = false;
-        const char* data      = nullptr;
-        size_t      length    = 0;
-        std::string mime_type = "application/octet-stream";
+        bool                               matched = false;
+        std::shared_ptr<const std::string> bytes;
+        std::string                        mime_type = "application/octet-stream";
+
+        static ResolvedAsset Of(std::shared_ptr<const std::string> b, std::string mime)
+        {
+            ResolvedAsset a;
+            a.matched   = b != nullptr;
+            a.bytes     = std::move(b);
+            a.mime_type = std::move(mime);
+            return a;
+        }
+        template<size_t N>
+        static ResolvedAsset FromBuffer(const ETCS::TBuffer<N>& b, std::string mime)
+        { return Of(std::make_shared<const std::string>(b.buf, b.written), std::move(mime)); }
+
+        const char* data()   const { return bytes ? bytes->data() : nullptr; }
+        size_t      length() const { return bytes ? bytes->size() : 0; }
+
+        // The bytes' own name, as an HTTP ETag. Hashed when asked and never
+        // kept: a remount may put new bytes where these were, and a kept name
+        // would vouch for the old ones.
+        std::string EntityTag() const
+        {
+            char tag[24];
+            snprintf(tag, sizeof tag, "\"%016llx\"",
+                     static_cast<unsigned long long>(XXH3_64bits(data(), length())));
+            return tag;
+        }
     };
 
     // The routing surface. With resolution asked through this one base, a

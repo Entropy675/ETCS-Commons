@@ -101,16 +101,10 @@
 // consults -- and the fix is the same: consult it, at the one place the
 // chain can actually be stopped, which is before arming the next op.
 //
-// THE WATCHDOG IS THE BACKSTOP YOU DO NOT WANT TO REACH. ThreadPool's
-// watchdog starts a 500ms clock when a signal appears on a running task's
-// context and escalates if the task neither finishes nor notices
-// (ThreadPool::watchdog_loop). That escalation is deliberately severe and
-// its exact scope is a live design question -- today it takes the whole
-// process down; it may narrow to killing and reloading just the offending
-// module, replaying the ETCS trace that targeted it in sequence after the
-// previous one. Either way the blast radius is far larger than one
-// connection, so the cost of a missing check here is not a leaked pool
-// slot -- it is everything else that was running at the time.
+// THE WATCHDOG IS THE BACKSTOP YOU DO NOT WANT TO REACH. It counts how often
+// a running task's own context was told to stop, and cancels the task's thread
+// when it goes on regardless (ThreadPool::watchdog_loop). What that task held
+// stays held, so the cost of a missing check here is more than one connection.
 //
 // Both reasons point at the same cheap guard, and it is the same one
 // do_recv already opens with in NetworkProvider.h. Recursion re-enters
@@ -221,9 +215,8 @@ inline bool DriveTLSHandshake(SocketConnectionState* conn, ETCS::Entity* owner,
                                std::function<void(bool)> on_settled)
 {
     // Before any mbedtls work, not after: a handshake is several round
-    // trips with no request in it yet, and this is the phase most able to
-    // outrun the watchdog's 500ms budget against a slow peer. See this
-    // file's own watchdog note. IsConnectionOpen covers a Reset that
+    // trips with no request in it yet, and this is the phase a slow peer can
+    // stretch the most. See this file's own watchdog note. IsConnectionOpen covers a Reset that
     // landed concurrently (reapIdle's own timeout sweep, or a manager
     // teardown) -- re-arming I/O on a draining connection would submit
     // against an fd finalizeIfDraining is about to close.
@@ -422,8 +415,8 @@ inline bool SubmitTLSRecv(SocketConnectionState* conn, ETCS::Entity* owner,
 }
 
 // Steady-state write, once Established. offset/total are PLAINTEXT offsets
-// into conn->SendBuffer(), exactly the offsets HttpServer::Serve's own
-// do_send already tracks. This is the "own equivalent accounting" the
+// into the response (conn->SendFrom), exactly the offsets HttpServer::Serve's
+// own do_send already tracks. This is the "own equivalent accounting" the
 // carry-forward doc calls for: mbedtls_ssl_write has partial-write
 // semantics over plaintext (it may consume less than requested per call,
 // same as a raw send()), and each chunk it DOES consume must have its
@@ -451,9 +444,8 @@ inline bool SubmitTLSSend(SocketConnectionState* conn, ETCS::Entity* owner,
     { conn->Reset(); on_progress(-1); return true; }
 
     auto& tls = conn->GetTLS();
-    const unsigned char* plain =
-        reinterpret_cast<const unsigned char*>(conn->SendBuffer().data()) + offset;
-    int ret = tls.WritePlain(plain, total - offset);
+    const auto run = conn->SendFrom(offset);
+    int ret = tls.WritePlain(reinterpret_cast<const unsigned char*>(run.ptr), run.len);
 
     // One drain covers every outcome that can leave ciphertext staged: a
     // successful write (the encrypted record itself), a WANT_WRITE (staging

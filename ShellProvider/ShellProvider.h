@@ -129,7 +129,7 @@ DEFINE_WORK_FUNC(Shell, Report)
 DEFINE_WORK_FUNC(Shell, Delete)
 {
     (void)ctx; (void)data;
-    self.DeleteConcrete();
+    self.Delete();
 }
 
 #endif // SHELLPROVIDER_H__

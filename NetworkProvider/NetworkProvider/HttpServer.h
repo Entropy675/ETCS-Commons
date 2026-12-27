@@ -124,9 +124,17 @@ public:
 
     // --- Lifecycle_ concrete surface ---
 
+    // The gate shut and its connections given back. The manager itself is this
+    // entity's child, and goes with it.
+    void ReleaseConcrete()
+    {
+        if (manager_) manager_->Release();
+        manager_ = nullptr;
+        started_ = false;
+    }
+
     bool DeleteConcrete()
     {
-        CloseConcrete();
         std::string conjugate_key = getSourceModule().toString() + ":" + getSourceTag().toString();
         ETCS_LOG("HttpServer", "Delete: firing self-DestroyEvent for RID:"
                  << getRID() << " (" << conjugate_key << ")");

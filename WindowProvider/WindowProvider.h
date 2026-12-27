@@ -156,7 +156,7 @@ DEFINE_STREAM_FUNC_PRODUCE(Window, ProduceEvents)
     // etcs_cooperative_pause_ms (core/ETCS_API.h).
     while (!self.IsActive())
     {
-        if (ctx.isInterrupted() || ctx.isTerminated()) return;
+        if (ctx.isInterrupted() || ctx.isTerminated() || !stream.isOpen()) return;
         if (!etcs_cooperative_pause_ms(1))
         {
             // Only reachable if this producer was NOT detached: IsActive() flips
@@ -177,7 +177,7 @@ DEFINE_STREAM_FUNC_PRODUCE(Window, ProduceEvents)
     ETCS::Buffer slot;
     bool stream_alive = true;
 
-    while (self.IsActive() && stream_alive)
+    while (self.IsActive() && stream_alive && stream.isOpen())
     {
         if (ctx.isInterrupted() || ctx.isTerminated()) break;
 
@@ -232,7 +232,7 @@ DEFINE_STREAM_FUNC_PRODUCE(Window, ProducePointer)
     // etcs_cooperative_pause_ms (core/ETCS_API.h).
     while (!self.IsActive())
     {
-        if (ctx.isInterrupted() || ctx.isTerminated()) return;
+        if (ctx.isInterrupted() || ctx.isTerminated() || !stream.isOpen()) return;
         if (!etcs_cooperative_pause_ms(1))
         {
             // Only reachable if this producer was NOT detached: IsActive() flips
@@ -253,7 +253,7 @@ DEFINE_STREAM_FUNC_PRODUCE(Window, ProducePointer)
     ETCS::Buffer slot;
     bool stream_alive = true;
 
-    while (self.IsActive() && stream_alive)
+    while (self.IsActive() && stream_alive && stream.isOpen())
     {
         if (ctx.isInterrupted() || ctx.isTerminated()) break;
 

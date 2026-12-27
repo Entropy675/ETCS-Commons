@@ -116,7 +116,7 @@ public:
     // that cannot draw.
 
     // ── Lifecycle_ ────────────────────────────────────────────────────────
-    bool DeleteConcrete() override { return true; }
+    bool DeleteConcrete() override { return ETCS::DestroyEvent{ "RenderProvider:Device", this }(); }
 
 private:
     /*

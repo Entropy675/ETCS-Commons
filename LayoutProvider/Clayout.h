@@ -106,11 +106,13 @@ public:
     {
         // The arena is ours and Clay holds no other resource, so this is the
         // whole of teardown. Freed rather than leaked because a script can
-        // build and drop layouts as freely as any other entity.
+        // build and drop layouts as freely as any other entity. Clay reads its
+        // current context as it starts the next one, so it lets go of this one.
+        if (m_context && Clay_GetCurrentContext() == m_context) Clay_SetCurrentContext(nullptr);
         if (m_memory) { std::free(m_memory); m_memory = nullptr; }
     }
 
-    bool DeleteConcrete() override { return true; }
+    bool DeleteConcrete() override { return ETCS::DestroyEvent{ "LayoutProvider:Layout", this }(); }
 
     /*
  * The root box, and the arena Clay solves in.

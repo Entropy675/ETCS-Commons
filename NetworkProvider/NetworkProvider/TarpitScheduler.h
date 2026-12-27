@@ -6,6 +6,7 @@
 #include <mutex>
 #include <thread>
 #include <vector>
+#include "../../../ontology.h"
 
 // TarpitScheduler — a tiny background clock for "run this closure once real
 // time has passed", and nothing else. Deliberately NOT built on the
@@ -38,17 +39,13 @@
 // so multiple servers/ports in the same process share one budget rather
 // than each getting kMaxPending and multiplying the exposure.
 //
-// TEARDOWN: a scheduled job can still be pending when the process starts
-// shutting down (its whole point is to run LATE). The closures this module
-// hands in guard themselves with an isTearingDown() check of their own
-// before touching any entity (see NetworkProvider.h's Serve, the tarpit
-// branch) -- this class has no visibility into that on its own, since it
-// knows nothing about entities or arenas by design. That guard is
-// best-effort, the same category of unavoidable edge case
-// ConnectionManager::CloseConcrete already documents for its own
-// teardown-time IOSubmission skip; a tarpit delay is deliberately kept
-// short (see HttpServer::GetTarpitDelayMs's own default) to keep that
-// window small.
+// A SIGNAL MAKES A JOB DUE. Each one carries the context it was scheduled
+// under, and a tick runs a job whose context is raised without waiting for its
+// time. The closure looks at the same context first and drops the connection
+// instead of answering it, so a connection held here closes with the rest of
+// its server. This class knows nothing about entities or arenas by design; the
+// closures also guard themselves with an isTearingDown() check of their own
+// (TarpitNode::ClaimAndDelay).
 class TarpitScheduler
 {
 public:
@@ -58,20 +55,20 @@ public:
         return instance;
     }
 
-    // Runs `fn` once, no earlier than `delay_ms` from now, on this
+    // Runs `fn` once, `delay_ms` from now or when `ctx` is raised, on this
     // scheduler's own thread -- never synchronously, and never on the
     // caller's thread. Safe to call from any thread. Returns false (and
     // schedules nothing) if the pending count is already at kMaxPending --
     // the caller's job in that case is to fall back to running its work
     // immediately instead of dropping it.
-    bool ScheduleDelayed(int delay_ms, std::function<void()> fn)
+    bool ScheduleDelayed(int delay_ms, const ETCS::SignalContext& ctx, std::function<void()> fn)
     {
         {
             std::lock_guard<std::mutex> lock(mutex_);
             if (jobs_.size() >= kMaxPending) return false;
             const auto fire_at = std::chrono::steady_clock::now()
                                 + std::chrono::milliseconds(delay_ms);
-            jobs_.push_back(Job{fire_at, std::move(fn)});
+            jobs_.push_back(Job{fire_at, ctx, std::move(fn)});
         }
         ensureRunning();
         return true;
@@ -89,6 +86,7 @@ private:
     struct Job
     {
         std::chrono::steady_clock::time_point fire_at;
+        ETCS::SignalContext ctx;
         std::function<void()> fn;
     };
 
@@ -114,7 +112,7 @@ private:
                     const auto now = std::chrono::steady_clock::now();
                     for (auto it = jobs_.begin(); it != jobs_.end(); )
                     {
-                        if (it->fire_at <= now)
+                        if (it->fire_at <= now || it->ctx.isInterrupted() || it->ctx.isTerminated())
                         {
                             due.push_back(std::move(it->fn));
                             it = jobs_.erase(it);
@@ -126,6 +124,7 @@ private:
                 // real Send, and must never run while some other thread's
                 // own ScheduleDelayed is blocked waiting on this same mutex.
                 for (auto& fn : due) fn();
+                due.clear();   // what a job held goes with it, not a tick later
 
                 std::this_thread::sleep_for(std::chrono::milliseconds(kTickMs));
             }

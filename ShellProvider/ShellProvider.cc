@@ -46,9 +46,7 @@ DEFINE_WORK_FUNC(Shell, CloseConsole)
 {
     (void)ctx;
     data.clear();
-    if (!lsh::owns_console(self.getRID())) return;
-    lsh::save_history();
-    lsh::release_console(self.getRID());
+    self.LeaveConsole();
 }
 
 DEFINE_WORK_FUNC(Shell, ReadLine)

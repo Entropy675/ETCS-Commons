@@ -36,19 +36,16 @@ public:
     bool IsActiveConcrete() const { return true; }
     bool IsFileBacked() const override { return false; }
 
-    // The three assets, addressed by fixed path. Non-owning: the returned
-    // pointers are into this page's own NBuffers and stay valid only while it
-    // is alive and unmodified -- which is exactly the "always re-read current
-    // content" property a live-editable page wants, since a Set*Raw between
-    // requests is picked up with no re-registration anywhere.
+    // The three assets, addressed by fixed path, each answered with a copy:
+    // the NBuffers are rewritten in place, and a response may still be going
+    // out when that happens. Read anew on every request, so a Set*Raw between
+    // two is picked up with no re-registration anywhere.
     //
     // A leading-slash-less path is accepted too, so this works identically
     // whether it is reached directly (a server routing "/style.css") or via a
     // tree mount (FileHtmlPage handing down a bare segment).
     HtmlPage::ResolvedAsset Resolve(const std::string& request_path) const override
     {
-        HtmlPage::ResolvedAsset result;
-
         std::string p = request_path;
         if (!p.empty() && p.front() != '/') p.insert(p.begin(), '/');
 
@@ -65,13 +62,8 @@ public:
         // written == 0 is a genuine miss, not an empty 200: an unset asset is
         // one this page does not serve, and reporting it as matched would turn
         // every unconfigured page into a silent blank response.
-        if (!payload || payload->written == 0) return result;
-
-        result.matched   = true;
-        result.data      = payload->buf;
-        result.length    = payload->written;
-        result.mime_type = mime;
-        return result;
+        if (!payload || payload->written == 0) return HtmlPage::ResolvedAsset{};
+        return HtmlPage::ResolvedAsset::FromBuffer(*payload, mime);
     }
 
     bool DeleteConcrete()

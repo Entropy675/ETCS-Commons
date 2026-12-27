@@ -244,6 +244,8 @@ public:
 
         // By address, not a copy: see Signals() on why it has to be stable.
         ETCS::SignalContext& sig = this->Signals();
+        const ETCS::ScopeTag scope(this, "Run", sig);
+        const Running        running(this);
         ETCS::ExecutionContext ctx(this, &sig);
         ctx.is_root = true;
 
@@ -342,21 +344,51 @@ public:
 
     /*
      * Close the skin before anything is taken away: no more children made, no
-     * more scripts run.
+     * more scripts run, and the console free for another shell.
      */
     void ReleaseConcrete()
     {
         this->Halt();
+        this->LeaveConsole();
     }
 
+    /*
+     * A script this shell is running is stopped first, and the destroy waits
+     * for its scope (Execute). A line of that script cannot wait for itself:
+     * asked from there, the script ends, the shell is halted, and the body goes
+     * with whatever owns it.
+     */
     bool DeleteConcrete() override
     {
-        this->Halt();
-        this->removeTag(ETCS::Buffer("active"));
-        return true;
+        if (ETCS::ScopeTag::anyActive(this)) this->Signals().interrupt->store(1, std::memory_order_release);
+        for (const Running* r = t_running; r; r = r->outer)
+            if (r->shell == this)
+            {
+                ETCS_LOG("Shell", "RID:" << this->getRID() << " was deleted by a line of the script it runs -- "
+                         "halted, and it goes with its owner.");
+                return false;
+            }
+        return ETCS::DestroyEvent{ "ShellProvider:Shell", this }();
+    }
+
+    void LeaveConsole()
+    {
+        if (!lsh::owns_console(this->getRID())) return;
+        lsh::save_history();
+        lsh::release_console(this->getRID());
     }
 
 private:
+    // The scripts on this thread, innermost first, and the shell each runs on.
+    struct Running
+    {
+        const Shell*   shell;
+        const Running* outer = t_running;
+        explicit Running(const Shell* s) : shell(s) { t_running = this; }
+        ~Running() { t_running = outer; }
+    };
+    static inline thread_local const Running* t_running = nullptr;
+
     struct Authority
     {
         ETCS::SignalFlag    interrupt{0};

@@ -44,7 +44,7 @@ struct ForumInEvent
     const char* tok = nullptr;      // who, when the caller knows
 
     std::string*       result_out = nullptr;
-    std::atomic<bool>* done       = nullptr;
+    ETCS::Answer<bool>* done      = nullptr;
 };
 
 // Only the POINTER rides the ring, exactly as in ChessProvider: LBuffer is 32
@@ -99,7 +99,7 @@ struct ForumOpEvent
     std::string        tok;
 
     std::string        result;
-    std::atomic<bool>  done{false};
+    ETCS::Answer<bool> done{false};
 
     ForumOpEvent(ForumStream* st, ForumInEvent::Kind k, void* t,
                  std::string a = "", std::string s = "")
@@ -135,12 +135,10 @@ inline std::string ForumOpEvent::operator()()
     if (!stream->enqueue(ForumInEventPtr{&in}))
         return "BUSY";
 
-    // progressiveYield, not a bare spin: this runs on a ThreadPool thread and
-    // fires on every HTTP request, so a hot spin burns a core per in-flight
-    // request and can starve the very ordering thread it is waiting on.
-    int retry = 0;
-    while (!done.load(std::memory_order_acquire))
-        ETCS::LMAXSequentialSharedPage::progressiveYield(retry);
+    // Asleep until the event's commit wakes it: this runs on a ThreadPool thread
+    // and fires on every HTTP request, so a spin would burn a core per in-flight
+    // request and starve the very ordering thread it is waiting on.
+    done.await();
     return result;
 }
 

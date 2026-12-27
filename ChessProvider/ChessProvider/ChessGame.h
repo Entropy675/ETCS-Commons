@@ -57,7 +57,7 @@ struct ChessInEvent
     const char* tok = nullptr;      // who, when the caller knows
 
     std::string*       result_out = nullptr;
-    std::atomic<bool>* done       = nullptr;
+    ETCS::Answer<bool>* done      = nullptr;
 };
 
 // Only the POINTER rides the ring. LBuffer is 32 bytes and the LMAX adapter is a
@@ -136,7 +136,7 @@ struct ChessOpEvent
     std::string        tok;
 
     std::string        result;
-    std::atomic<bool>  done{false};
+    ETCS::Answer<bool> done{false};
 
     ChessOpEvent(ChessStream* st, ChessInEvent::Kind k, void* t,
                  std::string a = "", std::string s = "")
@@ -178,18 +178,13 @@ inline std::string ChessOpEvent::operator()()
     if (!stream->enqueue(ChessInEventPtr{&in}))
         return "BUSY";
 
-    // progressiveYield, NOT a bare spin. This wait runs on a ThreadPool thread
-    // and now fires on every HTTP request, so a hot spin here burns a whole core
+    // Asleep until the event's commit wakes it, NOT a spin. This wait runs on a
+    // ThreadPool thread and fires on every HTTP request, so a hot spin here burns a whole core
     // per in-flight request: with four hardware threads, four concurrent
     // requests starve the very ordering thread they are waiting on, AND leave
     // nobody draining io_uring -- which presents as the listener accepting
     // connections only intermittently, nowhere near the actual cause.
-    //
-    // The loader's own events spin bare and get away with it because they are
-    // rare. Chess events are continuous, so this one has to yield.
-    int retry = 0;
-    while (!done.load(std::memory_order_acquire))
-        ETCS::LMAXSequentialSharedPage::progressiveYield(retry);
+    done.await();
     return result;
 }
 

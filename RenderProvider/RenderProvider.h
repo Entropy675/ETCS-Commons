@@ -284,7 +284,7 @@ DEFINE_STREAM_FUNC_PRODUCE(Surface, ProduceFrames)
     // start ticking at a swapchain that does not exist yet.
     while (!self.IsActive())
     {
-        if (ctx.isInterrupted() || ctx.isTerminated()) return;
+        if (ctx.isInterrupted() || ctx.isTerminated() || !stream.isOpen()) return;
         // Retired BEFORE active is a real order: a script that deletes the
         // surface while this edge is still waiting for it to come up would
         // otherwise spin here forever on an object being reclaimed.
@@ -1031,9 +1031,8 @@ DEFINE_WORK_FUNC_TYPED(Scene3D, DepthAt, (ETCS::RID, camera), (int32_t, x), (int
  * advanced where it is OBSERVED, in Scene3D::Project, over the interval since
  * the last projection.
  *
- * hasData() is not used: a cross-tag pair resolves to StrategyPipe, whose
- * consumer fd is blocking, so a drain loop built on it spins here and stalls a
- * same-module pair. Blocking readRaw is what every consumer here does.
+ * hasData() is not used: there is nothing to do here between two events, so a
+ * drain loop built on it would spin. readRaw waits, as in every consumer here.
  */
 DEFINE_STREAM_FUNC_CONSUME(Scene3D, ConsumeInput)
 {

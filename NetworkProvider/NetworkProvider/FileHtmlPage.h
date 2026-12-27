@@ -87,7 +87,7 @@ public:
         // on this node), never an implicit side effect of resetting THIS
         // node's own leaf state. Only meaningful for File/Mount-kind
         // nodes being recycled in place.
-        content_.clear();
+        content_.reset();
         mime_type_.clear();
         mount_rid_ = 0;
         return true;
@@ -124,7 +124,7 @@ public:
     {
         kind_         = Kind::File;
         segment_name_ = segment_name;
-        content_      = std::move(bytes);
+        content_      = std::make_shared<const std::string>(std::move(bytes));
         mime_type_    = std::move(mime);
     }
 
@@ -289,7 +289,7 @@ public:
         node->children_by_name_[leaf] = child;
 
         ETCS_LOG("FileHtmlPage", "MountFile: '" << disk_path << "' -> '/" << url_path
-                 << "' (" << child->content_.size() << " bytes, " << child->mime_type_
+                 << "' (" << child->content_->size() << " bytes, " << child->mime_type_
                  << ") under RID:" << getRID());
         return true;
     }
@@ -352,14 +352,9 @@ public:
 
     // --- Path resolution ---
     //
-    // Flattened to a raw {data, length, mime_type} triple right at the
-    // point of resolution, regardless of whether the underlying source is
-    // this node's own std::string content_ or a StaticHtmlPage's NBuffer
-    // (fallback_page_ / a resolved mount) -- avoids owning or copying
-    // anything, and gives the caller one uniform shape to build an HTTP
-    // response from either way (matching the existing
-    // "%.*s"/Content-Length snprintf pattern NetworkProvider.h's own
-    // TestPage/StartWebserver already use).
+    // One shape of answer whatever the source: a share of this node's own
+    // content_, or a copy of a StaticHtmlPage's NBuffer (fallback_page_ / a
+    // resolved mount), which that page may rewrite.
     HtmlPage::ResolvedAsset Resolve(const std::string& request_path) const override
     {
         HtmlPage::ResolvedAsset result;
@@ -417,11 +412,7 @@ public:
 
         if (node->kind_ == Kind::File)
         {
-            result.matched   = true;
-            result.data      = node->content_.data();
-            result.length    = node->content_.size();
-            result.mime_type = node->mime_type_;
-            return result;
+            return HtmlPage::ResolvedAsset::Of(node->content_, node->mime_type_);
         }
 
         // Directory: try a real index child first (index.html by default,
@@ -433,20 +424,11 @@ public:
         auto idx_it = node->children_by_name_.find(index_name);
         if (idx_it != node->children_by_name_.end() && idx_it->second->kind_ == Kind::File)
         {
-            result.matched   = true;
-            result.data      = idx_it->second->content_.data();
-            result.length    = idx_it->second->content_.size();
-            result.mime_type = idx_it->second->mime_type_;
-            return result;
+            return HtmlPage::ResolvedAsset::Of(idx_it->second->content_, idx_it->second->mime_type_);
         }
         if (node->fallback_page_)
         {
-            const ETCS::NBuffer& nb = node->fallback_page_->GetHtmlContent();
-            result.matched   = true;
-            result.data      = nb.buf;
-            result.length    = nb.written;
-            result.mime_type = "text/html";
-            return result;
+            return HtmlPage::ResolvedAsset::FromBuffer(node->fallback_page_->GetHtmlContent(), "text/html");
         }
         return result; // not found
     }
@@ -475,14 +457,12 @@ private:
     // File-kind storage -- plain heap string, arbitrary length, read once
     // at LoadFromDisk time. Deliberately NOT NBuffer/Buffer here: those
     // exist for cross-ABI wire transport (Entity::call / MirrorBuffer),
-    // which this never needs -- it's read once and served directly out of
-    // process memory for the module's whole lifetime. Chunking into
-    // Buffer-sized (256-byte) frames only needs to happen at actual SEND
-    // time (see NetworkProvider.h's ProduceResponse for the existing
-    // chunking pattern this would reuse when a response exceeds
-    // SocketConnectionState's own fixed send_buf_ size), not at storage
-    // time.
-    std::string content_;
+    // which this never needs.
+    //
+    // Shared and const: a response sends straight out of these bytes and
+    // holds its own share while it does (SocketConnectionState::SetSendTail),
+    // so this node can be reset or deleted under it.
+    std::shared_ptr<const std::string> content_;
     std::string mime_type_;
 
     // Directory-kind: real sub-paths, keyed by path segment. Entity

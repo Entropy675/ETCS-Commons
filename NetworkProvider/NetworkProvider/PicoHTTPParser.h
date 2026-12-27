@@ -4,6 +4,8 @@
 #include "../../../ontology.h"
 #include <iostream>
 #include <cstring>
+#include <string_view>
+#include <strings.h>
 #include "../picohttpparser/picohttpparser.h"
 
 // An HTTP parse state machine. [Ephemeral + Lifecycle]: what it holds between
@@ -168,10 +170,10 @@ public:
             accum_len_ += incoming;
 
             int result = -2;
+            num_headers_ = 32;
 
             if (mode_ == Mode::Request)
             {
-                num_headers_ = 32;
                 result = phr_parse_request(
                     accum_, accum_len_,
                     &method_,  &method_len_,
@@ -196,7 +198,6 @@ public:
             if (result > 0)
             {
                 state_ = State::Complete;
-                flushParsed(io, result);
                 return;
             }
             else if (result == -1)
@@ -246,61 +247,15 @@ public:
 
     size_t GetNumHeaders() const { return num_headers_; }
     const struct phr_header* GetHeaders() const { return headers_; }
-
-private:
-    // Write the parsed header block back into io as one or more Buffer frames.
-    //
-    // FIX: the previous guard `out.written > Buffer::bufsize - 256` evaluated
-    // to `out.written > 0` whenever Buffer::bufsize == 256 (the common case —
-    // see TBuffer.h, MAX_TAG_BUFFER_SIZE), since 256 - 256 == 0. That meant
-    // flushParsed issued a separate writeRaw call after nearly every single
-    // header line instead of batching into full 256-byte frames, which is
-    // correct but wasteful. The real intent was "flush when close to full,
-    // leaving headroom for the next header line" — use a fixed headroom
-    // constant well under bufsize instead of subtracting bufsize from itself.
-    static constexpr size_t FLUSH_HEADROOM = 64; // bytes reserved per header line
-
-    void flushParsed(ETCS::MirrorBuffer& io, int header_len)
+    // The value of the first header of that name, empty if there is none.
+    // Names compare without case (RFC 9110 5.1).
+    std::string_view GetHeader(std::string_view name) const
     {
-        ETCS::Buffer out;
-
-        if (mode_ == Mode::Request)
-        {
-            out.writeString(method_, method_len_);
-            out.writeString(" ", 1);
-            out.writeString(path_, path_len_);
-        }
-        else
-        {
-            out << status_;
-            out.writeString(msg_, msg_len_);
-        }
-
         for (size_t i = 0; i < num_headers_; ++i)
-        {
-            out.writeString(headers_[i].name,  headers_[i].name_len);
-            out.writeString(": ", 2);
-            out.writeString(headers_[i].value, headers_[i].value_len);
-            out.writeString("\n", 1);
-
-            // Flush when within FLUSH_HEADROOM bytes of the buffer's capacity —
-            // leaves room for the next header line before forcing a frame split.
-            if (out.written + FLUSH_HEADROOM > ETCS::Buffer::bufsize)
-            {
-                io.writeRaw(out);
-                out.reset();
-            }
-        }
-
-        size_t body_offset = static_cast<size_t>(header_len);
-        if (body_offset < accum_len_)
-        {
-            size_t body_len = accum_len_ - body_offset;
-            out.writeString(accum_ + body_offset, body_len);
-        }
-
-        if (out.written > 0)
-            io.writeRaw(out);
+            if (headers_[i].name_len == name.size()
+                && ::strncasecmp(headers_[i].name, name.data(), name.size()) == 0)
+                return std::string_view(headers_[i].value, headers_[i].value_len);
+        return {};
     }
 };
 

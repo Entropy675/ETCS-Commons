@@ -123,7 +123,7 @@ DEFINE_WORK_FUNC(Layout, Report)
 DEFINE_WORK_FUNC(Layout, Delete)
 {
     (void)ctx; (void)data;
-    self.DeleteConcrete();
+    self.Delete();
 }
 
 #endif // LAYOUTPROVIDER_H__

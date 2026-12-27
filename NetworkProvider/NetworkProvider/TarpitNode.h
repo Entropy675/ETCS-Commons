@@ -212,11 +212,14 @@ public:
         // with its own ConnRef::Wrap as its first statement; nothing here
         // has to remember to release anything afterward.
         work.disarm();
-        bool scheduled = TarpitScheduler::getInstance().ScheduleDelayed(delay_ms_,
-            [this, conn, ctx]()
+        // Registered for as long as the job waits, like the send below: a
+        // connection held here is a body of this node.
+        auto held = std::make_shared<ETCS::ScopeTag>(this, "tarpit", ctx);
+        bool scheduled = TarpitScheduler::getInstance().ScheduleDelayed(delay_ms_, held->ctx(),
+            [this, conn, ctx, held]()
             {
                 ConnRef ref = ConnRef::Wrap(conn);
-                if (ctx.isInterrupted() || ctx.isTerminated()
+                if (held->ctx().isInterrupted() || held->ctx().isTerminated()
                     || !conn->IsConnectionOpen()
                     || ETCS::MemoryArena::getInstance().isTearingDown())
                 { conn->Reset(); return; }
