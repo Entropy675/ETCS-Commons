@@ -7,7 +7,6 @@
 
 #include <algorithm>
 #include <atomic>
-#include <chrono>
 #include <cmath>
 #include <cstdint>
 #include <limits>
@@ -366,13 +365,12 @@ public:
     /*
  * ADVANCE THE MOTION AT THE MOMENT IT IS OBSERVED.
  *
- * Integration happens here rather than on a clock of its own, and the reason
- * is not economy: a step taken between two frames is a step nobody can see,
- * and a step taken at projection time is sampled at exactly the rate the
- * result is looked at. dt is the interval since the last projection, so
- * position is a continuous function of elapsed time and a frame that took
- * longer covers proportionally more ground -- which IS the interpolation,
- * done by measuring instead of by guessing between two fixed ticks.
+ * One tick per round of looks, and every tick spans the same TICK_SECONDS of
+ * motion. A step taken between two frames is a step nobody can see, so there
+ * is no clock here: how far the scene has moved is a function of the keys and
+ * of how many ticks it has had, and the same input replayed lands in the same
+ * place. The frame edge sets the pace. A machine that draws fewer frames moves
+ * the scene more slowly along the same path.
  *
  * It also closes the loop that keeps frames coming. Moving marks the viewers
  * dirty, which is what makes the next frame render, which advances the motion
@@ -385,42 +383,37 @@ public:
  * ONE CAUSAL INTERACTION for this node and everything under it: settle the
  * entropy owed since the last one, then advance the motion.
  *
- * That order is the whole of the lazy-commit contract. Emission is charged
- * for the interval that just ENDED, over a heat total nothing touched during
- * it; drag then adds the heat that the NEXT interval will be charged for. Do
- * it the other way round and every commit bills for heat that had not
- * happened yet when the interval started.
- *
- * Called from Project and nowhere else, because being observed is the causal
- * interaction this system actually has: a node nobody looked at has had no
- * interaction to commit on, and it owes exactly the same amount whenever
- * somebody finally does -- which is what EmissionOver's exponential form
- * guarantees (ontology/OrderVector.h). Queries like DepthFor deliberately do
- * NOT interact: asking how far away something is should not warm the room.
+ * Emission first, over the tick that just ended and a heat total nothing
+ * touched during it. Drag then adds the heat the next tick is charged for.
  */
-    void Interact()
+    void Tick()
     {
         commitEntropy();
-        AdvanceForObserver();
-        for (Scene3D* kid : ownChildren()) kid->Interact();
+        StepFromHeld(TICK_SECONDS);
+        for (Scene3D* kid : ownChildren()) kid->Tick();
     }
 
-    void AdvanceForObserver()
+    /*
+ * WHO TICKS IT. Being looked at is the interaction this node has, so Project
+ * calls this and nothing else does. A camera that looks a second time has seen
+ * the tick there is, and starts the next one. Two cameras on one scene
+ * therefore share a tick instead of each taking their own. Queries like
+ * DepthFor do not come here: asking how far away something is should not warm
+ * the room.
+ */
+    void LookedAtBy(ETCS::RID camera)
     {
-        const auto now = std::chrono::steady_clock::now();
-        if (m_stepped)
+        if (std::find(m_lookers.begin(), m_lookers.end(), camera) != m_lookers.end())
         {
-            float dt = std::chrono::duration<float>(now - m_last_step).count();
-            // Capped for the same reason any measured timestep is: a stall --
-            // a swapped-out thread, a lid closing, a breakpoint -- would
-            // otherwise arrive as one enormous step and throw the scene across
-            // the map. A capped dt loses time rather than sanity.
-            if (dt > 0.1f) dt = 0.1f;
-            StepFromHeld(dt);
+            m_lookers.clear();
+            Tick();
         }
-        m_last_step = now;
-        m_stepped   = true;
+        m_lookers.push_back(camera);
     }
+
+    // The motion one tick covers, in the seconds that SetSpeed and SetDamping
+    // are given in: the frame edge's default pace (RENDER_FRAME_INTERVAL_MS).
+    static constexpr float TICK_SECONDS = 0.016f;
 
     /*
  * THE ONE THING THAT CROSSES THREADS, and the reason it is not the bitset
@@ -459,16 +452,12 @@ public:
  * tick is teleportation dressed as movement: the scene jumps the instant a
  * key goes down, jumps to a dead stop the instant it comes up, and moves at
  * whatever speed the tick rate happens to be. So a held key applies an
- * impulse, velocity carries, and drag brings it back down -- which is both
- * the acceleration and the interpolation, since position becomes a
- * continuous function of elapsed time rather than a sum of tick-sized
- * jumps. Release a key and it coasts to rest instead of stopping mid-air.
+ * impulse, velocity carries from one tick into the next, and drag brings it
+ * back down. Release a key and it coasts to rest instead of stopping mid-air.
  *
  * DRAG IS INTEGRATED EXACTLY, exp(-k*dt) rather than v -= v*k*dt. The
- * difference matters here because dt is measured, not assumed: the explicit
- * form is only stable while k*dt < 1, and one scheduling hiccup on a
- * loaded machine is enough to make it overshoot into oscillation. The exact
- * form is unconditionally stable and costs one exp per tick.
+ * explicit form is only stable while k*dt < 1, and k is the script's to set
+ * (SetDamping). The exact form is stable for any k and costs one exp per tick.
  *
  * THE DIRECTION IS NORMALISED, so W+A is the same speed as W. Summing unit
  * steps per axis makes every diagonal 1.41x faster, which is invisible in a
@@ -651,7 +640,7 @@ public:
     Drawable2D_* ProjectConcrete(Camera_* camera) override
     {
         applyLookTo(camera);
-        Interact();
+        if (camera) LookedAtBy(camera->getRID());
 
         View v;
         if (!buildView(camera, v)) return nullptr;
@@ -1331,18 +1320,11 @@ private:
  */
     void commitEntropy()
     {
-        const auto now = std::chrono::steady_clock::now();
-        if (!m_interacted) { m_last_interaction = now; m_interacted = true; return; }
-
-        float dt = std::chrono::duration<float>(now - m_last_interaction).count();
-        m_last_interaction = now;
-        if (dt > 1.0f) dt = 1.0f;   // same cap, same reason, as the motion step
-
         // The EVENT, and it is an OrderVector like any other: where it left,
         // whose boundary it crossed, how much energy, all of it unordered
         // (ontology/OrderVector.h). Kept as the node's last crossing so a
         // guard capturing a generator during this step has it to read.
-        const OrderVector e = m_ov.EmitEvent(m_ov.EmissionOver(fxd(dt), fxd(m_emissivity)), fxd(dt));
+        const OrderVector e = m_ov.EmitEvent(m_ov.EmissionOver(fxd(TICK_SECONDS), fxd(m_emissivity)), fxd(TICK_SECONDS));
         if (!e.energy.IsPositive()) return;
         m_last_emission = e;
 
@@ -1803,17 +1785,15 @@ private:
     // seeding -- see applyLookTo's seeding block for what it is for.
     float              m_ref_elev   = 0.0f;
 
-    std::chrono::steady_clock::time_point m_last_step{};
-    bool                                  m_stepped = false;
+    // The cameras that have looked since the last tick. Frame thread only.
+    std::vector<ETCS::RID> m_lookers;
 
-    // The entropy ledger: when this node last interacted, how fast it sheds
-    // heat, and what has left the model entirely through the root.
-    std::chrono::steady_clock::time_point m_last_interaction{};
-    bool                                  m_interacted  = false;
-    float                                 m_emissivity  = 0.5f;
-    float                                 m_emitted_out = 0.0f;
-    uint64_t                              m_ticks       = 0;
-    OrderVector                           m_last_emission{};
+    // How fast this node sheds heat, and what has left the model entirely
+    // through the root.
+    float       m_emissivity  = 0.5f;
+    float       m_emitted_out = 0.0f;
+    uint64_t    m_ticks       = 0;
+    OrderVector m_last_emission{};
 
     std::vector<float>     m_depth;
     uint32_t               m_depth_w   = 0;

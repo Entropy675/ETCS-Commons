@@ -136,9 +136,10 @@ Nothing enforces that the band is unpaintable; two facts already in the tree do 
 * the pane is its own raster — the document blit is clipped by that buffer's extent
   rather than by a check, so the picture cannot reach the band in the first place.
 
-`canvas.BindRulerFrame(@sheet_root)` is what tells the surface which raster to mark;
-with nothing bound the ruler falls back to the inside of the pane, which is all a
-page with no margin can have. The band sizes itself per side from the room the page
+`canvas.BindRulerFrame(@ruler_frame)` is what tells the surface which node the ruler is painted on:
+a node of its own, the frame's size, under the pane, because a node Paint paints
+holds Paint's picture and nothing else. With nothing bound the ruler falls back to
+the inside of the pane, which is all a page with no margin can have. The band sizes itself per side from the room the page
 left (the toolbar takes the bottom strip, so there is no bottom band) and measures
 its own labels, so the numbers are not clipped by a provider with a wider advance.
 The margin is CLEARED to a fixed width (64px) each frame even though the band
@@ -260,9 +261,8 @@ into the module by its manifest (`manifests/PaintProvider.json`, fetched by `ace
 to `modules/PaintProvider/stb/`) — and PAM (`P7`, `RGB_ALPHA` or `RGB`) or PPM
 (`P6`), read by the module's own parser. Everything lands as 8-bit RGBA
 (`stbi_load_from_memory(..., 4)`), the `Pixels_` format. **Out**: PNG when the
-path ends in `.png`, PAM otherwise. PAM stays because it is the page store's
-blob format (the pages table keeps each layer as its raw bytes behind a text
-header, no decode on load); PNG is for files a person opens elsewhere. Anything
+path ends in `.png`, PAM otherwise. PAM is the raw bytes behind a text header;
+PNG is for files a person opens elsewhere. Anything
 else — 16-bit, a format stb does not know, a side over 16384 — is refused with a
 line saying what was found and what is accepted, and so is a picture that would
 not fit the browser's fixed heap (see the note under the gear).
@@ -349,21 +349,16 @@ By verb:
 
 ## Pages: `new` keeps the one you were on
 
-The gear menu's **new** makes a NEW PAGE at the size the two steppers show. It
-used to call `PaintDocument::New`, which clears the layers where they stand: the
-picture that was there was gone, the history gained nothing, and the page list
-stayed empty however many times it was pressed. It goes through the store now
-(`PaintPages::NewAt`) -- the present page is saved to its slot first, then a
-fresh one opens -- which is what makes a second page exist to go back to.
+The gear menu's **new** makes a NEW PAGE at the size the two steppers show
+(`PaintPages::NewAt`): the present page is saved to its slot first, then a fresh
+one opens, which is what makes a second page exist to go back to.
 
 The menu lists the last five, newest first, with the one on screen highlighted;
-a press on a row loads that page. The store is the same sqlite database
-`ctrl+PageUp` / `ctrl+PageDown` already stepped through, and it holds the
-pixels: each layer goes in as its raw bytes behind a PAM header (about 6 MB for
-a two-layer 1024x768 page), so a page comes back as the picture it was rather
-than as its dimensions. Verified end to end in the browser: a mark on page 1,
-`new`, a different mark on page 2, then the page-1 row -- and the first mark is
-back and the second is gone.
+a press on a row loads that page, as `ctrl+PageUp` / `ctrl+PageDown` do. The
+pages hold the pixels, in memory (about 6 MB for a two-layer 1024x768 page), so a
+page comes back as the picture it was rather than as its dimensions.
+
+Nothing stores a page: they last as long as the tab does.
 
 ## The gear: a new canvas, a resize, save and load
 

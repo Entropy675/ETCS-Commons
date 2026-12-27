@@ -67,11 +67,21 @@ public:
     // bitmap font at a fractional scale is a blurry bitmap font.
     void SetSize(uint32_t size_px)
     {
-        uint32_t s = size_px / CELL_H;
-        m_scale = s ? s : 1;
+        m_scale = ScaleOf(size_px);
         markDirtyPath();
     }
     uint32_t Scale() const { return m_scale; }
+
+    // The face itself, for a run that is not a label (RenderProvider/Pictures.h).
+    static uint32_t ScaleOf(uint32_t size_px)
+    { const uint32_t s = size_px / CELL_H; return s ? s : 1; }
+
+    static TextExtent ExtentOf(const char* text, uint32_t size_px)
+    { return extentAt(text, ScaleOf(size_px)); }
+
+    static void DrawRun(Pixels_& dst, const RasterBox& in, const char* text, int32_t x, int32_t y,
+                        uint32_t size_px, float r, float g, float b, float a)
+    { drawRunPixels(&dst, in, text, x, y, ScaleOf(size_px), r, g, b, a); }
 
     void SetText(const std::string& text) { m_text = text; markDirtyPath(); }
     const std::string& Text() const       { return m_text; }
@@ -116,11 +126,7 @@ public:
 
     TextExtent MeasureTextConcrete(const char* text, uint32_t, uint32_t size_px) override
     {
-        const uint32_t scale = size_px ? (size_px / CELL_H ? size_px / CELL_H : 1) : m_scale;
-        uint32_t n = 0;
-        for (const char* p = text; p && *p; ++p) ++n;
-        const uint32_t w = n ? (n * ADVANCE - 1) * scale : 0;
-        return TextExtent{ w, CELL_H * scale, (CELL_H - 1) * scale };
+        return extentAt(text, size_px ? ScaleOf(size_px) : m_scale);
     }
 
     TextExtent RasterizeTextConcrete(ETCS::RID target, const char* text,
@@ -146,11 +152,11 @@ public:
      * (Renderable, not Pixels), and drawing a label onto one is an ordinary
      * thing to want.
      */
-        const uint32_t scale = size_px ? (size_px / CELL_H ? size_px / CELL_H : 1) : m_scale;
+        const uint32_t scale = size_px ? ScaleOf(size_px) : m_scale;
 
         if (Pixels_* px = render_resolve<Pixels_>(target))
         {
-            drawRunPixels(px, text, x, y, scale, r, g, b, a);
+            drawRunPixels(px, wholeOf(px), text, x, y, scale, r, g, b, a);
             return MeasureTextConcrete(text, font, size_px);
         }
         if (Surface_* dst = render_resolve<Surface_>(target))
@@ -236,7 +242,7 @@ public:
         }
         const int32_t tx = ox + static_cast<int32_t>(m_pad);
         const int32_t ty = oy + static_cast<int32_t>(m_pad);
-        if (dpx) drawRunPixels(dpx, shown.c_str(), tx, ty, m_scale,
+        if (dpx) drawRunPixels(dpx, wholeOf(dpx), shown.c_str(), tx, ty, m_scale,
                                m_color[0], m_color[1], m_color[2], m_color[3]);
         else     drawRun(dst, shown.c_str(), tx, ty, m_scale,
                          m_color[0], m_color[1], m_color[2], m_color[3]);
@@ -260,6 +266,17 @@ public:
     bool Animating() override { return m_fps_src != 0; }
 
 private:
+    static RasterBox wholeOf(const Pixels_* px)
+    { return RasterBox{ 0, 0, px->PixelWidth(), px->PixelHeight() }; }
+
+    static TextExtent extentAt(const char* text, uint32_t scale)
+    {
+        uint32_t n = 0;
+        for (const char* p = text; p && *p; ++p) ++n;
+        const uint32_t w = n ? (n * ADVANCE - 1) * scale : 0;
+        return TextExtent{ w, CELL_H * scale, (CELL_H - 1) * scale };
+    }
+
     /*
  * What this label actually shows: its own text, or the bound surface's
  * current rate substituted for a "%f" marker in it.
@@ -317,8 +334,8 @@ private:
  * neither of them, which is a worse statement of the relationship than a
  * duplicated ten-line loop that says plainly there are two backends.
  */
-    void drawRunPixels(Pixels_* dst, const char* text, int32_t x, int32_t y,
-                       uint32_t scale, float r, float g, float b, float a)
+    static void drawRunPixels(Pixels_* dst, const RasterBox& in, const char* text,
+                       int32_t x, int32_t y, uint32_t scale, float r, float g, float b, float a)
     {
         if (!dst || !text) return;
         const int32_t s = static_cast<int32_t>(scale);
@@ -337,11 +354,11 @@ private:
                     if (!(bits & (1u << row))) { ++row; continue; }
                     uint32_t run = 0;
                     while (row + run < CELL_H && (bits & (1u << (row + run)))) ++run;
-                    dst->FillRect(pen + static_cast<int32_t>(c) * s,
-                                  y + static_cast<int32_t>(row) * s,
-                                  static_cast<uint32_t>(s),
-                                  static_cast<uint32_t>(run) * scale,
-                                  r, g, b, a);
+                    render_fill_in(*dst, in, pen + static_cast<int32_t>(c) * s,
+                                   y + static_cast<int32_t>(row) * s,
+                                   static_cast<uint32_t>(s),
+                                   static_cast<uint32_t>(run) * scale,
+                                   r, g, b, a);
                     row += run;
                 }
             }

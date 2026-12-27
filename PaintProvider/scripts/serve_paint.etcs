@@ -36,6 +36,8 @@ tree.SetDefaultExtension(.html)
 # the OS side reads it from -- so boot_paint_panels.etcs's `detach` and `run`
 # lines are spelled once for both substrates instead of twice.
 tree.MountFile(paint_routed_pointer.etcs ./paint_routed_pointer.etcs)
+tree.MountFile(paint_feed.etcs ./paint_feed.etcs)
+tree.MountFile(paint_repeat.etcs ./paint_repeat.etcs)
 tree.MountFile(PaintProvider/scripts/paint_toolbar.etcs ./paint_toolbar.etcs)
 tree.MountFile(PaintProvider/scripts/paint_wheel.etcs ./paint_wheel.etcs)
 tree.MountFile(PaintProvider/scripts/paint_menu.etcs ./paint_menu.etcs)

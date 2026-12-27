@@ -55,6 +55,13 @@ main.spawn(RenderProvider::Surface view)
 view.Create(@gpu)
 view.Clear(0.13, 0.13, 0.15, 1.0)
 
+# The sheet: the pixel node the picture is shown on. Retained, because its
+# pixels arrive on the feed below rather than from children.
+spawn RenderProvider::CompositeDrawable2D sheet
+sheet.Create(1280, 800)
+sheet.SetRetain(1)
+view.Compose(@sheet)
+
 # ── the document: a sheet, and something to draw on it ───────────────────
 #
 # Two layers rather than one, because a paint program's first real question is
@@ -94,7 +101,7 @@ brush.SetRadius(6.0)
 brush.SetColor(0.10, 0.10, 0.12, 1.0)
 
 spawn PaintProvider::PaintSurface canvas
-canvas.Create(@view)
+canvas.Create(@sheet)
 canvas.AttachDocument(@doc)
 canvas.Render()
 
@@ -112,6 +119,10 @@ input.SetBrush(6.0, 0.10, 0.10, 0.12, 1.0)
 # "painting is broken" rather than as "nobody asked for a frame".
 detach RenderProvider/scripts/render_frames.etcs view=view
 
+# What Paint shows, to the sheet.
+spawn PaintProvider::PaintFeed feed
+detach paint_feed.etcs feed=feed into=sheet
+
 # Positions on their own thread, presses on this one. An edge blocks the thread
 # that states it, and the two channels are independent by construction
 # (ontology/InputSource.h) -- a keystroke never queues behind a burst of
@@ -126,12 +137,14 @@ main.ProduceEvents() -> input.ConsumeInput()
 # through, and the surface before the device it was made from.
 main.Close()
 
+feed.Delete()
 input.Delete()
 canvas.Delete()
-doc.Delete()
 ink.Delete()
 paper.Delete()
+doc.Delete()
 brush.Delete()
+sheet.Delete()
 view.Delete()
 gpu.Delete()
 main.Delete()

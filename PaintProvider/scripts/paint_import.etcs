@@ -16,7 +16,7 @@
 #
 # Coordinates are the pane's own (300x90), so moving the pane moves the prompt.
 
-requires pane    [Drawable2D]
+requires pane    [Drawable]
 requires palette [PaintPalette]
 requires menu    [PaintCanvasMenu]
 

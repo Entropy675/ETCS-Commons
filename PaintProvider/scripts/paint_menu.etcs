@@ -18,7 +18,7 @@
 # a word is bound to the same verb as its rectangle, since a label is a sibling
 # rather than a child and a press on it picks the label.
 
-requires pane    [Drawable2D]
+requires pane    [Drawable]
 requires palette [PaintPalette]
 requires menu    [PaintCanvasMenu]
 
@@ -431,7 +431,7 @@ menu_load_word.SetText(load)
 menu_load_word.SetOrder(2)
 palette.AddCall(@menu_load_word, @menu, PaintCanvasMenu.Load)
 
-# ── the pages kept in the store ──────────────────────────────────────────────
+# ── the pages ────────────────────────────────────────────────────────────────
 #
 # Every `new` saves the page it leaves and opens a fresh one (ApplyNew), so the
 # list below is the session's history: newest first, the one on screen

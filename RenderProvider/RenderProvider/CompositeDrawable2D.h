@@ -10,6 +10,7 @@
 #include <chrono>
 #include <cstdint>
 #include <cstring>
+#include <memory>
 #include <mutex>
 #include <vector>
 
@@ -335,12 +336,21 @@ public:
  */
         if (Pixels_* dpx = render_as<Pixels_>(dst))
         {
-            std::lock_guard<std::mutex> g(m_front_mtx);
-            if (m_front.empty()) publishLocked();   // first sight of this node
-            if (!m_front.empty() && m_front_w && m_front_h)
+            // Taken under the lock and drawn after it: writing and marking `dst`
+            // publishes `dst`, which takes its own lock, and `dst` may be this
+            // node, or one drawing into this node on another thread.
+            std::shared_ptr<const Frame> frame;
             {
-                (void)TakeObserved(dst_rid);   // spent: the composite below is that answer
-                render_composite_raw(*dpx, m_front.data(), m_front_w, m_front_h,
+                std::lock_guard<std::mutex> g(m_front_mtx);
+                if (!m_front || m_front->pixels.empty()) publishLocked();   // first sight of this node
+                frame = m_front;
+                if (!frame->pixels.empty() && frame->w && frame->h)
+                    (void)TakeObserved(dst_rid);   // spent: the composite below is that answer
+                else frame.reset();
+            }
+            if (frame)
+            {
+                render_composite_raw(*dpx, frame->pixels.data(), frame->w, frame->h,
                                      base.x + m_x, base.y + m_y, 1.0f);
                 etcs_mark_observed(dpx);
                 return;
@@ -483,6 +493,8 @@ private:
         m_x = nx; m_y = ny;
         if (nw == m_w && nh == m_h) { stateGeometry(); return; }
 
+        // Pixels off a stream are written on another thread (SizeLock).
+        std::lock_guard<std::mutex> sized(SizeLock());
         std::vector<uint8_t> old;
         const uint32_t ow = m_w;
         // Sized from the BUFFER, not from m_w: they agree today and a copy
@@ -655,8 +667,15 @@ private:
      * would put a lock on every pixel operation in the system to serialise
      * against a copy; guarding the PUBLISHED frame costs two full-frame passes
      * that were happening anyway, and is sufficient, because nothing writes the
-     * published frame except a publish. It never nests with the pixel path.
+     * published frame except a publish. It is never held across a draw: a reader
+     * keeps the frame it took, and a publish that finds the last one still being
+     * read fills a new one.
      */
+    struct Frame
+    {
+        std::vector<uint8_t> pixels;
+        uint32_t             w = 0, h = 0;
+    };
     void publish()
     {
         std::lock_guard<std::mutex> g(m_front_mtx);
@@ -665,19 +684,21 @@ private:
 
     void publishLocked()
     {
+        // One owner under the lock is nobody reading: a reader takes its share
+        // here too. The fence orders its last read before this write.
+        if (!m_front || m_front.use_count() != 1) m_front = std::make_shared<Frame>();
+        std::atomic_thread_fence(std::memory_order_acquire);
         const uint8_t* src = PixelData();
         const size_t   n   = PixelBytes();
-        if (!src || n == 0) { m_front.clear(); m_front_w = m_front_h = 0; return; }
-        m_front.resize(n);
-        std::memcpy(m_front.data(), src, n);
-        m_front_w = m_w;
-        m_front_h = m_h;
+        if (!src || n == 0) { *m_front = Frame{}; return; }
+        m_front->pixels.resize(n);
+        std::memcpy(m_front->pixels.data(), src, n);
+        m_front->w = m_w;
+        m_front->h = m_h;
     }
 
-    std::vector<uint8_t>  m_front;
-    uint32_t              m_front_w = 0;
-    uint32_t              m_front_h = 0;
-    std::mutex            m_front_mtx;
+    std::shared_ptr<Frame> m_front;
+    std::mutex             m_front_mtx;
 
 
     // Geometry the layout has asked for, not yet applied. Guarded because

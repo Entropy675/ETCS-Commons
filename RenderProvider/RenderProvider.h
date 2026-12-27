@@ -710,16 +710,18 @@ DEFINE_WORK_FUNC(CompositeDrawable2D, Delete)
 }
 
 /*
- * PIXELS IN, OFF A STREAM: <producer> -> <compositor>.ConsumePixels, wired in
- * the script. This is how another provider's picture gets here; the stream is
- * the whole contract.
+ * PIXELS AND PICTURES IN, OFF A STREAM: <producer> -> <compositor>.ConsumePixels,
+ * wired in the script. This is how what another provider holds gets here; the
+ * stream is the whole contract. A message is one head slot, then its bytes in
+ * order in as many slots as they take. The head's first word says which kind:
  *
- * A frame is one head slot, then `bytes` of RGBA8 (straight alpha) in order,
- * rows top to bottom, in as many slots as that takes. The head names the pixel
- * node the rectangle belongs to -- this compositor or any other pixel node of
- * this provider -- and the rectangle replaces what is there. A frame for a
- * node that is gone is read and dropped, so the stream stays in step; a head
- * that does not read as one ends the edge.
+ *   "PXF1"  RGBA8 (straight alpha), rows top to bottom, that replaces a
+ *           rectangle of the node the head names
+ *   "PIC1"  images, and what nodes show of them (RenderProvider/Pictures.h)
+ *
+ * A node is this compositor or any other pixel node of this provider. What
+ * names a node that is gone is read and dropped, so the stream stays in step;
+ * a head that does not read as one ends the edge.
  */
 static constexpr uint32_t RENDER_PIXEL_FRAME_MAGIC = 0x31465850u;   // "PXF1"
 static constexpr uint32_t RENDER_PIXEL_FRAME_SIDE  = 16384;         // widest rectangle taken
@@ -738,46 +740,123 @@ struct RenderPixelFrameHead
 DEFINE_STREAM_FUNC_CONSUME(CompositeDrawable2D, ConsumePixels)
 {
     (void)data; (void)self;
+    StreamedPictures pictures;
     std::vector<uint8_t> bytes;
-    uint64_t frames = 0;
+    uint64_t messages = 0;
+    ETCS::Buffer slot;
+
+    auto read_bytes = [&](size_t want)
+    {
+        bytes.resize(want);
+        for (size_t got = 0; got < want; )
+        {
+            if (!stream.readRaw(slot)) return false;
+            const size_t n = slot.written;
+            if (n == 0 || n > want - got) return false;
+            slot.readRaw(bytes.data() + got, n);
+            got += n;
+        }
+        return true;
+    };
 
     while (stream.isOpen())
     {
         if (ctx.isInterrupted() || ctx.isTerminated()) break;
-
-        ETCS::Buffer slot;
         if (!stream.readRaw(slot)) break;
 
-        RenderPixelFrameHead head{};
-        if (slot.written != sizeof(head)) { ETCS_LOG("ConsumePixels", "not a frame head -- ending the edge."); break; }
-        slot.readRaw(&head, sizeof(head));
-        if (head.magic != RENDER_PIXEL_FRAME_MAGIC
-            || head.w == 0 || head.h == 0
-            || head.w > RENDER_PIXEL_FRAME_SIDE || head.h > RENDER_PIXEL_FRAME_SIDE
-            || static_cast<uint64_t>(head.w) * head.h * 4 != head.bytes)
+        RenderPictureHead    picture{};
+        RenderPixelFrameHead frame{};
+        bool read = false;
+        if (slot.written == sizeof(picture))
         {
-            ETCS_LOG("ConsumePixels", "not a frame head -- ending the edge.");
+            slot.readRaw(&picture, sizeof(picture));
+            read = picture.magic == RENDER_PICTURE_MAGIC && read_bytes(picture.bytes)
+                && pictures.Take(picture, bytes);
+        }
+        else if (slot.written == sizeof(frame))
+        {
+            slot.readRaw(&frame, sizeof(frame));
+            read = frame.magic == RENDER_PIXEL_FRAME_MAGIC
+                && frame.w != 0 && frame.h != 0
+                && frame.w <= RENDER_PIXEL_FRAME_SIDE && frame.h <= RENDER_PIXEL_FRAME_SIDE
+                && static_cast<uint64_t>(frame.w) * frame.h * 4 == frame.bytes
+                && read_bytes(frame.bytes);
+            if (read)
+                if (ETCS::Held<Pixels_> dst = render_held<Pixels_>(frame.target))
+                {
+                    std::lock_guard<std::mutex> sized(dst->SizeLock());
+                    dst->Replace(frame.x, frame.y, frame.w, frame.h, bytes.data());
+                }
+        }
+        if (!read)
+        {
+            ETCS_LOG("ConsumePixels", "not a message, or cut short -- ending the edge.");
             break;
         }
-
-        bytes.resize(head.bytes);
-        size_t got = 0;
-        while (got < bytes.size())
-        {
-            if (!stream.readRaw(slot)) break;
-            const size_t n = slot.written;
-            if (n == 0 || n > bytes.size() - got) break;
-            slot.readRaw(bytes.data() + got, n);
-            got += n;
-        }
-        if (got != bytes.size()) break;
-
-        if (ETCS::Held<Pixels_> dst = render_held<Pixels_>(head.target))
-            dst->Replace(head.x, head.y, head.w, head.h, bytes.data());
-        ++frames;
+        ++messages;
     }
 
-    ETCS_LOG("ConsumePixels", "edge closed after " << frames << " frames.");
+    ETCS_LOG("ConsumePixels", "edge closed after " << messages << " messages.");
+}
+
+/*
+ * PIXELS OUT, ON A STREAM: <layer>.ProducePixels [<target>] -> <consumer>,
+ * wired in the script. One frame in the format above, holding the layer's
+ * whole picture as it stands when the edge starts, and then the edge closes.
+ *
+ * The head names <target> when the config gives one and this layer when it
+ * gives none, so wired into ConsumePixels with another pixel node as the
+ * target it is a copy onto that node.
+ */
+static constexpr uint32_t RENDER_PIXEL_FRAME_CHUNK = 240;
+
+DEFINE_STREAM_FUNC_PRODUCE(ImageSurface, ProducePixels)
+{
+    uint64_t target = self.getRID();
+    {
+        std::string cfg = data.restAsString();
+        if (!cfg.empty())
+        {
+            try { target = std::stoull(cfg); }
+            catch (const std::exception&)
+            {
+                ETCS_LOG("ImageSurface::ProducePixels", "unreadable target '" << cfg
+                         << "' -- producing nothing.");
+                return;
+            }
+        }
+    }
+    if (ctx.isInterrupted() || ctx.isTerminated()) return;
+    if (!self.PixelData())
+    {
+        ETCS_LOG("ImageSurface::ProducePixels", "RID:" << self.getRID()
+                 << " has no pixels yet -- producing nothing.");
+        return;
+    }
+
+    // Copied out first: the frame is one picture, whatever is drawn while it
+    // crosses.
+    const std::vector<uint8_t> bytes(self.PixelData(), self.PixelData() + self.PixelBytes());
+
+    RenderPixelFrameHead head{};
+    head.magic  = RENDER_PIXEL_FRAME_MAGIC;
+    head.bytes  = static_cast<uint32_t>(bytes.size());
+    head.target = target;
+    head.x = 0; head.y = 0;
+    head.w = self.PixelWidth(); head.h = self.PixelHeight();
+
+    ETCS::Buffer slot;
+    slot.writeRaw(&head, sizeof(head));
+    if (!stream.writeRaw(slot)) return;
+
+    for (size_t at = 0; at < bytes.size(); at += RENDER_PIXEL_FRAME_CHUNK)
+    {
+        if (ctx.isInterrupted() || ctx.isTerminated()) return;
+        const size_t n = std::min<size_t>(RENDER_PIXEL_FRAME_CHUNK, bytes.size() - at);
+        slot.reset();
+        slot.writeRaw(bytes.data() + at, n);
+        if (!stream.writeRaw(slot)) return;
+    }
 }
 
 // The turn rate, reported the way it is derived: the setting on one side, the

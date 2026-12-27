@@ -31,7 +31,7 @@
 # Each wedge is a triangle from the centre. Coordinates are the pane's, so moving
 # the pane moves the wheel with nothing here recomputed.
 
-requires pane [Drawable2D]
+requires pane [Drawable]
 
 # Hue 0 -- red, pointing right, then anticlockwise in screen terms.
 pane.spawn(RenderProvider::PolygonDrawable2D wedge_00)

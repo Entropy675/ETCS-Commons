@@ -1,0 +1,16 @@
+#!/usr/bin/env etcs
+#IMPORT ACE_ROOT/modules
+
+# What Paint shows, on its way to the screen, on its own thread.
+#
+#     detach paint_feed.etcs feed=<PaintFeed> into=<CompositeDrawable2D>
+#
+# Paint owns its layers. This edge carries what each node shows of them, and
+# the parts of a layer that changed, to the compositor, which draws the node:
+# itself, or any pixel node of its provider. One feed serves every node Paint
+# shows something on, so a session wires this once.
+
+requires feed [PaintFeed]
+requires into [CompositeDrawable2D]
+
+feed.ProducePixels() -> into.ConsumePixels()

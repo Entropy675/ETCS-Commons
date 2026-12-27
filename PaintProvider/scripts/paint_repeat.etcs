@@ -1,0 +1,16 @@
+#!/usr/bin/env etcs
+#IMPORT ACE_ROOT/modules
+
+# The frame, lent to the toolbar's held steppers, on its own thread.
+#
+#     detach paint_repeat.etcs view=<Surface> pump=<PaintRepeat>
+#
+# A +/- pressed and held keeps stepping, once a frame, and nothing ticks while
+# a button is held still except the frame. The frames are the surface's own
+# ticks; this edge hands them to a PaintRepeat bound to the palette, and each
+# one is a Tick() while a stepper is held.
+
+requires view [Surface]
+requires pump [PaintRepeat]
+
+view.ProduceFrames() -> pump.ConsumeFrames()

@@ -23,10 +23,9 @@
 # rename it, take it out, and -- the rectangle under all of them -- draw on
 # this one.
 #
-# THE THUMBNAILS ARE RETAINED COMPOSITORS. PaintLayerPanel writes the layer's
-# own pixels into them scaled down (paint_thumb), reaching them as Pixels_ by
-# RID exactly as the lifted selection is drawn; SetRetain(1) is what stops the
-# next recompose clearing what was written, and they are given no children for
+# THE THUMBNAILS ARE RETAINED COMPOSITORS. PaintLayerPanel says each shows its
+# layer, fitted (paint_thumb), and the feed's far end draws it; SetRetain(1) is
+# what stops the next recompose clearing that, and they are given no children for
 # the same reason the colour wheel's pane has none: one writer per buffer.
 #
 # WHY THERE IS A ROW COUNT AT ALL. Not a cap on layers: a window shows the ones
@@ -51,7 +50,7 @@
 # the document refuses that anyway (PaintDocument::RemoveLayer) and the panel
 # hides the button rather than draw one that only ever says no.
 
-requires panel [Drawable2D]
+requires panel [Drawable]
 requires doc   [PaintDocument]
 requires list  [PaintLayerPanel]
 

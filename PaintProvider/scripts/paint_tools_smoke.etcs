@@ -30,11 +30,6 @@ sheet.Create(400, 300)
 sheet.SetPosition(0, 0)
 sheet.SetOrder(0)
 
-# A glyph provider. TextLabel is RenderProvider's Glyphs leaf -- the tool needs
-# somebody who can measure and rasterise, and does not care who.
-spawn RenderProvider::TextLabel typesetter
-typesetter.Create()
-
 spawn PaintProvider::PaintDocument doc
 doc.Create(400, 300, tools)
 
@@ -57,7 +52,6 @@ canvas.AttachDocument(@doc)
 spawn PaintProvider::PaintInput input
 input.Create(@doc, @tool, @canvas)
 input.BindRoot(@sheet)
-input.BindGlyphs(@typesetter)
 
 spawn PaintProvider::PaintRouter router
 router.Create(1)

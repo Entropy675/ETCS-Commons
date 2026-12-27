@@ -7,6 +7,7 @@
 #include <algorithm>
 #include <cstdint>
 #include <cstring>
+#include <mutex>
 #include <type_traits>
 #include <utility>
 #include <vector>
@@ -81,6 +82,19 @@ inline bool render_gate_open(ETCS::Entity* e)
     void* g = e ? e->getInterfacePointer(ETCS::Buffer("Gate")) : nullptr;
     return g && static_cast<Gate_*>(g)->IsOpen();
 }
+
+// A box of pixels, its far edges outside it.
+struct RasterBox
+{
+    int64_t x0, y0, x1, y1;
+    bool empty() const { return x0 >= x1 || y0 >= y1; }
+    bool holds(const RasterBox& o) const { return x0 <= o.x0 && y0 <= o.y0 && x1 >= o.x1 && y1 >= o.y1; }
+    RasterBox with(const RasterBox& o) const
+    {
+        return RasterBox{ ::std::max(x0, o.x0), ::std::max(y0, o.y0),
+                          ::std::min(x1, o.x1), ::std::min(y1, o.y1) };
+    }
+};
 
 // ── Raster / Pixels / Renderable ──────────────────────────────────────────
 //
@@ -215,18 +229,24 @@ public:
         etcs_mark_observed(this);
     }
 
-protected:
-    ::std::vector<uint8_t> m_pixels;
-    uint32_t             m_pw    = 0;
-    uint32_t             m_ph    = 0;
-
-private:
     static uint8_t toByte(float v)
     {
         if (v <= 0.0f) return 0;
         if (v >= 1.0f) return 255;
         return static_cast<uint8_t>(v * 255.0f + 0.5f);
     }
+
+    // Held by whoever writes this raster from a stream, and by the resize that
+    // replaces its bytes: the two are on different threads.
+    ::std::mutex& SizeLock() { return m_size_mu; }
+
+protected:
+    ::std::vector<uint8_t> m_pixels;
+    uint32_t             m_pw    = 0;
+    uint32_t             m_ph    = 0;
+
+private:
+    ::std::mutex m_size_mu;
 
     static void blendPixel(uint8_t* d, uint8_t sr, uint8_t sg, uint8_t sb, uint8_t sa)
     {
@@ -242,28 +262,49 @@ private:
     }
 };
 
-// Nearest-neighbour scaled source-over of `src` into the dw x dh box at
-// (x, y) of `dst`. The caller marks `dst`.
-static inline void render_composite_scaled(Pixels_& dst, const Pixels_& src,
+// Every pixel of `box` becomes this one. `box` lies inside the raster; the
+// caller marks it.
+static inline void render_replace(Pixels_& dst, const RasterBox& box,
+                                  uint8_t r, uint8_t g, uint8_t b, uint8_t a)
+{
+    uint8_t* dp = dst.PixelData();
+    if (!dp) return;
+    const uint8_t px[4] = { r, g, b, a };
+    for (int64_t y = box.y0; y < box.y1; ++y)
+        for (int64_t x = box.x0; x < box.x1; ++x)
+            ::std::memcpy(dp + static_cast<size_t>(y) * dst.PixelStride() + static_cast<size_t>(x) * 4, px, 4);
+}
+
+// FillRect, kept inside `in`.
+static inline void render_fill_in(Pixels_& dst, const RasterBox& in,
+                                  int32_t x, int32_t y, uint32_t w, uint32_t h,
+                                  float r, float g, float b, float a)
+{
+    const RasterBox box = in.with(RasterBox{ x, y, static_cast<int64_t>(x) + w, static_cast<int64_t>(y) + h });
+    if (box.empty()) return;
+    dst.FillRect(static_cast<int32_t>(box.x0), static_cast<int32_t>(box.y0),
+                 static_cast<uint32_t>(box.x1 - box.x0), static_cast<uint32_t>(box.y1 - box.y0), r, g, b, a);
+}
+
+// Nearest-neighbour scaled source-over of sw x sh RGBA8 at `sp` into the
+// dw x dh box at (x, y) of `dst`, as much of it as is inside `in`. The caller
+// marks `dst`.
+static inline void render_composite_scaled(Pixels_& dst,
+                                           const uint8_t* sp, uint32_t sw, uint32_t sh,
                                            int32_t x, int32_t y,
                                            uint32_t dw, uint32_t dh,
-                                           float opacity)
+                                           float opacity, const RasterBox& in)
 {
-    const uint32_t sw = src.PixelWidth();
-    const uint32_t sh = src.PixelHeight();
     if (sw == 0 || sh == 0 || dw == 0 || dh == 0 || opacity <= 0.0f) return;
     uint8_t* dp = dst.PixelData();
-    const uint8_t* sp = src.PixelData();
     if (!dp || !sp) return;
-    const uint32_t dstw = dst.PixelWidth();
-    const uint32_t dsth = dst.PixelHeight();
     const uint32_t dstride = dst.PixelStride();
-    const uint32_t sstride = src.PixelStride();
+    const uint32_t sstride = sw * 4;
     const float o = (opacity > 1.0f) ? 1.0f : opacity;
-    const int64_t x0 = std::max<int64_t>(0, x);
-    const int64_t y0 = std::max<int64_t>(0, y);
-    const int64_t x1 = std::min<int64_t>(dstw, static_cast<int64_t>(x) + dw);
-    const int64_t y1 = std::min<int64_t>(dsth, static_cast<int64_t>(y) + dh);
+    const RasterBox at = in.with(RasterBox{ 0, 0, dst.PixelWidth(), dst.PixelHeight() })
+                           .with(RasterBox{ x, y, static_cast<int64_t>(x) + dw, static_cast<int64_t>(y) + dh });
+    if (at.empty()) return;
+    const int64_t x0 = at.x0, y0 = at.y0, x1 = at.x1, y1 = at.y1;
     for (int64_t dy = y0; dy < y1; ++dy)
     {
         const int64_t sy = ((dy - y) * sh) / dh;
@@ -293,6 +334,13 @@ static inline void render_composite_scaled(Pixels_& dst, const Pixels_& src,
             d[3] = static_cast<uint8_t>(oa);
         }
     }
+}
+
+static inline void render_composite_scaled(Pixels_& dst, const Pixels_& src,
+                                           int32_t x, int32_t y, uint32_t dw, uint32_t dh, float opacity)
+{
+    render_composite_scaled(dst, src.PixelData(), src.PixelWidth(), src.PixelHeight(), x, y, dw, dh, opacity,
+                            RasterBox{ 0, 0, dst.PixelWidth(), dst.PixelHeight() });
 }
 
 // The same, from a bare RGBA8 block and unscaled.

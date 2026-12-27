@@ -10,8 +10,7 @@
 # Pointer position is ABSOLUTE (InputEvent x/y, content-area relative), so the
 # brush is under the cursor from the first sample -- there is no accumulator to
 # seed and nothing to drift. Move the pointer over the window and hold any key
-# or button to stroke. Live stamps go to the view Surface; the layer's CPU
-# pixels are updated in parallel for a later RenderToSurface composite.
+# or button to stroke.
 
 spawn RenderProvider::Instance gpu
 gpu.Create()
@@ -22,6 +21,13 @@ main.Create(960, 720, 'ETCS Paint Editor')
 main.spawn(RenderProvider::Surface view)
 view.Create(@gpu)
 view.Clear(1.0, 1.0, 1.0, 1.0)
+
+# The sheet: the pixel node the picture is shown on. Retained, because its
+# pixels arrive on the feed below rather than from children.
+spawn RenderProvider::CompositeDrawable2D sheet
+sheet.Create(960, 720)
+sheet.SetRetain(1)
+view.Compose(@sheet)
 
 spawn PaintProvider::PaintTool brush
 brush.SetRadius(12.0)
@@ -39,7 +45,7 @@ layer.SetOrder(0)
 doc.SetActiveLayer(@layer)
 
 spawn PaintProvider::PaintSurface editor_surface
-editor_surface.Create(@view)
+editor_surface.Create(@sheet)
 editor_surface.AttachDocument(@doc)
 editor_surface.Render()
 
@@ -54,6 +60,10 @@ input.SetBrush(12.0, 1.0, 0.25, 0.25, 1.0)
 # screen stays blank, which reads as "painting is broken" rather than as
 # "nobody asked for a frame".
 detach RenderProvider/scripts/render_frames.etcs view=view
+
+# What Paint shows, to the sheet.
+spawn PaintProvider::PaintFeed feed
+detach paint_feed.etcs feed=feed into=sheet
 
 # Standing control-thread edge: OS poll loop -> paint stroke state machine.
 # Returns when the window closes.

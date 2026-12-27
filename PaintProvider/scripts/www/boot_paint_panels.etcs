@@ -39,13 +39,6 @@ ink.SetOrder(1)
 
 doc.SetActiveLayer(@ink)
 
-# The document draws its own text boxes, so it needs a glyph provider of its own
-# -- see PaintTextBox. A label spawned for nothing but its Glyphs half: it is
-# never positioned or drawn, it is asked to rasterise into somebody else's pixels.
-spawn RenderProvider::TextLabel glyph_src
-glyph_src.Create()
-doc.BindGlyphs(@glyph_src)
-
 spawn PaintProvider::PaintTool brush
 brush.SetRadius(6.0)
 brush.SetColor(0.10, 0.10, 0.12, 1.0)
@@ -101,13 +94,12 @@ sheet_root.SetRetain(1)
 #
 # 704 rather than 768 on the bottom because the toolbar has that strip; the
 # ruler's own band sizes itself per side and simply draws nothing where a page
-# left no room (draw_edge_ruler).
+# left no room (show_edge_ruler).
 sheet_root.spawn(RenderProvider::CompositeDrawable2D paper_pane)
 paper_pane.Create(952, 632)
 paper_pane.SetPosition(36, 36)
 paper_pane.SetOrder(1)
-# Retained for the same reason sheet_root is: PaintSurface::Render is the one
-# writer of this buffer and clears it itself.
+# Retained: what canvas shows is this buffer's one writer, and clears it itself.
 paper_pane.SetRetain(1)
 
 # ── the document draws INTO the pane, not beside it ──────────────────────────
@@ -115,10 +107,10 @@ paper_pane.SetRetain(1)
 # This is the one ordering that works, and the alternative is worth stating
 # because it looks right and is not. Leaving the document pointed at `view` and
 # composing sheet_root into the same surface gives two writers: the frame pump
-# rebuilds `view` from the tree every frame, which wipes whatever Render blitted.
+# rebuilds `view` from the tree every frame, which wipes the document.
 #
-# So the pane is the TARGET. canvas clears and blits the document into
-# sheet_root's own raster (a CompositeDrawable2D is a Surface and owns Pixels),
+# So the pane is the TARGET. What canvas shows is drawn into the pane's own
+# raster (a CompositeDrawable2D is a Surface and owns Pixels), and
 # the compose walk then draws sheet_root's children -- the zoom readout -- on top
 # of the picture, and `view` presents the one composed result. One writer per
 # buffer, and the widget is over the sheet because the tree says so rather than
@@ -127,12 +119,16 @@ spawn PaintProvider::PaintSurface canvas
 canvas.Create(@paper_pane)
 canvas.AttachDocument(@doc)
 canvas.SetBackground(0.13, 0.13, 0.15, 1.0)
-# For the edge ruler's numbers -- a second consumer of the same provider the
-# document uses, because the ruler describes the PANE and the boxes the page.
-canvas.BindGlyphs(@glyph_src)
-# The ruler is drawn on the frame, in the margin around the pane, rather than
-# inside the pane. See the inset above.
-canvas.BindRulerFrame(@sheet_root)
+# The ruler is drawn in the margin around the pane, rather than inside the
+# pane (see the inset above), on a node of its own: a node Paint paints holds
+# Paint's picture and nothing else, and sheet_root's pixels are its children's.
+# The frame's size and place, under the pane.
+sheet_root.spawn(RenderProvider::CompositeDrawable2D ruler_frame)
+ruler_frame.Create(1024, 768)
+ruler_frame.SetPosition(0, 0)
+ruler_frame.SetOrder(0)
+ruler_frame.SetRetain(1)
+canvas.BindRulerFrame(@ruler_frame)
 canvas.Render()
 
 # ── the toolbar, ON the sheet ───────────────────────────────────────────────
@@ -277,22 +273,15 @@ input.BindPanel(@layers)
 input.BindWheel(@wheel)
 input.SetWheelPane(0)
 
-# ── the pages: this session's history of canvases, kept in a database ────────
-#
-# ONE FILE, ONE PATH, TWO SUBSTRATES. The database is sqlite at a path, here as
-# on the desktop; in the browser the path is under /persist, which index.html
-# mounts on IDBFS and syncs to IndexedDB, so it outlives the tab. Nothing about
-# the store is web-specific, and nothing about it is paint-specific either: the
-# pages type talks to it through the Database family (Prepare/Bind/Step), and
-# any other module with bytes to keep can do the same.
+# ── the pages: this session's history of canvases ────────────────────────────
 #
 # ctrl+PageDown / ctrl+PageUp switch pages: the present page is saved first if
 # it changed since it was loaded (PaintDocument::revision), then the neighbour
-# is loaded. `pages.New()` opens a fresh page; `pages.List()` says what is kept.
-spawn DatabaseProvider::LocalDatabase db
-db.Connect(/persist/pages.db)
+# is loaded. `pages.New()` opens a fresh page; `pages.List()` says what there is.
+# They last as long as the run does.
+
 spawn PaintProvider::PaintPages pages
-pages.Create(@doc, @db)
+pages.Create(@doc)
 pages.BindSurface(@canvas)
 input.BindPages(@pages)
 
@@ -317,7 +306,7 @@ wheel.BindPane(@wheel_pane, @wheel_input)
 #
 # IN THE RULER'S CORNER, above the extent label. The corner of the margin is the
 # one place on the sheet that is neither picture nor toolbar nor scale: the band
-# is 36px, its label sits at y=16 (draw_edge_ruler puts the extent at
+# is 36px, its label sits at y=16 (show_edge_ruler puts the extent at
 # oy - band_h + 2), so an octagon in the 2..14 square above it overlaps nothing.
 # A child of sheet_root like the zoom steps, for the same reason: the band is
 # drawn INTO the sheet's retained raster and children go over it every compose,
@@ -411,6 +400,13 @@ view.Compose(@sheet_root)
 # neither knows the other exists. The last edge blocks this thread, which in the
 # browser is a detached worker.
 detach RenderProvider/scripts/render_frames.etcs view=view
+# What Paint shows, to the node that shows it.
+spawn PaintProvider::PaintFeed feed
+detach paint_feed.etcs feed=feed into=sheet_root
+# The surface's frame ticks, for the toolbar's held +/-.
+spawn PaintProvider::PaintRepeat pump
+pump.BindPalette(@palette)
+detach paint_repeat.etcs view=view pump=pump
 # Routed now, because there is more than one pane: the router decides which one
 # the pointer is over before anything interprets it. paint_pointer.etcs is still
 # the right script for a single-pane session -- see paint_routed_pointer.etcs.

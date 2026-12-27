@@ -43,6 +43,7 @@
 // the frame loop, not of the Surface family, so the type has to be complete
 // here rather than reachable by family name.
 #include "RenderProvider/TextLabel.h"
+#include "RenderProvider/Pictures.h"
 
 /*
  * THIS PROVIDER'S LEAVES, BY TAG, and the casts built on them

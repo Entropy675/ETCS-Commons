@@ -4,7 +4,7 @@
 # Toolbar: full-height slices (960x64). Labels use order 2 so they draw ABOVE
 # the slice rects (order 1); otherwise the opaque fill hides the text.
 
-requires bar     [Drawable2D]
+requires bar     [Drawable]
 requires palette [PaintPalette]
 
 bar.spawn(RenderProvider::PolygonDrawable2D swatch_ink)
@@ -424,13 +424,3 @@ label_alpha_what.SetOrder(2)
 palette.SetAlphaReadout(@label_alpha_num)
 palette.AddAlphaDelta(@label_alpha_top, 5.0)
 palette.AddAlphaDelta(@label_alpha_bot, -5.0)
-
-# ── the frame, lent to the palette as a clock ────────────────────────────────
-#
-# Click-and-hold on any +/- keeps stepping, and nothing in this page ticks while
-# a button is held still except the frame. This node is how the palette gets
-# told about frames: it draws nothing and answers Animating() while a stepper is
-# held, so the bar composes every frame and each composition is a Tick(). With
-# nothing held it costs nothing. See PaintRepeat.
-bar.spawn(PaintProvider::PaintRepeat pump)
-pump.BindPalette(@palette)
