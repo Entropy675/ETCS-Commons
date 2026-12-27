@@ -1,0 +1,17 @@
+#!/usr/bin/env etcs
+#IMPORT ACE_ROOT/modules
+
+# ── THE HOST'S WORD on what propose.etcs sent ────────────────────────────────
+#
+# At the prompt of link_host.etcs, once Info has shown what the script says:
+#
+#     modules/NetworkProvider/scripts/accept.etcs studio=studio sh=sh
+#
+# Reject(guest hello) deletes it instead. Either way the guest's line
+# that is waiting goes on.
+
+requires studio
+requires sh
+
+studio.Accept(guest hello)
+studio.Script(guest hello) -> sh.RunLines()

@@ -370,6 +370,10 @@ public:
     // functions operating on this entity by RID can reach the transport.
     int  GetClientFd() const { return client_fd_.load(std::memory_order_acquire); }
     void SetClientFd(int fd) { client_fd_.store(fd, std::memory_order_release); }
+    // The socket, leaving this connection for whoever speaks on it from here:
+    // theirs to close. What is left is recycled as any connection is, by
+    // Reset and the last reference.
+    int  TakeClientFd() { return client_fd_.exchange(-1, std::memory_order_acq_rel); }
     // The RID of the page entity currently served on this connection.
     // 0 means "no page assigned yet" (caller should default).
     ETCS::RID GetPageRID() const       { return page_rid_; }

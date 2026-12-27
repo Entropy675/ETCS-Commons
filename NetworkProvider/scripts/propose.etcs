@@ -1,0 +1,23 @@
+#!/usr/bin/env etcs
+#IMPORT ACE_ROOT/modules
+
+# ── A GUEST THAT PROPOSES A SCRIPT to link_host.etcs ─────────────────────────
+#
+# The script is written here, sent whole, and runs there if the host accepts
+# it. The line that sends it waits for the host. `requires` names what the
+# host's shell was bound.
+
+spawn NetworkProvider::Peer peer
+peer.SetName(guest)
+peer.Open(ws://127.0.0.1:8080/link/studio)
+
+spawn NetworkProvider::Room room
+room.spawn(NetworkProvider::Remote rroom)
+rroom.Bind(room @peer)
+
+spawn NetworkProvider::Proposal mine
+mine.Add(requires book)
+mine.Add(book.ExecuteRaw(INSERT INTO lines(val) VALUES ('proposed by the guest');))
+mine.Script(hello) -> room.Propose()
+
+room.Standing(hello)

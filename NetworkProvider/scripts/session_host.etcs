@@ -1,0 +1,26 @@
+#!/usr/bin/env etcs
+#IMPORT ACE_ROOT/modules
+
+# ── HOST A SESSION, and be found ─────────────────────────────────────────────
+#
+#     run NetworkProvider/scripts/session_host.etcs game=<a LocalDatabase>
+#
+# What a guest may ask of it is what is listed here. Query runs any SQL, so it
+# is not for strangers: list what the game itself judges instead, or have them
+# propose (link_host.etcs).
+#
+# The Session finds the hall (this machine's own servers, then ETCS_HUBS),
+# hosts the room under a fresh address there, and lists it by this runtime's
+# name for as long as this one is linked to the hall.
+
+requires game
+
+spawn NetworkProvider::Session session
+session.SetName(ann)
+spawn NetworkProvider::Peer hall_peer
+spawn NetworkProvider::Lobby hall
+session.Hall(@hall_peer @hall)
+
+spawn NetworkProvider::Room room
+room.Publish(game @game Query)
+session.Host(@room @hall open)

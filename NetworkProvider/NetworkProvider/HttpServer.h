@@ -4,6 +4,7 @@
 #include "ConnectionManager.h"
 #include "StaticHtmlPage.h"
 #include "FileHtmlPage.h"
+#include "LinkHub.h"
 #include <string>
 #include <vector>
 
@@ -463,6 +464,21 @@ public:
             if (asset.matched) return asset;
         }
         return HtmlPage::ResolvedAsset{};
+    }
+
+    // A WebSocket upgrade, offered to each LinkHub under this server. True
+    // when one took the connection: there is nothing left to answer it on.
+    bool Upgrade(SocketConnectionState& c, const std::string& path) const
+    {
+        std::vector<std::pair<ETCS::Buffer, ETCS::RID>> children;
+        getTypedChildren(children);
+        static const ETCS::Buffer kHub("LinkHub");
+        for (auto& [tag, rid] : children)
+        {
+            ETCS::Entity* child = tag == kHub ? getTypedChild(tag, rid) : nullptr;
+            if (child && static_cast<LinkHub*>(child->getTrueType())->Upgrade(c, path)) return true;
+        }
+        return false;
     }
 
     // A typed child as a page, or nullptr if it is not one.

@@ -18,6 +18,14 @@
     #include "NetworkProvider/ConnectionManager.h"
     #include "NetworkProvider/HttpServer.h"
     #include "NetworkProvider/TarpitNode.h"
+    #include "NetworkProvider/Room.h"
+    #include "NetworkProvider/Peer.h"
+    #include "NetworkProvider/Remote.h"
+    #include "NetworkProvider/Seal.h"
+    #include "NetworkProvider/KernelWitness.h"
+    #include "NetworkProvider/LinkHub.h"
+    #include "NetworkProvider/Lobby.h"
+    #include "NetworkProvider/Session.h"
 
     typedef MbedTLSContext TLSContext;
     typedef PicoHTTPParser HTTPParser;

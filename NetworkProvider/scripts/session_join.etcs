@@ -1,0 +1,23 @@
+#!/usr/bin/env etcs
+#IMPORT ACE_ROOT/modules
+
+# ── JOIN A SESSION BY ITS HOST'S NAME ────────────────────────────────────────
+#
+#     run NetworkProvider/scripts/session_join.etcs far=<a surface>
+#
+# `far` is made by the caller, of the type the host's game is: from here on it
+# is the host's (session_host.etcs). The name joined is the one that script
+# gives itself; `hall.Find(open)` says which there are.
+
+requires far
+
+spawn NetworkProvider::Session session
+spawn NetworkProvider::Peer hall_peer
+spawn NetworkProvider::Lobby hall
+session.Hall(@hall_peer @hall)
+hall.Find(open)
+
+spawn NetworkProvider::Peer peer
+session.Join(ann @hall @peer)
+far.spawn(NetworkProvider::Remote rfar)
+rfar.Bind(game @peer)

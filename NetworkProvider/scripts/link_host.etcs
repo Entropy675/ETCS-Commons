@@ -1,0 +1,66 @@
+#!/usr/bin/env etcs
+#IMPORT ACE_ROOT/modules
+
+# ── A ROOM ON THIS SERVER: what other runtimes can reach ─────────────────────
+#
+# A LinkHub under the server takes links at /link/<room>. A Room is the host's
+# end of them, and the only way in is what it publishes:
+#
+#   book    a database, for the three actions listed and no other
+#   notes   a database behind a Seal: a guest's surface must carry one keyed
+#           the same
+#   hall    a Lobby, where hosts elsewhere say where they are. A name put
+#           there over a link goes when the link does
+#   room    the Room itself, for a guest to propose a script (propose.etcs)
+#
+# To list an action is to accept every call to it in advance. Query, RowConsume
+# and ExecuteRaw run whatever SQL they are given, so they are for guests this
+# host trusts with the whole database, and not for strangers. What a stranger
+# wants done can be proposed, and is read before it runs: studio's Info shows
+# what waits, line by line, and accept.etcs accepts it and runs it here.
+#
+# A runtime that cannot be dialled hosts the same way through a server:
+#
+#     room.HostVia(wss://example.org/link/studio)
+#
+# and one on this machine is reached with no server at all, by a socket file
+# only this user can open:
+#
+#     room.ListenLocal(/run/user/1000/studio.sock)
+
+ensure NetworkProvider::HttpServer web
+web.SetPort(8080)
+web.spawn(NetworkProvider::LinkHub links)
+web.Start()
+
+spawn DatabaseProvider::LocalDatabase book
+book.Connect(/tmp/link_book.db)
+book.ExecuteRaw(CREATE TABLE IF NOT EXISTS lines(id INTEGER PRIMARY KEY, val TEXT);)
+book.ExecuteRaw(INSERT INTO lines(val) VALUES ('opened by the host');)
+
+spawn DatabaseProvider::LocalDatabase notes
+notes.Connect(/tmp/link_notes.db)
+notes.ExecuteRaw(CREATE TABLE IF NOT EXISTS lines(id INTEGER PRIMARY KEY, val TEXT);)
+notes.spawn(NetworkProvider::Seal seal)
+seal.Open(s3cret)
+
+spawn NetworkProvider::Lobby names
+
+spawn NetworkProvider::Room studio
+studio.SetName(studio)
+studio.Publish(book @book Query QueryProduce RowConsume)
+studio.Publish(notes @notes Query ExecuteRaw)
+studio.Publish(room @studio Propose Standing)
+studio.Host(@links studio)
+
+# What runs an accepted script, and what such a script may ask for by name.
+spawn ShellProvider::Shell sh
+sh.Bind(book @book)
+
+spawn NetworkProvider::Room hall
+hall.SetName(hall)
+hall.Publish(hall @names Advertise Withdraw Seats Resolve Find)
+hall.Host(@links hall)
+
+studio.Info()
+hall.Info()

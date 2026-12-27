@@ -5,7 +5,9 @@
 #include "../../ontology.h"
 
 #include <atomic>
+#include <cstdlib>
 #include <mutex>
+#include <sstream>
 #include <string>
 #include <vector>
 
@@ -213,24 +215,10 @@ public:
      * CommandExecutor.h arrives transitively through core_defs.h, so the entry
      * point is callable from here.
      *
-     * INCOMPLETE FROM A MODULE, AND THIS IS THE KNOWN GAP. execute_command's
-     * spawn, run and detach arms are all inside #ifdef ETCS_LOADER, which a
-     * module build does not define -- so a script executed here parses and
-     * walks correctly and then creates nothing. Measured, not assumed: the
-     * preprocessed module TU contains no `spawn_entity`, no "detach: launching"
-     * and no "run: binding resolution failed".
-     *
-     * The fix is not to un-gate them. The loader is the only thing that may
-     * change memory topology, which is what that boundary is FOR, and a module
-     * already negotiates across it by raising an event -- addTag<T> does
-     * exactly this through AddTagEvent, and LoadEvent/EntityUnloadEvent are
-     * both present in a module build. So the spawn a script needs is a request
-     * to the one loader every module is handed at RegisterDynamicLoader, not a
-     * second copy of the machinery.
-     *
-     * Until that lands, this runs a script for its structure and its own
-     * bookkeeping, and CmdDetach is exercised loader-side (see
-     * ShellTesterLoader).
+     * The arms that make, bind and wire entities are in this build because
+     * ShellProvider.h defines ETCS_SHELL_HOST. None of them changes memory
+     * topology here: each raises the event the loader orders, as addTag<T>
+     * does from any module.
      *
      * The ExecutionContext is anchored on THIS ENTITY rather than on a bare
      * Root, which is the point of the type existing: everything the script
@@ -238,6 +226,54 @@ public:
      * subtree.
      */
     bool RunScript(const std::string& path)
+    {
+        return Execute(path, true, [&](ETCS::ExecutionContext& ctx, ETCS::ExecuteStatus& status)
+        { return ETCS::run_root_script(path, ctx, &status); });
+    }
+
+    /*
+     * Run the lines of a script that is in no file, on THIS thread.
+     *
+     * What it is passed is what this shell was bound (Bind) to a live entity's
+     * RID, by those names. Beside those it can name only what a script given to
+     * Run has introduced, as any script here can. The names it introduces are
+     * its own and end with it: two scripts from two hands may both call
+     * something `kart`.
+     *
+     * An interrupt ends it at its next line (ends_on_signal). It is nobody's
+     * detached child, so no root above it would stop it, and Execute sweeps
+     * what it made.
+     */
+    bool RunText(const std::string& text)
+    {
+        return Execute("lines", false, [&](ETCS::ExecutionContext& ctx, ETCS::ExecuteStatus& status)
+        {
+            ctx.ends_on_signal = true;
+            std::vector<ETCS::RID> passed;
+            {
+                std::lock_guard<std::mutex> lock(m_closureMutex);
+                for (const Binding& b : m_closure)
+                {
+                    const ETCS::RID rid = std::strtoull(b.data.c_str(), nullptr, 10);
+                    ETCS::Entity*   e   = rid ? ETCS::resolve_entity_anywhere(rid) : nullptr;
+                    if (!e) continue;
+                    ctx.names[b.name.toString()] = ETCS::NameBinding{ rid, e->getSourceModule().toString(), e->getSourceTag().toString() };
+                    passed.push_back(rid);
+                }
+            }
+            std::istringstream in(text);
+            const bool ok = ETCS::run_script(in, "lines", ctx, &status);
+            // What it was passed is not its own to be swept with it.
+            for (ETCS::RID rid : passed) ctx.owned_.erase(rid);
+            return ok;
+        });
+    }
+
+    int LastStatus() const { return m_last_status; }
+
+private:
+    template <typename F>
+    bool Execute(const std::string& path, bool root, F&& run)
     {
         if (this->Halted()) return false;
         m_script = ETCS::Buffer(path.c_str());
@@ -247,10 +283,10 @@ public:
         const ETCS::ScopeTag scope(this, "Run", sig);
         const Running        running(this);
         ETCS::ExecutionContext ctx(this, &sig);
-        ctx.is_root = true;
+        ctx.is_root = root;
 
         ETCS::ExecuteStatus status = ETCS::ExecuteStatus::Ok;
-        const bool ok = ETCS::run_root_script(path, ctx, &status);
+        const bool ok = run(ctx, status);
         m_last_status = static_cast<int>(status);
         if (!ok)
             ETCS_LOG("Shell", "script '" << path << "' stopped: "
@@ -289,8 +325,7 @@ public:
         return ok;
     }
 
-    int LastStatus() const { return m_last_status; }
-
+public:
     /*
      * Ask the loader to create a type from ANY module, by its origin-affixed
      * name -- "RenderProvider::ImageSurface".

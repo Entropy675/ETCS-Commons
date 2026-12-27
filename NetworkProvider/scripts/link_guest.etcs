@@ -1,0 +1,46 @@
+#!/usr/bin/env etcs
+#IMPORT ACE_ROOT/modules
+
+# ── A GUEST OF link_host.etcs ────────────────────────────────────────────────
+#
+# Each surface here is the host's type, and its Remote child makes it the
+# host's entity as far as this runtime goes: a verb runs there, and a stream
+# that names it runs its half there while this side runs the other. All of it
+# on the Peer's one link.
+#
+# For a server with its own certificate the address is wss://, and a second
+# word, `insecure`, takes that certificate unchecked.
+
+spawn NetworkProvider::Peer peer
+peer.SetName(guest)
+peer.Open(ws://127.0.0.1:8080/link/studio)
+
+# A verb, there.
+spawn DatabaseProvider::LocalDatabase book
+book.spawn(NetworkProvider::Remote rbook)
+rbook.Bind(book @peer)
+book.Query(SELECT count(*) FROM lines)
+
+# A stream each way: the host's lines into a database here, and one of this
+# side's back into the host's.
+spawn DatabaseProvider::LocalDatabase copy
+copy.Connect(/tmp/link_copy.db)
+copy.ExecuteRaw(DROP TABLE IF EXISTS lines;)
+book.QueryProduce(SELECT * FROM lines) -> copy.RowConsume()
+copy.Query(SELECT val FROM lines)
+
+copy.ExecuteRaw(CREATE TABLE IF NOT EXISTS said(id INTEGER PRIMARY KEY, val TEXT);)
+copy.ExecuteRaw(INSERT INTO said(val) VALUES ('from the guest');)
+copy.QueryProduce(SELECT * FROM said) -> book.RowConsume()
+book.Query(SELECT val FROM said)
+
+# Behind a Seal: this surface carries one keyed the same.
+spawn DatabaseProvider::LocalDatabase notes
+notes.spawn(NetworkProvider::Seal seal)
+seal.Open(s3cret)
+notes.spawn(NetworkProvider::Remote rnotes)
+rnotes.Bind(notes @peer)
+notes.ExecuteRaw(INSERT INTO lines(val) VALUES ('sealed');)
+notes.Query(SELECT count(*) FROM lines)
+
+peer.Info()

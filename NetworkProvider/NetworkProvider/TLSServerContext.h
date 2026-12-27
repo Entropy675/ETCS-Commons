@@ -117,19 +117,47 @@ public:
     bool Init(std::shared_ptr<TLSServerConfig> shared_conf)
     {
         if (!shared_conf || !shared_conf->IsReady()) return false;
-        mbedtls_ssl_init(&ssl_);
-        int ret = mbedtls_ssl_setup(&ssl_, shared_conf->Get());
+        const mbedtls_ssl_config* conf = shared_conf->Get();
+        return Init(conf, std::move(shared_conf));
+    }
+    // The same on any config, a client's too: `keep` is what owns it, held for
+    // as long as the session.
+    bool Init(const mbedtls_ssl_config* conf, std::shared_ptr<void> keep)
+    {
+        ssl_ = std::make_unique<mbedtls_ssl_context>();
+        mbedtls_ssl_init(ssl_.get());
+        int ret = mbedtls_ssl_setup(ssl_.get(), conf);
         if (ret != 0)
         {
-            mbedtls_ssl_free(&ssl_);
+            mbedtls_ssl_free(ssl_.get());
+            ssl_.reset();
             phase_ = Phase::Error;
             return false;
         }
-        conf_ = std::move(shared_conf);
-        mbedtls_ssl_set_bio(&ssl_, this, &TLSServerContext::bioSend, &TLSServerContext::bioRecv, nullptr);
+        conf_ = std::move(keep);
+        mbedtls_ssl_set_bio(ssl_.get(), this, &TLSServerContext::bioSend, &TLSServerContext::bioRecv, nullptr);
         cipher_in_.reset();
         cipher_out_.reset();
         phase_ = Phase::Handshaking;
+        return true;
+    }
+
+    // A live session leaving the connection it was accepted on, for whoever
+    // speaks on that socket from here: the session, its config and any
+    // ciphertext already read come over, and `from` is Idle again.
+    bool TakeFrom(TLSServerContext& from)
+    {
+        if (from.phase_ != Phase::Established || from.cipher_in_.unread() > cipher_in_.cap) return false;
+        Free();
+        ssl_   = std::move(from.ssl_);
+        conf_  = std::move(from.conf_);
+        phase_ = from.phase_;
+        cipher_in_.len = from.cipher_in_.unread();
+        std::memcpy(cipher_in_.ptr, from.cipher_in_.ptr + from.cipher_in_.off, cipher_in_.len);
+        mbedtls_ssl_set_bio(ssl_.get(), this, &TLSServerContext::bioSend, &TLSServerContext::bioRecv, nullptr);
+        from.cipher_in_.reset();
+        from.cipher_out_.reset();
+        from.phase_ = Phase::Idle;
         return true;
     }
 
@@ -143,7 +171,8 @@ public:
     void Free()
     {
         if (phase_ == Phase::Idle) return;
-        mbedtls_ssl_free(&ssl_);
+        if (ssl_) mbedtls_ssl_free(ssl_.get());
+        ssl_.reset();
         // Wipe what was actually written, then reset the cursors -- reset()
         // alone only moves len/off back to zero and leaves the bytes
         // sitting there for the NEXT peer to claim this pooled connection.
@@ -167,6 +196,7 @@ public:
         phase_ = Phase::Idle;
     }
 
+    mbedtls_ssl_context* Session() { return ssl_.get(); }
     bool  IsActive()     const { return phase_ != Phase::Idle; }
     bool  IsEstablished() const { return phase_ == Phase::Established; }
     Phase GetPhase()      const { return phase_; }
@@ -190,7 +220,7 @@ public:
     // then tell the caller what it's waiting on."
     int DriveHandshake()
     {
-        int ret = mbedtls_ssl_handshake(&ssl_);
+        int ret = mbedtls_ssl_handshake(ssl_.get());
         if (ret == 0) phase_ = Phase::Established;
         else if (ret != MBEDTLS_ERR_SSL_WANT_READ && ret != MBEDTLS_ERR_SSL_WANT_WRITE)
             phase_ = Phase::Error;
@@ -205,7 +235,7 @@ public:
     // from the completion.
     int ReadPlain(unsigned char* out, size_t max_len)
     {
-        int ret = mbedtls_ssl_read(&ssl_, out, max_len);
+        int ret = mbedtls_ssl_read(ssl_.get(), out, max_len);
         if (ret < 0 && ret != MBEDTLS_ERR_SSL_WANT_READ && ret != MBEDTLS_ERR_SSL_WANT_WRITE
                     && ret != MBEDTLS_ERR_SSL_PEER_CLOSE_NOTIFY)
             phase_ = Phase::Error;
@@ -214,7 +244,7 @@ public:
 
     int WritePlain(const unsigned char* in, size_t len)
     {
-        int ret = mbedtls_ssl_write(&ssl_, in, len);
+        int ret = mbedtls_ssl_write(ssl_.get(), in, len);
         if (ret < 0 && ret != MBEDTLS_ERR_SSL_WANT_READ && ret != MBEDTLS_ERR_SSL_WANT_WRITE)
             phase_ = Phase::Error;
         return ret;
@@ -260,14 +290,15 @@ private:
         return static_cast<int>(n);
     }
 
-    mbedtls_ssl_context ssl_{};
+    // By pointer: a session can leave for another holder (TakeFrom).
+    std::unique_ptr<mbedtls_ssl_context> ssl_;
     Phase               phase_ = Phase::Idle;
     CipherSpan          cipher_in_;
     CipherSpan          cipher_out_;
     // Keeps THIS session's config alive for exactly as long as the session
     // -- see Init's own comment. Held rather than borrowed so a reload can
     // never pull the config out from under a live handshake.
-    std::shared_ptr<TLSServerConfig> conf_;
+    std::shared_ptr<void> conf_;
 };
 
 #endif // TLSSERVERCONTEXT_H__

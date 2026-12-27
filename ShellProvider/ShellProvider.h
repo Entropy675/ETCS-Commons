@@ -60,6 +60,27 @@ DEFINE_WORK_FUNC_TYPED(Shell, Run, (std::string, path))
 }
 
 /*
+ * <a>.<Script>(...) -> sh.RunLines() -- run the script that stream carries, on
+ * this thread, once the whole of it has come.
+ *
+ * Its first frame is "#<n>", and n lines follow, one to a frame. One that stops
+ * short of its count runs nothing: half a script is not the one that was sent.
+ * What it may name is what this shell was bound (Shell::RunText).
+ */
+DEFINE_STREAM_FUNC_CONSUME(Shell, RunLines)
+{
+    (void)data; (void)ctx;
+    std::string  text;
+    ETCS::Buffer b;
+    if (!stream.readRaw(b)) { ETCS_LOG("Shell::RunLines", "nothing came to run."); return; }
+    const size_t said = std::strtoul(b.toString().c_str() + (b.written ? 1 : 0), nullptr, 10);
+    size_t got = 0;
+    for (; got < said && stream.readRaw(b); ++got) text += b.toString() + "\n";
+    if (got < said) { ETCS_LOG("Shell::RunLines", got << " of " << said << " lines came -- not run."); return; }
+    if (!self.RunText(text)) ETCS_LOG("Shell::RunLines", "the script did not complete.");
+}
+
+/*
  * Detach <path> -- make a CHILD shell named for a script, carrying a copy of
  * this shell's bindings.
  *

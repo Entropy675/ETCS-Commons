@@ -9,34 +9,33 @@
 #include <vector>
 
 // ---------------------------------------------------------------------------
-// Internal helper — allocates a SharedPage from the module-local arena and
-// creates a Pipe pair. Used for in-module producer/consumer chains that drive
-// Parse directly, not through the entity call() interface.
-// Lifetime of the page is bounded to the calling function's frame.
+// Internal helper — a pair inside one call, for a chain that drives Parse
+// directly and not through the entity call() interface. Written in full and then
+// read by the one thread, so it has room for all that a config can hold.
 // ---------------------------------------------------------------------------
-struct LocalPipePair
+struct LocalPair
 {
-    ETCS::MirrorBuffer  producer;
-    ETCS::MirrorBuffer  consumer;
-    ETCS::SharedPage*   page = nullptr;
+    ETCS::MirrorBuffer              producer;
+    ETCS::MirrorBuffer              consumer;
+    ETCS::LMAXSequentialSharedPage* page = nullptr;
 
-    explicit LocalPipePair(const ETCS::SignalContext& ctx)
+    explicit LocalPair(const ETCS::SignalContext& ctx)
     {
         producer.bindContext(ctx);
         consumer.bindContext(ctx);
-        page = ETCS::SharedPage::allocate(ETCS::MemoryArena::getInstance(), 0);
-        ETCS::MirrorBuffer::makePair<ETCS::StrategyPipe, ETCS::SharedPage>(
+        page = ETCS::LMAXSequentialSharedPage::allocate(ETCS::MemoryArena::getInstance(), 0, 4);
+        ETCS::MirrorBuffer::makePair<ETCS::StrategyLMAX, ETCS::LMAXSequentialSharedPage>(
             producer, consumer, page, 0, 0);
     }
 
-    ~LocalPipePair()
+    ~LocalPair()
     {
-        ETCS::MirrorBuffer::teardownPair<ETCS::StrategyPipe, ETCS::SharedPage>(
+        ETCS::MirrorBuffer::teardownPair<ETCS::StrategyLMAX, ETCS::LMAXSequentialSharedPage>(
             producer, consumer, page);
     }
 
-    LocalPipePair(const LocalPipePair&)            = delete;
-    LocalPipePair& operator=(const LocalPipePair&) = delete;
+    LocalPair(const LocalPair&)            = delete;
+    LocalPair& operator=(const LocalPair&) = delete;
 };
 
 // ===========================================================================
@@ -372,6 +371,10 @@ DEFINE_WORK_FUNC(HttpServer, Serve)
             ETCS_LOG("HttpServer", "stripping query from '" << path << "'");
             path.erase(qpos);
         }
+
+        // An upgrade a LinkHub takes ends this connection's life as one that
+        // is answered: its socket is a link's from here (LinkHub.h).
+        if (self.Upgrade(*c, path)) return;
 
         // Routes first, pages second. A route is a live entity answering a
         // path; a page is stored content.
@@ -825,7 +828,7 @@ DEFINE_WORK_FUNC(ConnectionManager, ReloadCerts)
 DEFINE_WORK_FUNC(HTTPParser, ParseRequest)
 {
     self.SetMode(PicoHTTPParser::Mode::Request);
-    LocalPipePair lpp(ctx);
+    LocalPair lpp(ctx);
     ETCS::Buffer frame;
     while (data.written > 0)
     {
@@ -843,7 +846,7 @@ DEFINE_WORK_FUNC(HTTPParser, ParseRequest)
 DEFINE_WORK_FUNC(HTTPParser, ParseResponse)
 {
     self.SetMode(PicoHTTPParser::Mode::Response);
-    LocalPipePair lpp(ctx);
+    LocalPair lpp(ctx);
     ETCS::Buffer frame;
     while (data.written > 0)
     {
@@ -1305,5 +1308,380 @@ DEFINE_WORK_FUNC(TarpitNode, Delete)
     (void)data; (void)ctx;
     self.Delete();
 }
+
+// ===========================================================================
+// Links between runtimes -- Room (the host's end), Peer (the end that dials),
+// Remote (what makes an entity here a surface of one there), LinkHub (the way
+// in through an HttpServer), Lobby (who is where), Session (being found).
+// Each verb answers in `data`: whether it was done, or what it found.
+// ===========================================================================
+
+// The words left in `data`, in order.
+inline std::vector<std::string> words(ETCS::Buffer& data)
+{
+    std::vector<std::string> all;
+    for (std::string w; (w.clear(), data >> w, !w.empty()); ) all.push_back(w);
+    return all;
+}
+template <typename T>
+inline void answer(ETCS::Buffer& data, const T& what)
+{
+    data.reset();
+    data << what;
+}
+
+DEFINE_WORK_FUNC(Export, Delete) { (void)data; (void)ctx; self.Delete(); }
+DEFINE_WORK_FUNC(Link, Delete)   { (void)data; (void)ctx; self.Delete(); }
+DEFINE_WORK_FUNC(Door, Delete)   { (void)data; (void)ctx; self.Delete(); }
+
+// SetName <name> -- what a guest is told it has linked to.
+DEFINE_WORK_FUNC(Room, SetName)
+{
+    (void)ctx;
+    std::string name;
+    data >> name;
+    self.SetName(name);
+    answer(data, self.Name());
+}
+
+// Publish <name> <rid> <action> ... -- lets guests reach that entity by that
+// name, for the actions listed and no other.
+DEFINE_WORK_FUNC(Room, Publish)
+{
+    (void)ctx;
+    std::string name;
+    ETCS::RID   rid = 0;
+    data >> name >> rid;
+    const std::vector<std::string> actions = words(data);
+    const bool ok = self.Publish(name, rid, { actions.begin(), actions.end() });
+    if (!ok) ETCS_LOG("Room::Publish", "expected '<name> <rid> <action> ...' -- '" << name << "' was not published.");
+    answer(data, ok);
+}
+
+DEFINE_WORK_FUNC(Room, Unpublish)
+{
+    (void)ctx;
+    std::string name;
+    data >> name;
+    answer(data, self.Unpublish(name));
+}
+
+// Host <hub rid> <name> -- guests come by that LinkHub, at /link/<name>.
+DEFINE_WORK_FUNC(Room, Host)
+{
+    (void)ctx;
+    ETCS::RID   hub = 0;
+    std::string name;
+    data >> hub >> name;
+    LinkHub*   h  = etcs_link::as<LinkHub>(hub, "LinkHub");
+    const bool ok = h && h->Host(name, self.getRID());
+    if (!ok) ETCS_LOG("Room::Host", "RID:" << hub << " does not take '" << name << "': not a LinkHub, or the name is taken.");
+    answer(data, ok);
+}
+
+// HostVia <address> [insecure] -- guests come by a hub in another runtime.
+DEFINE_WORK_FUNC(Room, HostVia)
+{
+    (void)ctx;
+    std::string url, how;
+    data >> url >> how;
+    self.HostVia(url, how == "insecure");
+    answer(data, true);
+}
+
+// ListenLocal <path> -- guests come by a socket file on this machine.
+DEFINE_WORK_FUNC(Room, ListenLocal)
+{
+    (void)ctx;
+    std::string path, why;
+    data >> path;
+    const bool ok = self.ListenLocal(path, why);
+    if (!ok) ETCS_LOG("Room::ListenLocal", why);
+    answer(data, ok);
+}
+
+// <any Proposal>.Script(<name>) -> room.Propose() -- offers that script to the
+// host under that name, and waits until it is accepted or rejected.
+DEFINE_STREAM_FUNC_CONSUME(Room, Propose)
+{
+    (void)data;
+    std::string name, why;
+    ETCS::Buffer named = stream.getConfig();
+    named >> name;
+    std::vector<std::string> lines;
+    size_t bytes = 0, said = 0, got = 0;
+    ETCS::Buffer b;
+    bool ok = stream.readRaw(b);
+    if (ok) said = std::strtoul(b.toString().c_str() + 1, nullptr, 10);
+    while (ok && got < said && stream.readRaw(b)) { ++got; ok = Proposal::add(lines, bytes, b.toString(), why); }
+    if (ok && got == said) ok = self.Propose(name, std::move(lines), ctx, why);
+    else if (why.empty()) why = "it did not come whole";
+    if (!why.empty()) ETCS_LOG("Room::Propose", "'" << name << "' is not taken: " << why);
+}
+// Accept <guest> <name>, Reject <guest> <name> -- the host's alone. A rejected
+// proposal is deleted.
+DEFINE_WORK_FUNC(Room, Accept)
+{
+    (void)ctx;
+    std::string guest, name;
+    data >> guest >> name;
+    answer(data, self.Accept(guest, name));
+}
+DEFINE_WORK_FUNC(Room, Reject)
+{
+    (void)ctx;
+    std::string guest, name;
+    data >> guest >> name;
+    answer(data, self.Reject(guest, name));
+}
+// Standing <name> -- where the asker's own proposal is: accepted, waiting, or
+// none.
+DEFINE_WORK_FUNC(Room, Standing)
+{
+    (void)ctx;
+    std::string name;
+    data >> name;
+    answer(data, std::string(self.Standing(name)));
+}
+// Script <guest> <name> | <name> -- an accepted proposal's lines, or one of
+// this runtime's own, for a Shell to run. Nothing for one not accepted.
+DEFINE_STREAM_FUNC_PRODUCE(Room, Script)
+{
+    (void)data; (void)ctx;
+    ETCS::Buffer which = stream.getConfig();
+    std::vector<std::string> w = words(which), lines;
+    if (w.size() == 1) w.insert(w.begin(), "");
+    if (w.size() == 2 && self.Script(w[0], w[1], lines)) etcs_link::write_script(stream, lines);
+    else ETCS_LOG("Room::Script", "no accepted proposal is '" << which.toString() << "'.");
+}
+
+// Add <line> -- one more line of a proposal that is being written here.
+DEFINE_WORK_FUNC(Proposal, Add)
+{
+    (void)ctx;
+    std::string why;
+    const bool ok = self.Add(data.restAsString(), why);
+    if (!ok) ETCS_LOG("Proposal::Add", why);
+    answer(data, ok);
+}
+DEFINE_WORK_FUNC(Proposal, Name)   { (void)ctx; answer(data, self.Name()); }
+DEFINE_WORK_FUNC(Proposal, By)     { (void)ctx; answer(data, self.By()); }
+DEFINE_WORK_FUNC(Proposal, Open)   { (void)ctx; answer(data, self.Open(ETCS::Buffer(data))); }
+DEFINE_WORK_FUNC(Proposal, Close)  { (void)ctx; answer(data, self.Close()); }
+DEFINE_WORK_FUNC(Proposal, IsOpen) { (void)ctx; answer(data, self.IsOpen()); }
+DEFINE_WORK_FUNC(Proposal, Delete) { (void)data; (void)ctx; self.Delete(); }
+// Its lines to be run, once it is accepted.
+DEFINE_STREAM_FUNC_PRODUCE(Proposal, Script)
+{
+    (void)data; (void)ctx;
+    if (self.IsOpen()) etcs_link::write_script(stream, self.Lines());
+    else ETCS_LOG("Proposal::Script", "'" << self.Name() << "' has not been accepted.");
+}
+// Its lines to be looked at, accepted or not. Each is a comment, so that this
+// streamed into a Shell runs nothing.
+DEFINE_STREAM_FUNC_PRODUCE(Proposal, Show)
+{
+    (void)data; (void)ctx;
+    std::vector<std::string> lines = self.Lines();
+    for (std::string& line : lines) line.insert(0, "# ");
+    etcs_link::write_script(stream, lines);
+}
+
+DEFINE_WORK_FUNC(Room, Drop)
+{
+    (void)ctx;
+    std::string guest;
+    data >> guest;
+    answer(data, self.Drop(guest));
+}
+
+DEFINE_WORK_FUNC(Room, Info)   { (void)ctx; answer(data, static_cast<int>(self.Info())); }
+DEFINE_WORK_FUNC(Room, Delete) { (void)data; (void)ctx; self.Delete(); }
+
+DEFINE_WORK_FUNC(Peer, SetName)
+{
+    (void)ctx;
+    std::string name;
+    data >> name;
+    self.SetName(name);
+    answer(data, self.Name());
+}
+
+// Open <address> [insecure] -- links it, waiting until it is or cannot be.
+DEFINE_WORK_FUNC(Peer, Open)   { answer(data, self.Open(ETCS::Buffer(data), ctx)); }
+DEFINE_WORK_FUNC(Peer, Close)  { (void)ctx; answer(data, self.Close()); }
+DEFINE_WORK_FUNC(Peer, IsOpen) { (void)ctx; answer(data, self.IsOpen()); }
+
+DEFINE_WORK_FUNC(Peer, Publish)
+{
+    (void)ctx;
+    std::string name;
+    ETCS::RID   rid = 0;
+    data >> name >> rid;
+    const std::vector<std::string> actions = words(data);
+    answer(data, self.Publish(name, rid, { actions.begin(), actions.end() }));
+}
+
+DEFINE_WORK_FUNC(Peer, Unpublish)
+{
+    (void)ctx;
+    std::string name;
+    data >> name;
+    answer(data, self.Unpublish(name));
+}
+
+// Info -- linked, lost (and being dialled again) or closed.
+DEFINE_WORK_FUNC(Peer, Info)   { (void)ctx; answer(data, std::string(self.Info())); }
+DEFINE_WORK_FUNC(Peer, Delete) { (void)data; (void)ctx; self.Delete(); }
+
+// Bind <name> <peer rid> | <name> <room rid> <guest>
+DEFINE_WORK_FUNC(Remote, Bind)
+{
+    std::string name, guest;
+    ETCS::RID   via = 0;
+    data >> name >> via >> guest;
+    answer(data, self.Bind(name, via, guest, ctx));
+}
+DEFINE_WORK_FUNC(Remote, Unbind)  { (void)ctx; self.Unbind(); answer(data, true); }
+DEFINE_WORK_FUNC(Remote, IsBound) { (void)ctx; answer(data, self.IsBound()); }
+DEFINE_WORK_FUNC(Remote, Delete)  { (void)data; (void)ctx; self.Delete(); }
+
+// Open <key>
+DEFINE_WORK_FUNC(Seal, Open)   { (void)ctx; answer(data, self.Open(ETCS::Buffer(data))); }
+DEFINE_WORK_FUNC(Seal, Close)  { (void)ctx; answer(data, self.Close()); }
+DEFINE_WORK_FUNC(Seal, IsOpen) { (void)ctx; answer(data, self.IsOpen()); }
+DEFINE_WORK_FUNC(Seal, Delete) { (void)data; (void)ctx; self.Delete(); }
+
+// Open <uid>
+DEFINE_WORK_FUNC(KernelWitness, Open)   { (void)ctx; answer(data, self.Open(ETCS::Buffer(data))); }
+DEFINE_WORK_FUNC(KernelWitness, Close)  { (void)ctx; answer(data, self.Close()); }
+DEFINE_WORK_FUNC(KernelWitness, IsOpen) { (void)ctx; answer(data, self.IsOpen()); }
+DEFINE_WORK_FUNC(KernelWitness, Delete) { (void)data; (void)ctx; self.Delete(); }
+
+// SetPrefix <word> -- the path links come in under, `link` if never said.
+DEFINE_WORK_FUNC(LinkHub, SetPrefix)
+{
+    (void)ctx;
+    std::string prefix;
+    data >> prefix;
+    self.SetPrefix(prefix);
+    answer(data, true);
+}
+DEFINE_WORK_FUNC(LinkHub, Info)   { (void)ctx; answer(data, static_cast<int>(self.Info())); }
+DEFINE_WORK_FUNC(LinkHub, Delete) { (void)data; (void)ctx; self.Delete(); }
+DEFINE_WORK_FUNC(Route, Delete)   { (void)data; (void)ctx; self.Delete(); }
+DEFINE_WORK_FUNC(Splice, Delete)  { (void)data; (void)ctx; self.Delete(); }
+
+// Advertise <name> <address> [<tag> ...]
+DEFINE_WORK_FUNC(Lobby, Advertise)
+{
+    (void)ctx;
+    std::string name, address, why;
+    data >> name >> address;
+    const bool ok = self.Advertise(name, address, words(data), why);
+    if (!ok) ETCS_LOG("Lobby::Advertise", why);
+    answer(data, ok);
+}
+DEFINE_WORK_FUNC(Lobby, Withdraw)
+{
+    (void)ctx;
+    std::string name;
+    data >> name;
+    answer(data, self.Withdraw(name));
+}
+// Seats <name> <players> <places> -- how full what it names is.
+DEFINE_WORK_FUNC(Lobby, Seats)
+{
+    (void)ctx;
+    std::string name;
+    int players = 0, places = 0;
+    data >> name >> players >> places;
+    answer(data, self.Seats(name, players, places));
+}
+// Resolve <name> -- its address, or nothing.
+DEFINE_WORK_FUNC(Lobby, Resolve)
+{
+    (void)ctx;
+    std::string name;
+    data >> name;
+    const std::string at = self.Resolve(name);
+    data.reset();
+    if (!at.empty()) data << at;
+}
+// Find [<from>] [<tag> ...] -- how many names carry every tag, then of those
+// from the <from>-th on, as many as an answer holds: <name> <address>
+// <players> <places>, each.
+DEFINE_WORK_FUNC(Lobby, Find)
+{
+    (void)ctx;
+    std::vector<std::string> tags = words(data);
+    size_t from = 0;
+    if (!tags.empty() && tags[0].find_first_not_of("0123456789") == std::string::npos)
+    { from = std::strtoull(tags[0].c_str(), nullptr, 10); tags.erase(tags.begin()); }
+    ETCS::Buffer rows;
+    const size_t n = self.Find(tags, from, [&rows](const Lobby::Found& f)
+    {
+        if (rows.written + f.name.size() + f.address.size() + 64 > ETCS::Buffer::bufsize) return false;
+        rows << f.name << f.address << f.players << f.places;
+        return true;
+    });
+    data.reset();
+    data << n;
+    data.writeRaw(rows.buf, rows.written);
+}
+DEFINE_WORK_FUNC(Lobby, Delete) { (void)data; (void)ctx; self.Delete(); }
+DEFINE_WORK_FUNC(Name, Delete)  { (void)data; (void)ctx; self.Delete(); }
+
+DEFINE_WORK_FUNC(Session, SetName)
+{
+    (void)ctx;
+    std::string name;
+    data >> name;
+    answer(data, self.SetName(name));
+}
+DEFINE_WORK_FUNC(Session, Name) { (void)ctx; answer(data, self.Name()); }
+// AddSite <address> [insecure] -- another server to look for a hall on.
+DEFINE_WORK_FUNC(Session, AddSite)
+{
+    (void)ctx;
+    std::string hub, how;
+    data >> hub >> how;
+    answer(data, self.AddSite(hub, how == "insecure"));
+}
+// Hall <peer rid> <lobby rid> -- the site whose hall answered, or nothing.
+DEFINE_WORK_FUNC(Session, Hall)
+{
+    ETCS::RID peer = 0, lobby = 0;
+    data >> peer >> lobby;
+    std::string said;
+    const bool ok = self.Hall(peer, lobby, ctx, said);
+    ETCS_LOG("Session::Hall", said);
+    data.reset();
+    if (ok) data << said;
+}
+// Host <room rid> <lobby rid> [<tag> ...] -- the address it is hosted at.
+DEFINE_WORK_FUNC(Session, Host)
+{
+    ETCS::RID room = 0, lobby = 0;
+    data >> room >> lobby;
+    std::string tags, said;
+    for (const std::string& t : words(data)) tags += t + " ";
+    const bool ok = self.Host(room, lobby, tags, ctx, said);
+    ETCS_LOG("Session::Host", said);
+    data.reset();
+    if (ok) data << said;
+}
+// Join <name> <lobby rid> <peer rid>
+DEFINE_WORK_FUNC(Session, Join)
+{
+    std::string name, said;
+    ETCS::RID   lobby = 0, peer = 0;
+    data >> name >> lobby >> peer;
+    const bool ok = self.Join(name, lobby, peer, ctx, said);
+    ETCS_LOG("Session::Join", said);
+    answer(data, ok);
+}
+DEFINE_WORK_FUNC(Session, Delete) { (void)data; (void)ctx; self.Delete(); }
+DEFINE_WORK_FUNC(Site, Delete)    { (void)data; (void)ctx; self.Delete(); }
 
 #endif

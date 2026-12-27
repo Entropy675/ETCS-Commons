@@ -99,7 +99,8 @@ DEFINE_WORK_FUNC(Shell, Attach)
     lsh::attach(path, ctx);
 }
 
-ETCS_TAG_BLOCK_BASIC(Shell,
-    Create, Run, Spawn, Detach, Bind, Halt, Report, Delete,
-    ReadLine, Attach, OpenConsole, CloseConsole)
+ETCS_TAG_BLOCK_HYBRID(Shell,
+    (Create, Run, Spawn, Detach, Bind, Halt, Report, Delete,
+     ReadLine, Attach, OpenConsole, CloseConsole),
+    (RunLines))
 
