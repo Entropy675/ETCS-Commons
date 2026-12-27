@@ -14,9 +14,9 @@
 // rather than including Vulkan directly.
 //
 // Note this lands X11's `typedef XID Window` at file scope in every TU
-// that reaches it. Safe HERE (RenderProvider names windows only as the
-// ontology's Window_, never as its own bare `Window` typedef) but NOT in
-// WindowProvider, whose Contract typedefs `Window` itself -- see the
+// that reaches it. Safe HERE (RenderProvider has no type of its own called
+// `Window`: a window is another provider's node, held as an Entity) but NOT
+// in WindowProvider, whose Contract typedefs `Window` itself -- see the
 // namespace wrapper in WindowProvider/OS/GLFWWindow.h for that side.
 
 #if defined(_WIN32)
@@ -28,15 +28,52 @@
 #include <vulkan/vulkan.h>
 
 #include "../../../ontology.h"
+#include "../RenderProvider/Contracts.h"
 #include <iostream>
 
-// Builds a VkSurfaceKHR straight from a Window_'s NativeSurfaceHandle
-// (ontology/Window.h) using Vulkan's own platform-surface extensions --
-// never GLFW. See ontology/Window.h's NativeSurfaceHandle comment and
-// WindowProvider/OS/GLFWWindow.h's populateNativeSurfaceHandle() for why:
-// GLFW is vendored static into WindowProvider.so alone, and a second,
-// independently-linked copy in this module would carry its own
-// never-initialized platform state.
+/*
+ * THE WINDOW'S NATIVE HANDLE, AS THE NativeSurface VERB ANSWERS IT.
+ *
+ * A window is another provider's node. Its NativeSurface verb writes these
+ * bytes into the call's buffer: a platform byte and two pointers' worth. The
+ * layout is that verb's answer, declared here for this side of it, and the
+ * window's provider declares its own copy -- neither includes the other.
+ */
+// (Xlib defines `None` as a macro, so the empty case is spelled Absent here.)
+enum class NativeSurfacePlatform : uint8_t { Absent = 0, X11 = 1, Win32 = 2 };
+
+struct NativeSurfaceHandle
+{
+    NativeSurfacePlatform platform = NativeSurfacePlatform::Absent;
+    union
+    {
+        struct { void* display; unsigned long window; } x11;   // Display*, XID
+        struct { void* hinstance; void* hwnd; }        win32;  // HINSTANCE, HWND
+    };
+};
+
+// Ask `window` for its native handle. False when it has no such verb, is not
+// up, or answered something that is not a handle.
+inline bool render_native_surface(ETCS::Entity* window, NativeSurfaceHandle& out)
+{
+    if (!window) return false;
+    ETCS::Buffer io;
+    try { render_call(window, "NativeSurface", io); }
+    catch (const std::exception& e)
+    {
+        ETCS_LOG("VulkanPlatform", "RID:" << window->getRID() << " has no NativeSurface verb ("
+                 << e.what() << ").");
+        return false;
+    }
+    if (io.written != sizeof(NativeSurfaceHandle)) return false;
+    std::memcpy(static_cast<void*>(&out), io.buf, sizeof(NativeSurfaceHandle));
+    return out.platform != NativeSurfacePlatform::Absent;
+}
+
+// Builds a VkSurfaceKHR straight from a window's NativeSurfaceHandle using
+// Vulkan's own platform-surface extensions -- never GLFW. GLFW is vendored
+// static into WindowProvider.so alone, and a second, independently-linked
+// copy in this module would carry its own never-initialized platform state.
 //
 // Returns VK_NULL_HANDLE on failure (bad platform tag, or the Vulkan call
 // itself failing) -- caller logs/handles, this stays a plain function.

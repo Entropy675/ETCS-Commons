@@ -9,7 +9,7 @@
 #
 #     run RenderProvider/scripts/scene_bars.etcs   anchor=scene
 #     run RenderProvider/scripts/polygon_draw.etcs scene=scene view=view
-#     run RenderProvider/scripts/scene_reset.etcs  view=view backdrop=<Pixels>
+#     run RenderProvider/scripts/scene_reset.etcs  view=view backdrop=<View>
 #
 # which is the same way the OS side drives these scripts, and the reason they
 # are mounted rather than copied (serve_web.etcs): one scene script, read from
@@ -29,7 +29,7 @@ main.spawn(RenderProvider::Surface view)
 view.Create(@gpu)
 view.Clear(0.03, 0.03, 0.05, 1.0)
 
-# The 2D anchor every scene script asks for as `requires anchor [Drawable2D]`.
+# The 2D anchor every scene script asks for as `requires anchor [Drawable]`.
 # A composite holds children and draws them in order; the scene scripts spawn
 # their polygons under it.
 spawn RenderProvider::CompositeDrawable2D scene

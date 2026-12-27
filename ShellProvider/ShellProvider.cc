@@ -1,8 +1,8 @@
 #include "ShellProvider.h"
 
 // One tag. BASIC because a shell owns no continuous pump of its own: Run
-// blocks for the length of a script and returns, and Detach hands the work to
-// a child rather than starting a loop here.
+// blocks for the length of a script and returns, and nothing here starts a
+// loop.
 ETCS_MODULE_EXPORT_MAIN(ShellProvider, "Shell")
 
 /*
@@ -69,7 +69,7 @@ DEFINE_WORK_FUNC(Shell, ReadLine)
      * line has 254 characters and a status byte's worth of room. A silently
      * shortened line is a command the operator did not type, executing anyway;
      * saying so and re-prompting costs them one retype and costs nothing else.
-     * Same stance ThreadBase::Bind takes on an over-long closure value.
+     * Same stance Shell::Bind takes on an over-long value.
      */
     if (line.size() + 1 >= ETCS::Buffer::bufsize)
     {

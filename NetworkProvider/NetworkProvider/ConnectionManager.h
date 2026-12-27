@@ -1350,7 +1350,7 @@ private:
     // default this type has always offered is completely unchanged unless a
     // script opts in by registering a filtered consumer. Second, this module
     // only ever serves HTTP in practice -- PicoHTTPParser is its only
-    // Parser_ -- so reading enough bytes to ask "what path is this" is not
+    // parser -- so reading enough bytes to ask "what path is this" is not
     // actually assuming more about the protocol than the rest of this module
     // already does.
     //

@@ -11,7 +11,7 @@
 // ---------------------------------------------------------------------------
 // Internal helper — allocates a SharedPage from the module-local arena and
 // creates a Pipe pair. Used for in-module producer/consumer chains that drive
-// ParseConcrete directly, not through the entity call() interface.
+// Parse directly, not through the entity call() interface.
 // Lifetime of the page is bounded to the calling function's frame.
 // ---------------------------------------------------------------------------
 struct LocalPipePair
@@ -804,7 +804,7 @@ DEFINE_WORK_FUNC(ConnectionManager, ReloadCerts)
 }
 
 // ===========================================================================
-// HTTPParser — a Parser_ leaf and nothing else now. Every server action it
+// HTTPParser — a parse state machine and nothing else now. Every server action it
 // used to carry (Listen, TestPage, TestPageOld, StartWebserver, StartREPL,
 // ServeTree) is gone: accepting belongs to ConnectionManager, serving to
 // HttpServer. What remains is what this type actually is -- an HTTP parse
@@ -826,7 +826,7 @@ DEFINE_WORK_FUNC(HTTPParser, ParseRequest)
         data.read_offset += chunk;
     }
     lpp.producer.closeWrite();
-    self.ParseConcrete(lpp.consumer, ctx);
+    self.Parse(lpp.consumer, ctx);
 }
 
 DEFINE_WORK_FUNC(HTTPParser, ParseResponse)
@@ -844,7 +844,7 @@ DEFINE_WORK_FUNC(HTTPParser, ParseResponse)
         data.read_offset += chunk;
     }
     lpp.producer.closeWrite();
-    self.ParseConcrete(lpp.consumer, ctx);
+    self.Parse(lpp.consumer, ctx);
 }
 
 DEFINE_WORK_FUNC(HTTPParser, Delete)
@@ -874,7 +874,7 @@ DEFINE_STREAM_FUNC_CONSUME(HTTPParser, ConsumeRequest)
         if (ctx.isInterrupted() || ctx.isTerminated()) break;
 
         lpp.producer.writeRaw(frame);
-        self.ParseConcrete(lpp.consumer, ctx);
+        self.Parse(lpp.consumer, ctx);
 
         if (self.GetState() == PicoHTTPParser::State::Complete)
         {
@@ -996,7 +996,7 @@ DEFINE_WORK_FUNC(TLSContext, TestConnection)
     ETCS::MirrorBuffer link;
     ETCS::MirrorBuffer::makeRemoteHalf(link, false, page, net_ctx.fd, 0, self.getRID());
 
-    self.ParseConcrete(link, ctx);
+    self.Parse(link, ctx);
 
     if (self.GetState() == MbedTLSContext::State::Complete ||
         self.GetState() == MbedTLSContext::State::Ready)
@@ -1035,7 +1035,7 @@ DEFINE_WORK_FUNC(TLSContext, Handshake)
     remainder.written = data.written - hostname_len - pem_len;
     net.unpack(remainder);
 
-    self.ParseConcrete(net, ctx);
+    self.Parse(net, ctx);
 }
 
 DEFINE_WORK_FUNC(TLSContext, Close)
@@ -1081,7 +1081,7 @@ DEFINE_STREAM_FUNC_CONSUME(TLSContext, ReceiveData)
         if (ctx.isInterrupted() || ctx.isTerminated()) break;
 
         lpp.producer.writeRaw(frame);
-        http.ParseConcrete(lpp.consumer, ctx);
+        http.Parse(lpp.consumer, ctx);
 
         if (http.GetState() == PicoHTTPParser::State::Error)
         {

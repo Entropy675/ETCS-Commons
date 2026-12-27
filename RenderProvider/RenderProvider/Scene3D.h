@@ -3,6 +3,7 @@
 
 #include "../../../core_defs.h"
 #include "../../../ontology.h"
+#include "Contracts.h"
 
 #include <algorithm>
 #include <atomic>
@@ -26,7 +27,7 @@
 //
 // WHAT PROJECTION MEANS HERE. Project fills the camera -- it does not return
 // a picture of the scene, it returns the camera, because the camera IS the
-// image plane (ontology/Camera.h). Everything this class does with pixels it
+// image plane (RenderProvider/Contracts.h). Everything this class does with pixels it
 // does through the camera's own Pixels_, reached by family name, so a camera
 // from another module would be filled identically.
 //
@@ -47,8 +48,8 @@
 // of -- is projected through the family interface instead, and it owns its
 // own occlusion; that is a real limitation, stated rather than hidden.
 //
-// THE KEY BITSET is a TBuffer<NUM_KEYS/8>: one bit per key in the ontology's
-// whole key spectrum (ontology/InputSource.h), set on a down event and
+// THE KEY BITSET is a TBuffer<NUM_KEYS/8>: one bit per key a key event can
+// name (RenderProvider/Contracts.h), set on a down event and
 // cleared on an up. It is deliberately a bitset rather than a "current
 // direction", because holding W and A is two facts, not a third one, and a
 // consumer that stored the resultant could not answer which key released.
@@ -56,7 +57,6 @@
 // RenderProvider.h's ConsumeInput for the edge itself.
 // ---------------------------------------------------------------------------
 class Scene3D : public Drawable3DBase<Scene3D>,
-                public DeletableBase<Scene3D>,
                 public LifecycleBase<Scene3D>
 {
 public:
@@ -65,15 +65,22 @@ public:
     // --- Orderable_ (required by Surface, which Drawable refines) ---
     int32_t m_order = 0;
     bool operator<(const Scene3D& o) const { return m_order < o.m_order; }
-    int32_t Order() override { return m_order; }
+    int32_t Order() const override { return m_order; }
 
     Scene3D()  = default;
     ~Scene3D() = default;
 
     // The centre, read out of row 0. Every reader below goes through this
     // rather than holding its own copy -- one position, one writer.
-    Point3D Pos() const { return Point3D{ m_ov.x, m_ov.y, m_ov.z }; }
-    const OrderVector& Order4() const { return m_ov; }
+    Point3D Pos() const { return Point3D{ m_ov.x.ToFloat(), m_ov.y.ToFloat(), m_ov.z.ToFloat() }; }
+
+    // The body this scene integrates, in the ontology's own arithmetic
+    // (ontology/OrderVector.h). Not Causal_::Order4: see m_ov.
+    const OrderVector& Body() const { return m_ov; }
+
+    // THE BOUNDARY. A body's rows are fixed-point, and a picture is made in
+    // floats on the provider's side of it (ontology/OrderVector.h).
+    static Fixed fxd(float v) { return Fixed::From(v); }
 
     // A box centred on its own origin, so SetPosition places the CENTRE --
     // which is what a script means by "put the cube here", and what keeps
@@ -94,7 +101,7 @@ public:
         // aggregate over the volume it occupies -- so its reach is its own
         // bounding sphere, and it is an aggregate from the moment it exists.
         // Only a node with no extent is a leaf here.
-        m_ov.radius = std::sqrt(m_half.x * m_half.x + m_half.y * m_half.y + m_half.z * m_half.z);
+        m_ov.radius = fxd(std::sqrt(m_half.x * m_half.x + m_half.y * m_half.y + m_half.z * m_half.z));
         this->addTag("active");
         /*
  * The symmetric half of ReleaseConcrete's, and needed for the same reason: a
@@ -114,20 +121,20 @@ public:
     // touching what the point is carrying (OrderVector::PlaceAt).
     void SetPosition(float x, float y, float z)
     {
-        m_ov.PlaceAt(x, y, z);
+        m_ov.PlaceAt(fxd(x), fxd(y), fxd(z));
         markViewersDirty();
     }
     void Move(float dx, float dy, float dz)
     {
-        m_ov.PlaceAt(m_ov.x + dx, m_ov.y + dy, m_ov.z + dz);
+        m_ov.PlaceAt(m_ov.x + fxd(dx), m_ov.y + fxd(dy), m_ov.z + fxd(dz));
         markViewersDirty();
     }
 
     // Energy in and energy out, exposed because they are the primitive the
     // input edge drives and the only honest way to script a push.
-    void Impulse(float dx, float dy, float dz, float joules)
+    void Push(float dx, float dy, float dz, float joules)
     {
-        m_ov.Impulse(dx, dy, dz, joules);
+        m_ov.Impulse(fxd(dx), fxd(dy), fxd(dz), fxd(joules));
     }
     void Halt() { m_ov.Rest(); }
 
@@ -147,7 +154,7 @@ public:
     // rather than received (ontology/OrderVector.h). A node holding still with
     // nothing left to shed stops ticking, which is the right answer for a
     // thing to which nothing is happening.
-    uint64_t CausalTicks() const { return m_ticks; }
+    uint64_t BodyTicks() const { return m_ticks; }
 
     // The most recent crossing, as the OrderVector it is. What a guard nesting
     // a generator capture inside this node's emission would read -- reserved,
@@ -353,7 +360,7 @@ public:
     {
         return m_motion.load(std::memory_order_relaxed) != 0
             || m_look_dirty.load(std::memory_order_relaxed)
-            || m_ov.KineticEnergy() > 0.0f;
+            || m_ov.KineticEnergy().IsPositive();
     }
 
     /*
@@ -507,7 +514,7 @@ public:
         // last usable frame is kept, so walking while staring at the sky is
         // still walking somewhere.
         float fx = m_ref_fwd.x, fyv = m_ref_fwd.y, fz = m_ref_fwd.z;
-        m_ov.RotateVector(fx, fyv, fz);
+        rotateByBody(fx, fyv, fz);
         const float fl = std::sqrt(fx * fx + fz * fz);
         if (fl > 1e-4f) { fx /= fl; fz /= fl; m_ground_fx = fx; m_ground_fz = fz; }
         else            { fx = m_ground_fx;   fz = m_ground_fz; }
@@ -530,14 +537,14 @@ public:
      * is what a terminal speed IS.
      */
             const float joules = 0.5f * m_mass * m_speed * m_speed * m_damping * dt;
-            m_ov.Impulse(dx, dy, dz, joules);
+            m_ov.Impulse(fxd(dx), fxd(dy), fxd(dz), fxd(joules));
         }
 
         // Drag is a TRANSFER, not a subtraction: kinetic goes down, E stays,
         // and the difference is heat by definition (ontology/OrderVector.h).
         // So the energy this scene has spent being pushed around is still on
         // the point and readable, rather than having quietly left the model.
-        m_ov.Dissipate(std::exp(-m_damping * dt));
+        m_ov.Dissipate(fxd(std::exp(-m_damping * dt)));
 
         // Below this the point is not coasting, it is dithering the last ulps
         // of a decaying float forever -- and every one of those ticks would
@@ -545,8 +552,9 @@ public:
         // Coming to rest is what lets a released key actually settle, and it
         // is a real state change rather than a threshold hack: all of the
         // remaining kinetic energy becomes heat.
-        float vx, vy, vz;
-        m_ov.Velocity(m_mass, vx, vy, vz);
+        Fixed bvx, bvy, bvz;
+        m_ov.Velocity(fxd(m_mass), bvx, bvy, bvz);
+        const float vx = bvx.ToFloat(), vy = bvy.ToFloat(), vz = bvz.ToFloat();
         const float v2   = vx * vx + vy * vy + vz * vz;
         const float rest = m_speed * 1e-3f;
         if (mag == 0.0f && v2 < rest * rest)
@@ -556,7 +564,7 @@ public:
         }
         if (v2 == 0.0f) return false;
 
-        m_ov.Advance(dt, m_mass);
+        m_ov.Advance(fxd(dt), fxd(m_mass));
         markViewersDirty();
         return true;
     }
@@ -688,12 +696,12 @@ public:
  * "wants the host" are different questions, and only the second is this one.
  *
  * DeviceProjection() is the request AND a device still being there
- * (ontology/Camera.h), derived rather than stored, so a Device deleted
+ * (RenderProvider/Contracts.h), derived rather than stored, so a Device deleted
  * mid-flight lands here as a quiet fall back to the buffer the camera never
  * gave up.
  */
         Sink sink;
-        if (camera->DeviceProjection()) sink.dst = cameraSurface(camera);
+        if (cameraOnDevice(camera)) sink.dst = cameraSurface(camera);
         else                            sink.px  = cameraPixels(camera);
 
         if (!sink.dst && !sink.px)
@@ -813,7 +821,7 @@ public:
         ClearHeld();
     }
 
-    // ── Deletable_ ───────────────────────────────────────────────────────
+    // ── Lifecycle_ ───────────────────────────────────────────────────────
     bool DeleteConcrete() override
     {
         std::string conjugate_key = getSourceModule().toString() + ":" + getSourceTag().toString();
@@ -886,18 +894,33 @@ private:
         }
     };
 
-    // ── camera access, always by family name ─────────────────────────────
+    // ── camera access, always by contract ────────────────────────────────
     //
     // Camera_ declares the view and the scene and nothing else; its pixels,
-    // its extent and its 2D membership are other families' answers. Crossing
-    // between them is a lookup, never a cast -- the rule the whole ontology
-    // runs on (ontology/Drawable.h).
+    // its extent and its 2D membership are other contracts' answers. Crossing
+    // between them is a lookup through this provider's own leaf table
+    // (render_as), never a cast written here.
+
+    // Does this camera project through a device right now? The preference
+    // and the device are the ontology's (View::DeviceProjection).
+    static bool cameraOnDevice(Camera_* c)
+    {
+        void* v = c ? c->getInterfacePointer(ETCS::Buffer("View")) : nullptr;
+        return v && static_cast<View_*>(v)->DeviceProjection();
+    }
+
+    // Turn a float vector by the body's facing (row 3).
+    void rotateByBody(float& x, float& y, float& z) const
+    {
+        Fixed bx = fxd(x), by = fxd(y), bz = fxd(z);
+        m_ov.RotateVector(bx, by, bz);
+        x = bx.ToFloat(); y = by.ToFloat(); z = bz.ToFloat();
+    }
 
     static Pixels_* cameraPixels(Camera_* c)
     {
         if (!c) return nullptr;
-        void* p = c->getInterfacePointer(ETCS::Buffer("Pixels"));
-        return p ? static_cast<Pixels_*>(p) : nullptr;
+        return render_as<Pixels_>(c);
     }
     // Every camera is a Surface (CameraBase composes it through Drawable2D),
     // but Camera_ does not INHERIT Surface_ -- the lineage is in the base, so
@@ -905,14 +928,12 @@ private:
     static Surface_* cameraSurface(Camera_* c)
     {
         if (!c) return nullptr;
-        void* p = c->getInterfacePointer(ETCS::Buffer("Surface"));
-        return p ? static_cast<Surface_*>(p) : nullptr;
+        return render_as<Surface_>(c);
     }
     static Drawable2D_* cameraPlane(Camera_* c)
     {
         if (!c) return nullptr;
-        void* p = c->getInterfacePointer(ETCS::Buffer("Drawable2D"));
-        return p ? static_cast<Drawable2D_*>(p) : nullptr;
+        return render_as<Drawable2D_>(c);
     }
 
     bool buildView(Camera_* camera, View& out) const
@@ -964,7 +985,8 @@ private:
     // translation at the root relocates everything below it.
     void collectSubtree(Point3D origin, std::vector<Node>& out)
     {
-        const Point3D abs{ origin.x + m_ov.x, origin.y + m_ov.y, origin.z + m_ov.z };
+        const Point3D here = Pos();
+        const Point3D abs{ origin.x + here.x, origin.y + here.y, origin.z + here.z };
         if (m_visible)
         {
             Node n;
@@ -994,8 +1016,7 @@ private:
         std::vector<Drawable3D_*> out;
         for (ETCS::Entity* e : drawable3DChildren())
             if (!isOwnLeaf(e))
-                out.push_back(static_cast<Drawable3D_*>(
-                    e->getInterfacePointer(ETCS::Buffer("Drawable3D"))));
+                out.push_back(render_as<Drawable3D_>(e));
         return out;
     }
     static bool isOwnLeaf(ETCS::Entity* e)
@@ -1011,7 +1032,7 @@ private:
         {
             ETCS::Entity* child = getTypedChild(entry.first, entry.second);
             if (!child) continue;
-            if (!child->getInterfacePointer(ETCS::Buffer("Drawable3D"))) continue;
+            if (!render_as<Drawable3D_>(child)) continue;
             out.push_back(child);
         }
         return out;
@@ -1033,10 +1054,14 @@ private:
         Scene3D* root = this;
         for (ETCS::Entity* node = getParent(); node; node = node->getParent())
         {
-            if (!node->getInterfacePointer(ETCS::Buffer("Drawable3D"))) break;
+            if (!render_as<Drawable3D_>(node)) break;
             if (!isOwnLeaf(node)) break;
             root = static_cast<Scene3D*>(node->getTrueType());
         }
+
+        // Where this scene stands and which way it faces, stated on the
+        // View for anyone reading it through the ontology (pose rows 0 and 3).
+        this->SetPose(m_ov);
 
         // The general statement first: everything watching the root is stale.
         root->MarkObserved(root->getRID());
@@ -1054,7 +1079,7 @@ private:
         std::vector<uint64_t> cams;
         root->ObserverRids(cams);
         for (uint64_t cam : cams)
-            if (Camera_* c = ETCS::resolve_in_family<Camera_>("Camera", cam))
+            if (Camera_* c = render_resolve<Camera_>(cam))
                 markPixelPath(c);
     }
 
@@ -1317,8 +1342,8 @@ private:
         // whose boundary it crossed, how much energy, all of it unordered
         // (ontology/OrderVector.h). Kept as the node's last crossing so a
         // guard capturing a generator during this step has it to read.
-        const OrderVector e = m_ov.EmitEvent(m_ov.EmissionOver(dt, m_emissivity), dt);
-        if (!(e.energy > 0.0f)) return;
+        const OrderVector e = m_ov.EmitEvent(m_ov.EmissionOver(fxd(dt), fxd(m_emissivity)), fxd(dt));
+        if (!e.energy.IsPositive()) return;
         m_last_emission = e;
 
         // The emitter keeps its own step's meta: the span it just settled and
@@ -1339,7 +1364,7 @@ private:
         // The whole vector moves: heat lands as heat, and anything ordered it
         // carried would land as an impulse. One transfer, no conversion.
         if (Scene3D* env = ownParent()) env->m_ov.Absorb(e);
-        else                            m_emitted_out += e.energy;
+        else                            m_emitted_out += e.energy.ToFloat();
     }
 
     // The containing node, when there is one of this module's own leaves
@@ -1463,8 +1488,8 @@ private:
             // Row 2: what the look turns about is the eye, in the scene's
             // frame -- a first-person look is a rotation about the viewer, and
             // that is exactly what a pivot is for.
-            m_ov.SetPivot(v.position.x - m_ov.x, v.position.y - m_ov.y, v.position.z - m_ov.z);
-            m_ov.Orient(0.0f, 0.0f, 0.0f, 0.0f);
+            m_ov.SetPivot(fxd(v.position.x) - m_ov.x, fxd(v.position.y) - m_ov.y, fxd(v.position.z) - m_ov.z);
+            m_ov.Orient(Fixed::Zero(), Fixed::Zero(), Fixed::Zero(), Fixed::Zero());
             m_yaw = 0.0f;
             // The view's elevation, which at seeding is the reference's. Yaw
             // has no such absolute zero worth naming -- it is a circle -- so
@@ -1527,14 +1552,14 @@ private:
         // Written this way the identity is exact: the view's elevation comes
         // out as m_pitch, whatever the reference was.
         const float pitch_rot = m_ref_elev - m_pitch;
-        m_ov.Orient(0.0f, 0.0f, 0.0f, 0.0f);
+        m_ov.Orient(Fixed::Zero(), Fixed::Zero(), Fixed::Zero(), Fixed::Zero());
         if (pitch_rot != 0.0f)
-            m_ov.RotateBy(m_ref_right.x, m_ref_right.y, m_ref_right.z, pitch_rot);
+            m_ov.RotateBy(fxd(m_ref_right.x), fxd(m_ref_right.y), fxd(m_ref_right.z), fxd(pitch_rot));
         if (m_yaw != 0.0f)
-            m_ov.RotateBy(0.0f, 1.0f, 0.0f, m_yaw);
+            m_ov.RotateBy(Fixed::Zero(), Fixed::One(), Fixed::Zero(), fxd(m_yaw));
 
         float fx2 = m_ref_fwd.x, fy2 = m_ref_fwd.y, fz2 = m_ref_fwd.z;
-        m_ov.RotateVector(fx2, fy2, fz2);
+        rotateByBody(fx2, fy2, fz2);
         v.look_at = Point3D{ v.position.x + fx2 * dist,
                              v.position.y + fy2 * dist,
                              v.position.z + fz2 * dist };
@@ -1652,14 +1677,14 @@ private:
  */
     void coverSubtree(const std::vector<Node>& nodes)
     {
-        if (nodes.empty()) { m_ov.radius = 0.0f; return; }
+        if (nodes.empty()) { m_ov.radius = Fixed::Zero(); return; }
         std::vector<OrderVector> parts;
         parts.reserve(nodes.size());
         for (const Node& n : nodes)
         {
             OrderVector p;
-            p.x = n.pos.x; p.y = n.pos.y; p.z = n.pos.z;
-            p.radius = std::sqrt(n.half.x * n.half.x + n.half.y * n.half.y + n.half.z * n.half.z);
+            p.x = fxd(n.pos.x); p.y = fxd(n.pos.y); p.z = fxd(n.pos.z);
+            p.radius = fxd(std::sqrt(n.half.x * n.half.x + n.half.y * n.half.y + n.half.z * n.half.z));
             parts.push_back(p);
         }
         m_ov.Cover(parts.data(), parts.size());

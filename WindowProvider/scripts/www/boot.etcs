@@ -28,7 +28,7 @@ main.Create(1024, 768, ETCS Web)
 # THE SAME PUMP SCRIPT THE OS SIDE USES, unmodified and by name. Not a browser
 # variant: window_events.etcs states `window.ProduceEvents() -> window.ConsumeEvents()`
 # and detaches the pointer channel, and neither half knows what platform it is
-# on -- a window is an InputSource either way, and the GLFW entry points that
+# on -- a window has input to give either way, and the GLFW entry points that
 # have to touch the DOM are marshalled to the main thread by glfw_web
 # (OS/GLFWWindow.h) rather than being avoided here.
 #

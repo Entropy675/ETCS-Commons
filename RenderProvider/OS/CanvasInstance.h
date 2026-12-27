@@ -2,11 +2,12 @@
 #define RENDERPROVIDER_CANVASINSTANCE_H__
 
 #include "../../../ontology.h"
+#include "../RenderProvider/Contracts.h"
 
 // CanvasInstance -- the browser's answer to "which GPU are we on".
 //
-// [Deletable], flat, exactly like VulkanInstance: Instance is never addressed
-// generically, so it claims no ontology family beyond Deletable and is resolved
+// [Lifecycle], flat, exactly like VulkanInstance: Instance is never addressed
+// generically, so it claims no ontology family beyond Lifecycle and is resolved
 // through this module's own "Instance" tag row (rp_resolve_tag, Device.h).
 //
 // There is nothing to create. A page has one canvas and the runtime already has
@@ -19,7 +20,7 @@
 // GetDevice() returns `this` once Created: Device_ only ever compares device
 // keys for equality, so any stable non-null identity is a correct answer, and
 // "the one canvas" is what that identity means here.
-class CanvasInstance : public DeletableBase<CanvasInstance>
+class CanvasInstance : public LifecycleBase<CanvasInstance>
 {
 public:
     WIRE_TYPE_IDENTITY(CanvasInstance);

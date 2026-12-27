@@ -3,6 +3,7 @@
 
 #include "../../../core_defs.h"
 #include "../../../ontology.h"
+#include "Contracts.h"
 
 #include <algorithm>
 #include <cmath>
@@ -15,7 +16,7 @@
 // An arbitrary 2D polygon: give it corner points and it is a shape. A
 // triangle, a quad, a star, the screen-sized rectangle at the root of a scene
 // -- all the same type, differing only in how many points they were handed.
-// The root is not special (ontology/Drawable2D.h says why); it is the polygon
+// The root is not special (RenderProvider/Contracts.h says why); it is the polygon
 // nobody nested inside anything else.
 //
 // TWO HALVES OF ONE CONTRACT, and this class exists to make both structural
@@ -51,7 +52,7 @@
 // which is the point of the primitives being where they are.
 // ---------------------------------------------------------------------------
 class PolygonDrawable2D : public Drawable2DBase<PolygonDrawable2D>,
-                          public DeletableBase<PolygonDrawable2D>
+                          public LifecycleBase<PolygonDrawable2D>
 {
 public:
     WIRE_TYPE_IDENTITY(PolygonDrawable2D);
@@ -67,7 +68,7 @@ public:
     // The cross-type ordering, for a parent whose children are of several
     // concrete types -- see Drawable.h's note on why that is a scalar
     // question and the pairwise operator above is not.
-    int32_t Order() override { return m_order; }
+    int32_t Order() const override { return m_order; }
 
     PolygonDrawable2D()  = default;
     ~PolygonDrawable2D() = default;
@@ -87,8 +88,10 @@ public:
         return true;
     }
 
-    void AddPoint(int32_t x, int32_t y) { m_points.push_back(Vertex{x, y}); markCompositorsDirty(); }
-    void ClearPoints()                  { m_points.clear(); m_ops.clear(); markCompositorsDirty(); }
+    // The points are the geometry, so each change restates where this node
+    // stands and how big it is on the View (Drawable2DBase::stateGeometry).
+    void AddPoint(int32_t x, int32_t y) { m_points.push_back(Vertex{x, y}); stateGeometry(); markCompositorsDirty(); }
+    void ClearPoints()                  { m_points.clear(); m_ops.clear(); stateGeometry(); markCompositorsDirty(); }
     void SetFill(float r, float g, float b, float a)
     { m_fill = {r, g, b, a}; m_filled = true; markCompositorsDirty(); }
     void SetOrder(int32_t z)            { m_order = z; Reorder(); markCompositorsDirty(); }
@@ -209,7 +212,7 @@ public:
                 // this one has never heard of. Resolved at REPLAY, not at the
                 // Blit call, so a source deleted between the two is simply
                 // skipped instead of dereferenced.
-                Surface_* src = ETCS::resolve_in_family<Surface_>("Surface", op.source);
+                Surface_* src = render_resolve<Surface_>(op.source);
                 if (!src) continue;
                 dst->Blit(src,
                           base.x + b.x + op.x, base.y + b.y + op.y,
@@ -227,7 +230,7 @@ public:
         return WindowSize{ b.w, b.h };
     }
 
-    // ── Deletable_ dispatch ──────────────────────────────────────────────
+    // ── Lifecycle_ dispatch ──────────────────────────────────────────────
     bool DeleteConcrete() override
     {
         std::string conjugate_key = getSourceModule().toString() + ":" + getSourceTag().toString();
@@ -274,7 +277,7 @@ private:
  * translated by however deep the tree happened to be.
  *
  * ASKED AS Raster, NOT Pixels, which is the point of that family existing
- * (ontology/Raster.h). "Is this node an origin" is a question about whether
+ * (RenderProvider/Contracts.h). "Is this node an origin" is a question about whether
  * it HAS a raster, not about whose memory the raster sits in -- and while
  * every raster in this system was CPU-backed the two had the same answer. A
  * device-resident ancestor is just as much an origin, and was walked
@@ -289,10 +292,10 @@ private:
         Point2D acc{0, 0};
         for (ETCS::Entity* node = getParent(); node; node = node->getParent())
         {
-            void* d2 = node->getInterfacePointer(ETCS::Buffer("Drawable2D"));
+            Drawable2D_* d2 = render_as<Drawable2D_>(node);
             if (!d2) break;
-            if (node->getInterfacePointer(ETCS::Buffer("Raster"))) break;  // origin
-            const Rect2D pb = static_cast<Drawable2D_*>(d2)->Bounds();
+            if (render_as<Raster_>(node)) break;  // origin
+            const Rect2D pb = d2->Bounds();
             acc.x += pb.x;
             acc.y += pb.y;
         }
@@ -300,7 +303,7 @@ private:
     }
 
     // Every pixel-owning ancestor cached this node, so every one of them is
-    // stale (ontology/Pixels.h). From the PARENT up: this leaf owns no pixels
+    // stale (RenderProvider/Contracts.h). From the PARENT up: this leaf owns no pixels
     // of its own, so there is nothing here to mark. Note it does NOT stop at
     // the first, unlike the coordinate walk above -- coordinates are relative
     // to the nearest origin, staleness propagates to every cache.

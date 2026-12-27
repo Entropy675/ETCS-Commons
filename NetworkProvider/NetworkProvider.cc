@@ -19,7 +19,7 @@ ETCS_TAG_BLOCK_BASIC(ConnectionManager,
     EnableTLS, ReloadCerts
 )
 
-// HTTPParser — a Parser_ leaf. No server actions remain.
+// HTTPParser — a parse state machine (Ephemeral). No server actions remain.
 ETCS_TAG_BLOCK_HYBRID(HTTPParser,
     (Delete, ParseRequest, ParseResponse),
     (ConsumeRequest, ProduceResponse)

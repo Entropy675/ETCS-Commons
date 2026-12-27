@@ -72,7 +72,7 @@ input.SetBrush(6.0, 0.10, 0.10, 0.12, 1.0)
 detach RenderProvider/scripts/render_frames.etcs view=view
 
 # Positions on their own thread, presses on this one: the two channels are
-# independent by construction (ontology/InputSource.h), so a press never queues
+# independent by construction (OS/WindowTypes.h), so a press never queues
 # behind a burst of pointer movement.
 detach paint_pointer.etcs window=main input=input
 

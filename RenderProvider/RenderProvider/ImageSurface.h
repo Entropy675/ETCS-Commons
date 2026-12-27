@@ -2,14 +2,16 @@
 #define RENDERPROVIDER_IMAGESURFACE_H__
 
 #include "../../../ontology.h"
+#include "Contracts.h"
 
 // ImageSurface -- the offscreen, CPU-backed surface:
-// [Surface + Pixels + Resizable + Deletable]. Not Presentable, because
+// [View + Observable + Lifecycle, and this provider's Surface, Pixels and
+// Resizable contracts]. Not Presentable, because
 // it has nowhere to present to; that is the whole point of the split
-// (ontology/Presentable.h).
+// (RenderProvider/Contracts.h).
 //
 // This is the type a 2D editor's LAYER is. Its buffer, its dirty flag
-// and its raster all live in Pixels_ (ontology/Pixels.h), so there is no
+// and its raster all live in Pixels_ (RenderProvider/Contracts.h), so there is no
 // Vulkan in this file at all and it sits at the module root rather than
 // under OS/ -- nothing about it is platform-specific, the same way
 // ChessProvider's own types are OS-invariant.
@@ -31,9 +33,10 @@
 // ImageSurface (CPU, this file) or straight onto the window's
 // VulkanSurface (GPU upload, OS/VulkanSurface.h). Same call either way --
 // which one you get depends only on which surface you call it on.
-class ImageSurface : public SurfaceBase<ImageSurface>,
-                      public PixelsBase<ImageSurface>,
-                      public DeletableBase<ImageSurface>
+class ImageSurface : public ViewBase<ImageSurface>,
+                      public SurfaceBase<ImageSurface>,
+                      public Pixels_,
+                      public LifecycleBase<ImageSurface>
 {
 public:
     // The ordering every Surface owes (Orderable, composed by SurfaceBase).
@@ -62,6 +65,12 @@ public:
             return false;
         }
         Allocate(w, h);
+        // The flat lens says how big the image is, for anyone reading this
+        // layer through the ontology.
+        ViewLens lens = this->Lens();
+        lens.width  = w;
+        lens.height = h;
+        this->SetLens(lens);
         this->addTag("active");
         return true;
     }
@@ -88,7 +97,7 @@ public:
                        uint32_t w, uint32_t h, float opacity) override
     {
         if (!source) { ETCS_LOG("ImageSurface", "Blit called with no source."); return; }
-        Pixels_* px = static_cast<Pixels_*>(source->getInterfacePointer(ETCS::Buffer("Pixels")));
+        Pixels_* px = render_as<Pixels_>(source);
         if (!px)
         {
             // Says what is actually true of this path rather than what was
@@ -107,7 +116,7 @@ public:
             return;
         }
         // w/h are the destination extent when they differ from the source's own
-        // size -- see ontology/ScaledComposite.h. Zero or equal is 1:1.
+        // size -- see RenderProvider/Contracts.h. Zero or equal is 1:1.
         if (render_blit_is_scaled(*px, w, h))
         {
             render_composite_scaled(*this, *px, x, y, w, h, opacity);
@@ -124,7 +133,7 @@ public:
         return { PixelWidth(), PixelHeight() };
     }
 
-    // --- Deletable_ dispatch ---
+    // --- Lifecycle_ dispatch ---
 
     bool DeleteConcrete() override
     {

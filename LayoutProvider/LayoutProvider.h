@@ -9,17 +9,17 @@
 /*
  * LayoutProvider -- one tag, and deliberately one.
  *
- *   Layout    -- a layout solver [Resizable + Deletable]. Holds a tree of
- *                boxes, solves it, and writes the answers back through
- *                Drawable2D_::MoveTo and Resizable_::ResizeTo. Implemented by
- *                `Clayout`, over vendored Clay -- the contract name says the
- *                role, not the ingredient (Contract_LayoutProvider.h).
+ *   Layout    -- a layout solver [Lifecycle]. Holds a tree of boxes, solves
+ *                it, and tells each node the answer through that node's own
+ *                MoveTo and ResizeTo verbs. Implemented by `Clayout`, over
+ *                vendored Clay -- the contract name says the role, not the
+ *                ingredient (Contract_LayoutProvider.h).
  *
- * It arranges nodes it reaches by family name, so it has no link-time
- * relationship with the provider those nodes came from and could arrange a
- * second renderer's tree unchanged. That independence is the reason it is a
- * provider rather than a file inside RenderProvider, and the reason the whole
- * module can be handed to someone else intact.
+ * It arranges nodes it reaches by RID and asks by verb, so it has no
+ * link-time relationship with the provider those nodes came from and could
+ * arrange a second renderer's tree unchanged. That independence is the reason
+ * it is a provider rather than a file inside RenderProvider, and the reason
+ * the whole module can be handed to someone else intact.
  *
  * The script-facing surface is small on purpose: declare boxes, say how they
  * size, solve. Everything expressive about a layout is in WHICH boxes you
@@ -87,36 +87,31 @@ DEFINE_WORK_FUNC(Layout, Solve)
 }
 
 /*
- * FollowResize <rid> -- track another Resizable and re-solve on every change.
+ * FollowResize <rid> -- track a View's size and re-solve when it changes.
  *
  * The whole type in one line: `layout.FollowResize(@main)` and every box it
  * owns follows the window from then on, with the re-solve happening where the
- * size arrives rather than on a frame tick. The follower is resolved by RID at
- * fire time (ontology/Resizable.h), so deleting the layout mid-drag is fine.
+ * size arrives rather than on a frame tick. Both ends name the other by RID
+ * and resolve it at the moment of use, so deleting either mid-drag is fine.
+ *
+ * Woken, because a layout has no clock. Everything else that follows a size
+ * is inside a frame loop and can ask; a solver sits outside every loop, so
+ * it asks the source to call its PollResize once the size has settled
+ * (Clayout::FollowResize). A drag is then one solve rather than one per event.
  */
 DEFINE_WORK_FUNC_TYPED(Layout, FollowResize, (ETCS::RID, source))
 {
     (void)ctx;
-    ETCS::Held<Resizable_> src = ETCS::resolve_held<Resizable_>("Resizable", source);
-    if (!src)
-    {
-        ETCS_LOG("Layout::FollowResize", "RID:" << source
-                 << " is not a live Resizable -- nothing to follow.");
-        return;
-    }
-    /*
-     * Pushed, because a layout has no clock. Everything else that follows a
-     * size is inside a frame loop and can ask; a solver sits outside every
-     * loop, so nobody would ever ask on its behalf and it would re-solve once
-     * at startup and never again.
-     *
-     * Safe on this thread in a way it would not be for a surface: re-solving
-     * moves Drawables and makes no device calls. And the wake is deferred
-     * until the size settles, so a drag is one solve rather than one per
-     * event -- which is what the old callback did, on every single one.
-     */
-    self.FollowResize(src.get(), ResizeDelivery::Pushed);
-    ETCS_LOG("Layout::FollowResize", "now tracking RID:" << source << ".");
+    if (self.FollowResize(source))
+        ETCS_LOG("Layout::FollowResize", "now tracking RID:" << source << ".");
+}
+
+// PollResize -- has the followed View's size moved? If so, re-solve at it.
+// What the followed source calls to wake this layout, and callable by hand.
+DEFINE_WORK_FUNC(Layout, PollResize)
+{
+    (void)ctx; (void)data;
+    self.PollResize();
 }
 
 DEFINE_WORK_FUNC(Layout, Report)

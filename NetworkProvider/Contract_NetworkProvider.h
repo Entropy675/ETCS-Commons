@@ -26,7 +26,7 @@
     // cross-platform alias indirection applies, so the concrete type name IS
     // the contract tag.
     //
-    // NOTE on HTTPParser: it is now a Parser_ leaf and nothing else. The
+    // NOTE on HTTPParser: it is a parse state machine and nothing else. The
     // accept/serve role it used to carry moved to ConnectionManager (Gate_)
     // and HttpServer (a Gate_ opened with no config) -- see ConnectionManager.h's own comment
     // for why fusing them into one type forced every consumer to

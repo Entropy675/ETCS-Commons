@@ -6,8 +6,11 @@
 #include <cstring>
 #include "../picohttpparser/picohttpparser.h"
 
+// An HTTP parse state machine. [Ephemeral + Lifecycle]: what it holds between
+// messages is dropped by a Reset with nothing kept, and Idle is the first
+// state. Parse is its own verb, called on the type by whoever holds one.
 class PicoHTTPParser : 
-    public ParserBase<PicoHTTPParser>, public LifecycleBase<PicoHTTPParser>
+    public EphemeralBase<PicoHTTPParser>, public LifecycleBase<PicoHTTPParser>
 {
 public:
 
@@ -143,7 +146,7 @@ public:
         return false;
     }
 
-    void ParseConcrete(ETCS::MirrorBuffer& io, ETCS::SignalContext ctx) override
+    void Parse(ETCS::MirrorBuffer& io, ETCS::SignalContext ctx)
     {
         state_ = State::Parsing;
 

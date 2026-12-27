@@ -13,7 +13,7 @@
 // RenderProvider -- Vulkan, three tags:
 //
 //   Instance     -- the VkInstance/device/queue/command pool. Flat (no
-//                   ontology supertype but Deletable): there is one Vulkan
+//                   ontology supertype but Lifecycle): there is one Vulkan
 //                   backend, and nothing addresses "an instance"
 //                   generically.
 //   Surface      -- the window-bound presentable surface
@@ -37,18 +37,13 @@
 //     which point this tag becomes HYBRID -- see RenderProvider.cc.
 //   - resampling on blit (Pixels_::Composite's own comment)
 
-// Source resolution for Blit: a RID in, a Surface_* out, through the
-// ontology family aggregate.
+// Source resolution for Blit: a RID in, a Surface_* out, through this
+// provider's own leaf table (render_resolve, Contract_RenderProvider.h).
 //
-// This is the general form -- ETCS::resolve_in_family (core/Entity.h) finds
-// the entity in the "Surface" family list whoever built it, and hands back
-// the correctly-adjusted Surface_* interface pointer. So a script can blit
-// from ANY module's surface, not just one RenderProvider spawned, and this
-// module needs no compile-time knowledge of what the source concretely is.
-//
-// It replaces a module-local row scan that existed only because the family
-// aggregates were published but never populated -- fixed in core by
-// etcs_supertype_fanout, whose own comment carries the history.
+// A surface is this provider's contract, not an ontology family, so the RID
+// has to name one of this provider's own nodes: any of them, whichever tag it
+// was spawned as. Another provider's pixels do not arrive by RID -- they
+// arrive on a stream the script wires.
 
 // rp_resolve_tag now lives in Contract_RenderProvider.h -- see its comment
 // there for why it had to move up.
@@ -180,7 +175,7 @@ DEFINE_WORK_FUNC_TYPED(Surface, Blit, (ETCS::RID, source), (int32_t, x), (int32_
                                        (uint32_t, w), (uint32_t, h), (float, opacity))
 {
     (void)ctx;
-    Surface_* src = ETCS::resolve_in_family<Surface_>("Surface", source);
+    Surface_* src = render_resolve<Surface_>(source);
     if (!src)
     {
         ETCS_LOG("Surface::Blit", "RID:" << source << " is not a Surface.");
@@ -196,7 +191,7 @@ DEFINE_WORK_FUNC_TYPED(Surface, Blit, (ETCS::RID, source), (int32_t, x), (int32_
 DEFINE_WORK_FUNC_TYPED(Surface, Compose, (ETCS::RID, root))
 {
     (void)ctx;
-    if (root != 0 && !ETCS::resolve_in_family<Drawable_>("Drawable", root))
+    if (root != 0 && !render_resolve<Drawn_>(root))
     {
         ETCS_LOG("Surface::Compose", "RID:" << root << " does not resolve as a Drawable.");
         return;
@@ -319,11 +314,12 @@ DEFINE_STREAM_FUNC_PRODUCE(Surface, ProduceFrames)
  * still whole, so a clock that checks it stops one tick after the release
  * rather than on the tick that faults.
  *
- * AND Retired() NOW INCLUDES Halted(), which is what makes this loop
- * stoppable rather than merely well-informed. VulkanSurface claims Threaded,
- * so etcs_retire_entity asks the bodies to stop BEFORE it releases anything
- * -- the flag is set while everything this loop is about to touch is still
- * valid, instead of after.
+ * AND THE INTERRUPT IS ASKED EVERY ITERATION, which is what makes this loop
+ * stoppable rather than merely well-informed. etcs_retire_entity interrupts
+ * this body's scope BEFORE it releases anything -- the flag on ctx is set
+ * while everything this loop is about to touch is still valid, instead of
+ * after -- and ctx is this body's own, so asking it touches nothing of the
+ * surface's.
  *
  * STILL COOPERATIVE, so the honest limit stands: this stops at the next
  * iteration, not instantly, and a tick already inside the body runs to its
@@ -351,11 +347,9 @@ DEFINE_STREAM_FUNC_PRODUCE(Surface, ProduceFrames)
     if (stream.isOpen())
         stream.closeWrite();
 
-    // THIS BODY HAS LEFT, and says so rather than leaving the entity reading
-    // as mid-wind-down forever (ontology/Threaded.h). The first of the two
-    // frame-edge bodies to get here makes the transition; the other's call is
-    // the no-op the exchange is there to make it.
-    self.Stop();
+    // THIS BODY HAS LEFT, and its scope says so when this returns: the flag
+    // comes off the surface and whoever waits for its bodies is woken
+    // (ScopeTag, Entity::awaitScopesDrained).
     ETCS_LOG("Surface::ProduceFrames", "clock stopped after " << index << " ticks.");
 }
 
@@ -420,7 +414,6 @@ DEFINE_STREAM_FUNC_CONSUME(Surface, ConsumeFrames)
     const double secs = (presented > 1)
         ? std::chrono::duration<double>(std::chrono::steady_clock::now() - first).count()
         : 0.0;
-    self.Stop();   // this body has left -- see ProduceFrames above
     ETCS_LOG("Surface::ConsumeFrames", "stream closed after presenting " << presented
              << " frames" << (secs > 0.0
                  ? " in " + std::to_string(secs) + "s = "
@@ -469,7 +462,7 @@ DEFINE_WORK_FUNC_TYPED(ImageSurface, Blit, (ETCS::RID, source), (int32_t, x), (i
                                             (uint32_t, w), (uint32_t, h), (float, opacity))
 {
     (void)ctx;
-    Surface_* src = ETCS::resolve_in_family<Surface_>("Surface", source);
+    Surface_* src = render_resolve<Surface_>(source);
     if (!src)
     {
         ETCS_LOG("ImageSurface::Blit", "RID:" << source << " is not a Surface.");
@@ -537,7 +530,7 @@ DEFINE_WORK_FUNC_TYPED(PolygonDrawable2D, SetOrder, (int32_t, z))
 DEFINE_WORK_FUNC_TYPED(PolygonDrawable2D, Draw, (ETCS::RID, target))
 {
     (void)ctx;
-    Surface_* dst = ETCS::resolve_in_family<Surface_>("Surface", target);
+    Surface_* dst = render_resolve<Surface_>(target);
     if (!dst)
     {
         ETCS_LOG("PolygonDrawable2D::Draw", "target RID:" << target
@@ -567,7 +560,7 @@ DEFINE_WORK_FUNC_TYPED(PolygonDrawable2D, Blit, (ETCS::RID, source),
                        (float, opacity))
 {
     (void)ctx;
-    Surface_* src = ETCS::resolve_in_family<Surface_>("Surface", source);
+    Surface_* src = render_resolve<Surface_>(source);
     if (!src)
     {
         ETCS_LOG("PolygonDrawable2D::Blit", "source RID:" << source
@@ -642,7 +635,7 @@ DEFINE_WORK_FUNC_TYPED(CompositeDrawable2D, SetRetain, (int32_t, on))
  *
  * MoveTo does the same work as SetPosition and both stay: SetPosition is what a
  * compositor has always been told, MoveTo is what the family asks of anything
- * placeable (ontology/Drawable2D.h). Naming them apart rather than aliasing one
+ * placeable (RenderProvider/Contracts.h). Naming them apart rather than aliasing one
  * to the other keeps a script that never heard of layout reading the way it
  * always did.
  *
@@ -668,7 +661,7 @@ DEFINE_WORK_FUNC_TYPED(CompositeDrawable2D, ResizeTo, (uint32_t, w), (uint32_t, 
 DEFINE_WORK_FUNC_TYPED(CompositeDrawable2D, Draw, (ETCS::RID, target))
 {
     (void)ctx;
-    Surface_* dst = ETCS::resolve_in_family<Surface_>("Surface", target);
+    Surface_* dst = render_resolve<Surface_>(target);
     if (!dst)
     {
         ETCS_LOG("CompositeDrawable2D::Draw", "target RID:" << target
@@ -700,7 +693,7 @@ DEFINE_WORK_FUNC_TYPED(CompositeDrawable2D, Blit, (ETCS::RID, source),
                        (float, opacity))
 {
     (void)ctx;
-    Surface_* src = ETCS::resolve_in_family<Surface_>("Surface", source);
+    Surface_* src = render_resolve<Surface_>(source);
     if (!src)
     {
         ETCS_LOG("CompositeDrawable2D::Blit", "source RID:" << source
@@ -714,6 +707,77 @@ DEFINE_WORK_FUNC(CompositeDrawable2D, Delete)
 {
     (void)data; (void)ctx;
     self.DeleteConcrete();
+}
+
+/*
+ * PIXELS IN, OFF A STREAM: <producer> -> <compositor>.ConsumePixels, wired in
+ * the script. This is how another provider's picture gets here; the stream is
+ * the whole contract.
+ *
+ * A frame is one head slot, then `bytes` of RGBA8 (straight alpha) in order,
+ * rows top to bottom, in as many slots as that takes. The head names the pixel
+ * node the rectangle belongs to -- this compositor or any other pixel node of
+ * this provider -- and the rectangle replaces what is there. A frame for a
+ * node that is gone is read and dropped, so the stream stays in step; a head
+ * that does not read as one ends the edge.
+ */
+static constexpr uint32_t RENDER_PIXEL_FRAME_MAGIC = 0x31465850u;   // "PXF1"
+static constexpr uint32_t RENDER_PIXEL_FRAME_SIDE  = 16384;         // widest rectangle taken
+
+struct RenderPixelFrameHead
+{
+    uint32_t magic;
+    uint32_t bytes;     // w*h*4, what follows
+    uint64_t target;
+    int32_t  x;
+    int32_t  y;
+    uint32_t w;
+    uint32_t h;
+};
+
+DEFINE_STREAM_FUNC_CONSUME(CompositeDrawable2D, ConsumePixels)
+{
+    (void)data; (void)self;
+    std::vector<uint8_t> bytes;
+    uint64_t frames = 0;
+
+    while (stream.isOpen())
+    {
+        if (ctx.isInterrupted() || ctx.isTerminated()) break;
+
+        ETCS::Buffer slot;
+        if (!stream.readRaw(slot)) break;
+
+        RenderPixelFrameHead head{};
+        if (slot.written != sizeof(head)) { ETCS_LOG("ConsumePixels", "not a frame head -- ending the edge."); break; }
+        slot.readRaw(&head, sizeof(head));
+        if (head.magic != RENDER_PIXEL_FRAME_MAGIC
+            || head.w == 0 || head.h == 0
+            || head.w > RENDER_PIXEL_FRAME_SIDE || head.h > RENDER_PIXEL_FRAME_SIDE
+            || static_cast<uint64_t>(head.w) * head.h * 4 != head.bytes)
+        {
+            ETCS_LOG("ConsumePixels", "not a frame head -- ending the edge.");
+            break;
+        }
+
+        bytes.resize(head.bytes);
+        size_t got = 0;
+        while (got < bytes.size())
+        {
+            if (!stream.readRaw(slot)) break;
+            const size_t n = slot.written;
+            if (n == 0 || n > bytes.size() - got) break;
+            slot.readRaw(bytes.data() + got, n);
+            got += n;
+        }
+        if (got != bytes.size()) break;
+
+        if (ETCS::Held<Pixels_> dst = render_held<Pixels_>(head.target))
+            dst->Replace(head.x, head.y, head.w, head.h, bytes.data());
+        ++frames;
+    }
+
+    ETCS_LOG("ConsumePixels", "edge closed after " << frames << " frames.");
 }
 
 // The turn rate, reported the way it is derived: the setting on one side, the
@@ -813,7 +877,7 @@ DEFINE_WORK_FUNC_TYPED(Scene3D, Impulse, (float, dx), (float, dy), (float, dz),
                                           (float, joules))
 {
     (void)ctx;
-    self.Impulse(dx, dy, dz, joules);
+    self.Push(dx, dy, dz, joules);
 }
 
 // All kinetic energy to heat, at once. What a collision with something
@@ -854,28 +918,30 @@ DEFINE_WORK_FUNC(Scene3D, Look)
 DEFINE_WORK_FUNC(Scene3D, Order)
 {
     (void)data; (void)ctx;
-    const OrderVector& o = self.Order4();
+    // Printed as floats: the rows are fixed-point, and a report is a picture.
+    const OrderVector& o = self.Body();
+    const OrderVector& e = self.LastEmission();
     ETCS_LOG("Scene3D::Order",
-             "row0 (" << o.x << ", " << o.y << ", " << o.z << ", RID:" << o.rid << ")  "
-             "row1 (" << o.ox << ", " << o.oy << ", " << o.oz << ", E=" << o.energy << ")  "
-             "kinetic=" << o.KineticEnergy() << " heat=" << o.Heat()
-             << " fraction=" << o.KineticFraction()
+             "row0 (" << o.x.ToFloat() << ", " << o.y.ToFloat() << ", " << o.z.ToFloat() << ", RID:" << o.rid << ")  "
+             "row1 (" << o.ox.ToFloat() << ", " << o.oy.ToFloat() << ", " << o.oz.ToFloat() << ", E=" << o.energy.ToFloat() << ")  "
+             "kinetic=" << o.KineticEnergy().ToFloat() << " heat=" << o.Heat().ToFloat()
+             << " fraction=" << o.KineticFraction().ToFloat()
              << "  emissivity=" << self.Emissivity()
              << " shed-to-environment=" << self.EmittedToEnvironment()
-             << "\n    row2 pivot (" << o.fx << ", " << o.fy << ", " << o.fz
-             << ", r=" << o.radius << ")  "
+             << "\n    row2 pivot (" << o.fx.ToFloat() << ", " << o.fy.ToFloat() << ", " << o.fz.ToFloat()
+             << ", r=" << o.radius.ToFloat() << ")  "
              << (o.IsAggregate() ? "aggregate" : "leaf")
-             << "   row3 axis (" << o.sx << ", " << o.sy << ", " << o.sz
-             << ", theta=" << o.theta << ")"
-             << "\n    causal-ticks=" << self.CausalTicks()
-             << "\n    last crossing: row0 (" << self.LastEmission().x << ", "
-             << self.LastEmission().y << ", " << self.LastEmission().z
-             << ", RID:" << self.LastEmission().rid << ")  row1 ("
-             << self.LastEmission().ox << ", " << self.LastEmission().oy << ", "
-             << self.LastEmission().oz << ", E=" << self.LastEmission().energy << ")"
-             << "  heat=" << self.LastEmission().Heat()
-             << " interval=" << self.LastEmission().interval
-             << " uncertainty=" << std::hex << self.LastEmission().uncertainty
+             << "   row3 spinor (" << o.qx.ToFloat() << ", " << o.qy.ToFloat() << ", " << o.qz.ToFloat()
+             << ", w=" << o.qw.ToFloat() << ")"
+             << "\n    body-ticks=" << self.BodyTicks()
+             << "\n    last crossing: row0 (" << e.x.ToFloat() << ", "
+             << e.y.ToFloat() << ", " << e.z.ToFloat()
+             << ", RID:" << e.rid << ")  row1 ("
+             << e.ox.ToFloat() << ", " << e.oy.ToFloat() << ", "
+             << e.oz.ToFloat() << ", E=" << e.energy.ToFloat() << ")"
+             << "  heat=" << e.Heat().ToFloat()
+             << " interval=" << e.interval.ToFloat()
+             << " uncertainty=" << std::hex << e.uncertainty
              << std::dec);
 }
 
@@ -900,7 +966,7 @@ DEFINE_WORK_FUNC_TYPED(Scene3D, SetVisible, (int32_t, on))
 DEFINE_WORK_FUNC_TYPED(Scene3D, Project, (ETCS::RID, camera))
 {
     (void)ctx;
-    Camera_* cam = ETCS::resolve_in_family<Camera_>("Camera", camera);
+    Camera_* cam = render_resolve<Camera_>(camera);
     if (!cam)
     {
         ETCS_LOG("Scene3D::Project", "camera RID:" << camera
@@ -913,11 +979,11 @@ DEFINE_WORK_FUNC_TYPED(Scene3D, Project, (ETCS::RID, camera))
 
 // Depth read-back, per pixel of a camera's frame, in scene units. The family's
 // answer made reachable from a script -- negative means nothing of this scene
-// is visible there (ontology/Drawable3D.h).
+// is visible there (RenderProvider/Contracts.h).
 DEFINE_WORK_FUNC_TYPED(Scene3D, DepthAt, (ETCS::RID, camera), (int32_t, x), (int32_t, y))
 {
     (void)ctx;
-    Camera_* cam = ETCS::resolve_in_family<Camera_>("Camera", camera);
+    Camera_* cam = render_resolve<Camera_>(camera);
     if (!cam)
     {
         ETCS_LOG("Scene3D::DepthAt", "camera RID:" << camera
@@ -938,8 +1004,9 @@ DEFINE_WORK_FUNC_TYPED(Scene3D, DepthAt, (ETCS::RID, camera), (int32_t, x), (int
  * property of what a stream pair IS here (CommandExecutor.h builds the pair on
  * the consumer and hands the producer in) and not an arrangement this module
  * had to negotiate. WindowProvider does not know a renderer exists; this file
- * does not know GLFW exists. What crosses is an InputEvent, which belongs to
- * neither -- it is the ontology's (ontology/InputSource.h).
+ * does not know GLFW exists. What crosses is an eight-byte InputEvent slot:
+ * the stream is the contract, and each side declares the layout for itself
+ * (RenderProvider/Contracts.h has this side's).
  *
  * WHY A BITSET AND A TICK, rather than moving once per event. An event says a
  * key CHANGED; motion depends on what is currently HELD, and those are
@@ -1003,7 +1070,7 @@ DEFINE_STREAM_FUNC_CONSUME(Scene3D, ConsumeInput)
  * SEPARATE FROM THE KEYS on purpose. The two channels have nothing to
  * synchronise -- the look is a function of where the pointer is, and a step is a
  * function of which keys are held -- so sharing a stream would only let each
- * queue behind the other's bursts. See ontology/InputSource.h.
+ * queue behind the other's bursts.
  */
 DEFINE_STREAM_FUNC_CONSUME(Scene3D, ConsumeLook)
 {
@@ -1101,7 +1168,7 @@ DEFINE_WORK_FUNC_TYPED(Camera3D, SetLens, (float, fov_degrees),
 DEFINE_WORK_FUNC_TYPED(Camera3D, SetScene, (ETCS::RID, scene))
 {
     (void)ctx;
-    if (!ETCS::resolve_in_family<Drawable3D_>("Drawable3D", scene))
+    if (!render_resolve<Drawable3D_>(scene))
         ETCS_LOG("Camera3D::SetScene", "RID:" << scene << " does not resolve as a "
                  "Drawable3D today -- bound anyway, it is resolved per render.");
     self.SetScene(scene);
@@ -1111,7 +1178,7 @@ DEFINE_WORK_FUNC_TYPED(Camera3D, SetScene, (ETCS::RID, scene))
  * Ask this camera to project through a device instead of into its own pixels.
  *
  * RARELY NEEDED, because the default is yes: a camera uses a device as soon as
- * one is attached under it (ontology/Camera.h), so this exists to hold a camera
+ * one is attached under it (RenderProvider/Contracts.h), so this exists to hold a camera
  * on the HOST deliberately -- comparing the two paths, or keeping one camera on
  * the CPU while another uses the GPU.
  *
@@ -1121,7 +1188,7 @@ DEFINE_WORK_FUNC_TYPED(Camera3D, SetScene, (ETCS::RID, scene))
 DEFINE_WORK_FUNC_TYPED(Camera3D, SetDeviceProjection, (uint32_t, on))
 {
     (void)ctx;
-    self.SetDeviceProjection(on != 0);
+    self.RequestDeviceProjection(on != 0);
 }
 
 DEFINE_WORK_FUNC(Camera3D, Render)
@@ -1138,7 +1205,7 @@ DEFINE_WORK_FUNC(Camera3D, Render)
 DEFINE_WORK_FUNC_TYPED(Camera3D, Draw, (ETCS::RID, target))
 {
     (void)ctx;
-    Surface_* dst = ETCS::resolve_in_family<Surface_>("Surface", target);
+    Surface_* dst = render_resolve<Surface_>(target);
     if (!dst)
     {
         ETCS_LOG("Camera3D::Draw", "target RID:" << target
@@ -1169,7 +1236,7 @@ DEFINE_WORK_FUNC_TYPED(Camera3D, Blit, (ETCS::RID, source),
                        (float, opacity))
 {
     (void)ctx;
-    Surface_* src = ETCS::resolve_in_family<Surface_>("Surface", source);
+    Surface_* src = render_resolve<Surface_>(source);
     if (!src)
     {
         ETCS_LOG("Camera3D::Blit", "source RID:" << source
@@ -1297,7 +1364,7 @@ DEFINE_WORK_FUNC_TYPED(TextLabel, Rasterize, (ETCS::RID, target), (int32_t, x), 
 DEFINE_WORK_FUNC_TYPED(TextLabel, Draw, (ETCS::RID, target))
 {
     (void)ctx;
-    Surface_* dst = ETCS::resolve_in_family<Surface_>("Surface", target);
+    Surface_* dst = render_resolve<Surface_>(target);
     if (!dst)
     {
         ETCS_LOG("TextLabel::Draw", "target RID:" << target

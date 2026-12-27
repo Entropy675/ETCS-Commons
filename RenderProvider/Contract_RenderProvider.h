@@ -44,6 +44,72 @@
 // here rather than reachable by family name.
 #include "RenderProvider/TextLabel.h"
 
+/*
+ * THIS PROVIDER'S LEAVES, BY TAG, and the casts built on them
+ * (RenderProvider/Contracts.h declares them).
+ *
+ * A node's tag names its leaf type, and the leaf type says at compile time
+ * which of this provider's contracts it carries, so a cast is a table lookup
+ * with no RTTI and nothing registered anywhere. A tag added to
+ * ETCS_MODULE_EXPORT_MAIN is added here.
+ */
+#define RENDERPROVIDER_LEAVES(X) \
+    X(Instance) X(Device) X(Surface) X(ImageSurface) X(PolygonDrawable2D) \
+    X(CompositeDrawable2D) X(Scene3D) X(Camera3D) X(TextLabel)
+
+template <typename I, typename Leaf>
+inline I* render_leaf_as(ETCS::Entity* e)
+{
+    if constexpr (::std::is_base_of<I, Leaf>::value)
+        return static_cast<I*>(static_cast<Leaf*>(e->getTrueType()));
+    else
+        return nullptr;
+}
+
+template <typename I>
+inline I* render_as(ETCS::Entity* e)
+{
+    if (!e) return nullptr;
+    static const ETCS::Buffer mine("RenderProvider");
+    if (!(e->getSourceModule() == mine)) return nullptr;
+    const char* tag = e->getSourceTag().c_str();
+#define RENDERPROVIDER_AS(Leaf) if (!::std::strcmp(tag, #Leaf)) return render_leaf_as<I, Leaf>(e);
+    RENDERPROVIDER_LEAVES(RENDERPROVIDER_AS)
+#undef RENDERPROVIDER_AS
+    return nullptr;
+}
+
+// By RID: the list that holds it names the leaf. This module's own lists
+// only -- every node this provider draws is one of its own.
+template <typename I>
+inline I* render_resolve(ETCS::RID rid)
+{
+    if (rid == 0) return nullptr;
+    auto& lists = ETCS::EventNode::getInstance().ridMap;
+#define RENDERPROVIDER_FIND(Leaf) \
+    { \
+        static const ETCS::Buffer key(#Leaf); \
+        auto it = lists.find(key); \
+        if (it != lists.end()) \
+            if (ETCS::Entity* e = it->second.invoke_get(rid)) \
+                return render_leaf_as<I, Leaf>(e); \
+    }
+    RENDERPROVIDER_LEAVES(RENDERPROVIDER_FIND)
+#undef RENDERPROVIDER_FIND
+    return nullptr;
+}
+
+// The same, with the interval over which the pointer stays valid.
+template <typename I>
+inline ETCS::Held<I> render_held(ETCS::RID rid)
+{
+    I* p = render_resolve<I>(rid);
+    if (!p) return {};
+    ETCS::LifetimeHold h(static_cast<ETCS::Entity*>(p));
+    if (!h) return {};
+    return ETCS::Held<I>(p, ::std::move(h));
+}
+
 // auto generated hashes of headers:
 #include "../../ETCS.h"
 #include "module_hashes.h"

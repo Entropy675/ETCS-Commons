@@ -8,7 +8,7 @@
  * THE ONLY PLACE clay.h IS INCLUDED, and the only place it CAN be -- nothing
  * else in this module or any other reaches past this file. Clay computes
  * boxes; it does not draw, does not own a window, and has never heard of a
- * Drawable2D. See clay/VENDORED.md.
+ * Drawable. See clay/VENDORED.md.
  *
  * ── THE INCLUDE IS SILENT, AND EVERYTHING BELOW IT IS NOT ─────────────────
  *
@@ -49,36 +49,38 @@
  *
  * WHERE THE NUMBERS COME FROM.
  *
- * A Drawable2D knows how to draw itself and where it sits relative to its
- * parent. What it could never work out is what those positions and sizes
+ * A node in a picture knows how to draw itself and where it sits relative to
+ * its parent. What it could never work out is what those positions and sizes
  * SHOULD BE once the window stops matching the numbers a script typed in --
  * which is why a resize moved the root and left the toolbar hanging off the
  * bottom of it. That gap is layout, and layout is a solved problem we were
  * about to solve again badly.
  *
- * So this holds a tree of boxes, hands it to Clay, and writes the answers back
- * through the family verbs the nodes already have: Drawable2D_::MoveTo and
- * Resizable_::ResizeTo. Nothing about drawing changes, nothing about the
- * ontology changes, and the 2D side gains grow/fixed/percent sizing, padding,
- * gaps, alignment and nesting without any of it being written here.
+ * So this holds a tree of boxes, hands it to Clay, and tells each node the
+ * answer through that node's own verbs: MoveTo <x> <y> and ResizeTo <w> <h>.
+ * Nothing about drawing changes, nothing about the ontology changes, and the
+ * 2D side gains grow/fixed/percent sizing, padding, gaps, alignment and
+ * nesting without any of it being written here.
  *
- * IT NAMES NO RENDERER, WHICH IS WHY IT IS ITS OWN PROVIDER. Everything below
- * reaches its subjects by family name through the ontology -- "Drawable2D",
- * "Resizable" -- so it arranges RenderProvider's compositors, and would
- * arrange a second backend's, and depends on neither. A layout solver that had
- * to be linked against a renderer would be a layout solver that had picked
- * one.
+ * IT NAMES NO RENDERER, WHICH IS WHY IT IS ITS OWN PROVIDER. A subject is an
+ * RID, and what is asked of it is a verb by name on whatever tag it was
+ * spawned as -- so it arranges RenderProvider's compositors, and would
+ * arrange a second backend's, and depends on neither. A node with no MoveTo
+ * (or no ResizeTo) is simply not moved (or not sized): which of the two it
+ * answers is that node's own statement about itself.
  *
- * A CONTROLLER, NOT A NODE. It is not a Drawable2D and never appears in the
+ * A CONTROLLER, NOT A NODE. It is not a Drawable and never appears in the
  * tree it arranges. The alternative -- a layout container that is also a node
  * -- forces every arrangement to become a nesting level in the DRAW tree,
  * which is a different tree with different reasons for its shape. Keeping them
  * apart means a script can lay out three siblings that are not siblings, or
  * rearrange without reparenting anything.
  *
- * RESIZABLE ITSELF, which is the whole point: `layout.FollowResize(@window)`
- * and every box it owns tracks the window from then on, with the re-solve
- * happening where the size arrives rather than on a frame tick.
+ * IT FOLLOWS A VIEW, which is the whole point: `layout.FollowResize(@window)`
+ * and every box it owns tracks the window from then on. The window's size is
+ * its lens (ontology/View.h); the layout holds an Observe edge on it and
+ * re-solves when it is woken (PollResize), which is where the size arrives
+ * rather than on a frame tick.
  *
  * Sizes are declared per axis, and the four kinds are Clay's:
  *
@@ -87,7 +89,13 @@
  *     fit           as small as the contents allow
  *     percent <f>   a fraction of the parent
  */
-class Clayout : public DeletableBase<Clayout>, public ResizableBase<Clayout>
+struct LayoutSize
+{
+    uint32_t width;
+    uint32_t height;
+};
+
+class Clayout : public LifecycleBase<Clayout>
 {
 public:
     WIRE_TYPE_IDENTITY(Clayout);
@@ -132,7 +140,7 @@ public:
                                         Clay_Dimensions{ static_cast<float>(w), static_cast<float>(h) },
                                         Clay_ErrorHandler{ &Clayout::onClayError, this });
         }
-        m_size = WindowSize{ w, h };
+        m_size = LayoutSize{ w, h };
         this->addTag("active");
         return true;
     }
@@ -170,19 +178,83 @@ public:
     /*
  * BECOME THIS SIZE, AND MOVE EVERYTHING ACCORDINGLY.
  *
- * The Resizable_ verb, so a layout can follow a window directly
- * (FollowResize, ontology/Resizable.h) and a resize turns into a re-solve
- * with nothing in between. This is the piece the tree was missing: the root
- * could track the window, and its children could not track the root.
+ * A resize turns into a re-solve with nothing in between. This is the piece
+ * the tree was missing: the root could track the window, and its children
+ * could not track the root.
  */
-    bool ResizeTo(WindowSize size) override
+    bool ResizeTo(LayoutSize size)
     {
         if (size.width == 0 || size.height == 0) return false;
         m_size = size;
         return Solve();
     }
 
-    WindowSize GetSizeConcrete() override { return m_size; }
+    LayoutSize GetSize() const { return m_size; }
+
+    /*
+ * TRACK `source`: when its size moves, re-solve at that size.
+ *
+ * The source is read as the ontology states it -- a View, whose lens says how
+ * big its image is -- so it can be a window or anything else that has one.
+ * The edge is an Observe on it and carries no payload: whoever wakes this,
+ * whenever, PollResize reads the size as it is then.
+ *
+ * A layout has no loop of its own, so nobody would ever ask on its behalf.
+ * It asks the source to wake it once the size has settled (the source's
+ * WakeOnResize verb, which calls this one's PollResize). A source with no
+ * such verb is still followed, and re-solved whenever something calls
+ * PollResize.
+ */
+    bool FollowResize(ETCS::RID source)
+    {
+        ETCS::Entity* src = anywhere(source);
+        ETCS::LifetimeHold hold(src);
+        if (!src || !hold || !src->getInterfacePointer(ETCS::Buffer("View")))
+        {
+            ETCS_LOG("Clayout", "RID:" << source << " is not a live View -- nothing to follow.");
+            return false;
+        }
+        if (ETCS::IWireObservable* o = etcs_observable_of(src)) o->Observe(getRID());
+        m_source = source;
+
+        if (hasVerb(src, "WakeOnResize"))
+        {
+            ETCS::Buffer me;
+            me << getRID();
+            callVerb(src, "WakeOnResize", me);
+        }
+        else
+            ETCS_LOG("Clayout", "RID:" << source << " has no WakeOnResize verb -- this layout "
+                     "re-solves only when something calls its PollResize.");
+
+        // A new observer starts dirty, so this is the first solve at the
+        // source's size.
+        hold.release();
+        PollResize();
+        return true;
+    }
+
+    // Has my source's size moved, and if so become that size. True when it
+    // re-solved. The size is compared as well as the bit: the bit is the
+    // source's whole value surface, and a window that was only dragged marks
+    // too.
+    bool PollResize()
+    {
+        if (!m_source) return false;
+        LayoutSize want{0, 0};
+        {
+            ETCS::Entity* src = anywhere(m_source);
+            ETCS::LifetimeHold hold(src);
+            void* view = (src && hold) ? src->getInterfacePointer(ETCS::Buffer("View")) : nullptr;
+            if (!view) { m_source = 0; return false; }   // source gone: stop asking
+            ETCS::IWireObservable* o = etcs_observable_of(src);
+            if (o && !o->TakeObserved(getRID())) return false;
+            const ViewLens& lens = static_cast<View_*>(view)->Lens();
+            want = LayoutSize{ lens.width, lens.height };
+        }
+        if (want.width == m_size.width && want.height == m_size.height) return false;
+        return ResizeTo(want);
+    }
 
     /*
  * Run one pass and write the answers back.
@@ -192,7 +264,7 @@ public:
  * anything moved. Writing back as we went would resize a node whose own
  * children had not been solved yet.
  *
- * SetPosition before ResizeTo, so a node never exists at the new size in the
+ * MoveTo before ResizeTo, so a node never exists at the new size in the
  * old place -- a compositor that recomposed between the two would blit a
  * correctly-sized box to the wrong coordinates, which reads as a flicker
  * nobody can reproduce.
@@ -215,7 +287,7 @@ public:
             Clay_ElementData data = Clay_GetElementData(idFor(b.node));
             if (!data.found) continue;
 
-            // Clay answers in the ROOT's space; a Drawable2D is stated in its
+            // Clay answers in the ROOT's space; a node is stated in its
             // parent's. The difference is the parent's own origin, which the
             // same pass just computed -- so the conversion is a subtraction
             // rather than another walk.
@@ -226,16 +298,30 @@ public:
                 if (p.found) { ox = p.boundingBox.x; oy = p.boundingBox.y; }
             }
 
-            ETCS::Held<Drawable2D_> node = ETCS::resolve_held<Drawable2D_>("Drawable2D", b.node);
-            if (!node) continue;
+            // Told through the node's own verbs. Held across both so the
+            // node cannot be freed between being moved and being sized.
+            ETCS::Entity* node = anywhere(b.node);
+            ETCS::LifetimeHold hold(node);
+            if (!node || !hold) continue;
 
-            node->MoveTo(Point2D{ static_cast<int32_t>(data.boundingBox.x - ox),
-                                  static_cast<int32_t>(data.boundingBox.y - oy) });
+            const bool moves = hasVerb(node, "MoveTo");
+            const bool sizes = hasVerb(node, "ResizeTo");
+            if (!moves && !sizes) continue;
 
-            ETCS::Held<Resizable_> sizeable = ETCS::resolve_held<Resizable_>("Resizable", b.node);
-            if (sizeable)
-                sizeable->ResizeTo(WindowSize{ static_cast<uint32_t>(data.boundingBox.width),
-                                               static_cast<uint32_t>(data.boundingBox.height) });
+            if (moves)
+            {
+                ETCS::Buffer at;
+                at << static_cast<int32_t>(data.boundingBox.x - ox)
+                   << static_cast<int32_t>(data.boundingBox.y - oy);
+                callVerb(node, "MoveTo", at);
+            }
+            if (sizes)
+            {
+                ETCS::Buffer size;
+                size << static_cast<uint32_t>(data.boundingBox.width)
+                     << static_cast<uint32_t>(data.boundingBox.height);
+                callVerb(node, "ResizeTo", size);
+            }
             ++moved;
         }
 
@@ -271,6 +357,39 @@ private:
     {
         for (Box& b : m_boxes) if (b.node == node) return &b;
         return nullptr;
+    }
+
+    // ── another provider's node: found by RID, asked by verb ─────────────
+    //
+    // The loader's view, because a subject is usually another provider's.
+    static ETCS::Entity* anywhere(ETCS::RID rid)
+    {
+        if (rid == 0) return nullptr;
+        return ETCS::etcs_resolve_rid_anywhere(&ETCS::getLoader(), rid);
+    }
+
+    // "<SourceTag>.<verb>": the verb on whatever tag the node was spawned as.
+    static ETCS::Buffer verbOf(ETCS::Entity* target, const char* verb)
+    {
+        ETCS::Buffer name;
+        name.write(target->getSourceTag().c_str());
+        name.write(".");
+        name.write(verb);
+        return name;
+    }
+
+    static bool hasVerb(ETCS::Entity* target, const char* verb)
+    {
+        const ETCS::Buffer want = verbOf(target, verb);
+        std::vector<ETCS::Buffer> actions;
+        target->getAllActions(actions);
+        for (const ETCS::Buffer& a : actions) if (a == want) return true;
+        return false;
+    }
+
+    static void callVerb(ETCS::Entity* target, const char* verb, ETCS::Buffer& io)
+    {
+        target->call(verbOf(target, verb), io);
     }
 
     static const char* kindName(Sizing s)
@@ -351,6 +470,8 @@ private:
     void*         m_memory  = nullptr;
     Clay_Context* m_context = nullptr;
     std::vector<Box> m_boxes;
+    LayoutSize    m_size{0, 0};
+    ETCS::RID     m_source = 0;   // the View this layout follows, if any
 };
 
 #endif

@@ -3,6 +3,7 @@
 
 #include "../../../core_defs.h"
 #include "../../../ontology.h"
+#include "Contracts.h"
 
 #include <cstdint>
 #include <string>
@@ -38,7 +39,7 @@
 // ---------------------------------------------------------------------------
 class TextLabel : public Drawable2DBase<TextLabel>,
                   public GlyphsBase<TextLabel>,
-                  public DeletableBase<TextLabel>
+                  public LifecycleBase<TextLabel>
 {
 public:
     WIRE_TYPE_IDENTITY(TextLabel);
@@ -46,7 +47,7 @@ public:
     // --- Orderable_ (required by Surface, which Drawable refines) ---
     int32_t m_order = 0;
     bool operator<(const TextLabel& o) const { return m_order < o.m_order; }
-    int32_t Order() override { return m_order; }
+    int32_t Order() const override { return m_order; }
 
     TextLabel()  = default;
     ~TextLabel() = default;
@@ -147,12 +148,12 @@ public:
      */
         const uint32_t scale = size_px ? (size_px / CELL_H ? size_px / CELL_H : 1) : m_scale;
 
-        if (Pixels_* px = ETCS::resolve_in_family<Pixels_>("Pixels", target))
+        if (Pixels_* px = render_resolve<Pixels_>(target))
         {
             drawRunPixels(px, text, x, y, scale, r, g, b, a);
             return MeasureTextConcrete(text, font, size_px);
         }
-        if (Surface_* dst = ETCS::resolve_in_family<Surface_>("Surface", target))
+        if (Surface_* dst = render_resolve<Surface_>(target))
         {
             drawRun(dst, text, x, y, scale, r, g, b, a);
             return MeasureTextConcrete(text, font, size_px);
@@ -225,8 +226,7 @@ public:
      * there are no bytes to write.
      */
         etcs_observed_batch run(static_cast<ETCS::Entity*>(dst));
-        Pixels_* dpx = static_cast<Pixels_*>(
-            dst->getInterfacePointer(ETCS::Buffer("Pixels")));
+        Pixels_* dpx = render_as<Pixels_>(dst);
 
         if (m_bg[3] > 0.0f)
         {
@@ -244,7 +244,7 @@ public:
         drawChildren(dst);
     }
 
-    // ── Deletable_ ───────────────────────────────────────────────────────
+    // ── Lifecycle_ ───────────────────────────────────────────────────────
     bool DeleteConcrete() override
     {
         std::string conjugate_key = getSourceModule().toString() + ":" + getSourceTag().toString();
@@ -254,7 +254,7 @@ public:
 
     // A label bound to a frame rate is never settled -- the number it shows
     // changes without anyone marking it. That is exactly the question the
-    // family added for self-animating nodes (ontology/Drawable.h), and
+    // contract asks of self-animating nodes (Drawn_::Animating), and
     // answering it is what keeps the compositors above this label recomposing
     // while the counter is live.
     bool Animating() override { return m_fps_src != 0; }
@@ -278,7 +278,7 @@ private:
         const size_t at = m_text.find(marker);
         if (at == std::string::npos) return m_text;
 
-        Surface_* s = ETCS::resolve_in_family<Surface_>("Surface", m_fps_src);
+        Surface_* s = render_resolve<Surface_>(m_fps_src);
         if (!s || s->getSourceTag() != ETCS::Buffer("Surface")) return m_text;
 
         const float fps = static_cast<Surface*>(s->getTrueType())->Fps();
@@ -388,10 +388,10 @@ private:
         Point2D acc{0, 0};
         for (ETCS::Entity* node = getParent(); node; node = node->getParent())
         {
-            void* d2 = node->getInterfacePointer(ETCS::Buffer("Drawable2D"));
+            Drawable2D_* d2 = render_as<Drawable2D_>(node);
             if (!d2) break;
-            if (node->getInterfacePointer(ETCS::Buffer("Raster"))) break;  // origin
-            const Rect2D pb = static_cast<Drawable2D_*>(d2)->Bounds();
+            if (render_as<Raster_>(node)) break;  // origin
+            const Rect2D pb = d2->Bounds();
             acc.x += pb.x;
             acc.y += pb.y;
         }
@@ -399,8 +399,10 @@ private:
     }
 
     // Changing a label changes the image, so every pixel owner above it holds
-    // a stale copy (ontology/Pixels.h).
-    void markDirtyPath() { etcs_mark_observed(this); }
+    // a stale copy (RenderProvider/Contracts.h).
+    // Every change to what the label says or where it sits comes through
+    // here, so this is also where the View is told its place and size.
+    void markDirtyPath() { stateGeometry(); etcs_mark_observed(this); }
 
     /*
  * The font: 95 glyphs, ASCII 32..126, five columns each, bit 0 = top row.

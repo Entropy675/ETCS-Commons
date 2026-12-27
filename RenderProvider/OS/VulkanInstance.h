@@ -2,23 +2,22 @@
 #define VULKAN_INSTANCE_H__
 
 #include "../../../ontology.h"
+#include "../RenderProvider/Contracts.h"
 #include "VulkanPlatform.h"
 
 #include <vector>
 #include <cstring>
 #include <iostream>
 
-// VulkanInstance -- flat tag, no ontology supertype (DeletableBase only):
+// VulkanInstance -- flat tag, no ontology supertype (LifecycleBase only):
 // there is exactly one Vulkan backend on the roadmap right now (see the
-// readme TODO), so unlike Window/Surface this never needs to be addressed
-// generically by foreign code the way HtmlPage_/Window_/Surface_ do. Same
-// flatness as DatabaseProvider's LocalDatabase.
+// readme TODO), and nothing outside this provider addresses it.
 //
 // Owns the VkInstance, a single selected physical+logical device pair,
 // one graphics+present-capable queue, and one command pool -- everything
 // a Surface needs handed to it (GetDevice/GetQueue/GetCommandPool) to
 // build its own swapchain/pipeline against.
-class VulkanInstance : public DeletableBase<VulkanInstance>
+class VulkanInstance : public LifecycleBase<VulkanInstance>
 {
 public:
     WIRE_TYPE_IDENTITY(VulkanInstance);
@@ -42,7 +41,7 @@ public:
 
         // Surface support only -- one generic extension plus exactly one
         // platform extension, named directly off the Vulkan spec. No GLFW
-        // dependency anywhere in this module: see ontology/Window.h's
+        // dependency anywhere in this module: see VulkanPlatform.h's
         // NativeSurfaceHandle comment for why that boundary is drawn here.
         std::vector<const char*> extensions = {
             VK_KHR_SURFACE_EXTENSION_NAME,

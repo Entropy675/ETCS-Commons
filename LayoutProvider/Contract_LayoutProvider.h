@@ -4,10 +4,10 @@
 // LayoutProvider is OS-invariant and RENDERER-invariant, which is a stronger
 // claim and the reason this module exists apart from RenderProvider.
 //
-// A layout solver reaches its subjects by family name -- "Drawable2D",
-// "Resizable" -- so it arranges anything that claims those families, from any
-// provider, and links against none of them. There is no platform fork here
-// because there is no platform: it is arithmetic over rectangles.
+// A layout solver reaches its subjects by RID and asks them by verb -- MoveTo,
+// ResizeTo -- so it arranges anything that answers those, from any provider,
+// and links against none of them. There is no platform fork here because
+// there is no platform: it is arithmetic over rectangles.
 //
 // WHAT VENDORING CLAY MEANS FOR THIS FILE'S NEIGHBOURS. Clay is MIT and lives
 // whole under clay/ with its provenance in clay/VENDORED.md. Confining it to

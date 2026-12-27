@@ -20,14 +20,14 @@
 /*
  * ShellProvider -- one tag, and deliberately one.
  *
- *   Shell  -- an ETCS control thread you can hand scripts to
- *             [Thread + Lifecycle]. One class, Shell.h; the
+ *   Shell  -- the type you hand ETCS scripts to
+ *             [Gate + Lifecycle]. One class, Shell.h; the
  *             platform fork is the Terminal, not the Shell -- the contract
  *             name says the role, not the terminal API (Shell.h).
  *
- * The surface is small because a shell is not a program, it is an actor: give
- * it a script, or ask it to start one alongside. Everything expressive is in
- * WHAT you run, not in how many verbs the shell has.
+ * The surface is small because a shell is not a program: give it a script.
+ * Everything expressive is in WHAT you run, not in how many verbs the shell
+ * has.
  *
  * SHELL IS OPTIONAL, AND THAT FALLS OUT RATHER THAN BEING ENFORCED. A loader
  * with no modules boots and wires entities in C++ exactly as before; running an
@@ -60,30 +60,27 @@ DEFINE_WORK_FUNC_TYPED(Shell, Run, (std::string, path))
 }
 
 /*
- * Detach <path> -- start a script as a CHILD shell and keep going.
+ * Detach <path> -- make a CHILD shell named for a script, carrying a copy of
+ * this shell's bindings.
  *
- * Routed through the family's Detach rather than a private helper, so a script
- * and the runtime reach the same code: core's own detach path calls this
- * through IWireThread (ontology/Thread.h), because a detached script is a
- * Thread and core cannot allocate one.
+ * It starts nothing (Shell::Detach). Running a script alongside is the
+ * language's own `detach`, which the executor carries from start to join.
  *
- * Logs the child's RID because that RID is the handle to it -- the DAG of
- * running jobs is the entity tree, so this is how you find it again.
+ * Logs the child's RID because that RID is the handle to it.
  */
 DEFINE_WORK_FUNC_TYPED(Shell, Detach, (std::string, path))
 {
     (void)ctx;
     const uint64_t child = self.Detach(ETCS::Buffer(path.c_str()));
     if (!child) { ETCS_LOG("Shell::Detach", "refused '" << path << "'."); return; }
-    ETCS_LOG("Shell::Detach", "'" << path << "' running as RID:" << child << ".");
+    ETCS_LOG("Shell::Detach", "'" << path << "' is child RID:" << child << ".");
 }
 
 /*
- * Bind <name> <data> -- put a value in this shell's closure.
+ * Bind <name> <data> -- put a value in this shell's bindings.
  *
- * The closure travels to every child this shell detaches, by value, which is
- * what a detached job needs: it outlives the line that launched it, so a
- * reference into that line's scope is dead by the time it runs.
+ * The bindings travel to every child this shell makes, by value: a reference
+ * into the scope that bound one is dead by the time a child looks.
  *
  * Refuses rather than truncating when the value will not fit -- a silently
  * shortened value is a script that half-works with nothing to say why.
@@ -96,8 +93,9 @@ DEFINE_WORK_FUNC_TYPED(Shell, Bind, (std::string, name), (std::string, value))
                  "the standard buffer (" << ETCS::Buffer::bufsize << " bytes).");
 }
 
-// Stop accepting work. Cooperative (ontology/Threaded.h): the flag is the whole
-// request, and a running body notices at its next opportunity.
+// Stop accepting work: the shell's skin closes, one way (Shell::Halt). The
+// latch is the whole request, and whatever is running notices at its next
+// opportunity.
 DEFINE_WORK_FUNC(Shell, Halt)
 {
     (void)ctx; (void)data;

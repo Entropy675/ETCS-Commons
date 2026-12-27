@@ -26,7 +26,7 @@
 // PARSER OWNERSHIP NOTE: each connection owns its own PicoHTTPParser rather
 // than sharing one mutable parse-state instance. This used to be phrased as
 // "rather than sharing the parent HTTPParser's" — no longer true in either
-// direction: HTTPParser is now purely a Parser_ leaf with no server role, and
+// direction: HTTPParser is now purely a parse state machine with no server role, and
 // this type's parent is a ConnectionManager, which owns no parser at all.
 //
 // ARENA OWNERSHIP NOTE: every genuinely large piece of this connection's

@@ -2,6 +2,7 @@
 #define VULKAN_SURFACE_H__
 
 #include "../../../ontology.h"
+#include "../RenderProvider/Contracts.h"
 #include "VulkanInstance.h"
 #include "VulkanPlatform.h"
 
@@ -15,7 +16,9 @@
 #include <mutex>
 #include <thread>
 #include <unordered_map>
+#ifndef _WIN32
 #include <dlfcn.h>
+#endif
 #include <fstream>
 #include <atomic>
 #include <vector>
@@ -27,7 +30,8 @@ static constexpr uint32_t SURFACE_FRAMES_IN_FLIGHT  = 2;
 static constexpr uint32_t SURFACE_MAX_BLIT_SOURCES = 64;
 
 // VulkanSurface -- the window-bound, presentable surface:
-// [Surface + Presentable + Resizable + Deletable].
+// [Lifecycle + Observable, and this provider's Surface, Presentable,
+// Resizable and Renderable contracts].
 //
 // Owns the VkSurfaceKHR/swapchain/render-pass/framebuffers, TWO fixed
 // pipelines (solid-colour rects by push constant, and textured quads for
@@ -45,13 +49,13 @@ static constexpr uint32_t SURFACE_MAX_BLIT_SOURCES = 64;
 // touches the queue.
 class VulkanSurface : public SurfaceBase<VulkanSurface>,
                        public PresentableBase<VulkanSurface>,
-                       public DeletableBase<VulkanSurface>,
                        public LifecycleBase<VulkanSurface>,
-                       // Owns a held body: Surface::ProduceFrames loops for the
-                       // window's lifetime. Claiming Threaded is what lets the
-                       // arena ASK that loop to stop rather than only setting
-                       // flags it has to dereference this object to read.
-                       public ThreadedBase<VulkanSurface>,
+                       // Not a view, so it claims Observable itself (see
+                       // SurfaceBase). It owns a held body, the frame edge,
+                       // and claims nothing for that: the body's scope is how
+                       // the arena asks it to stop, on the context the body
+                       // was handed (ScopeTag, core/Bundles.h).
+                       public ObservableBase<VulkanSurface>,
                        /*
                         * The other half of the raster split (ontology/
                         * Raster.h). This surface's pixels are the swapchain's
@@ -71,12 +75,6 @@ class VulkanSurface : public SurfaceBase<VulkanSurface>,
                        public RenderableBase<VulkanSurface>
 {
 public:
-    // The ordering every Surface owes (Orderable, composed by SurfaceBase).
-    // Meaningful for a device-side offscreen target sitting in a stack;
-    // degenerate but harmless for a window's swapchain, which is normally
-    // the only surface of its kind in the picture.
-    int32_t m_order = 0;
-    bool operator<(const VulkanSurface& o) const { return m_order < o.m_order; }
     WIRE_TYPE_IDENTITY(VulkanSurface);
 
     VulkanSurface()  = default;
@@ -101,22 +99,23 @@ public:
             ETCS_LOG("VulkanSurface", "Create called with no parent -- must be spawned as a child of a Window.");
             return false;
         }
-        void* winRaw = parent->getInterfacePointer(ETCS::Buffer("Window"));
-        Window_* win = static_cast<Window_*>(winRaw);
-        if (!win)
+        // The window is another provider's node. Its size is read as the
+        // ontology states it (a View's lens), and its native handle is asked
+        // for through its own verb.
+        WindowSize parentSize{0, 0};
+        if (!parent->getInterfacePointer(ETCS::Buffer("View")) || !render_size_of(parent, parentSize))
         {
-            ETCS_LOG("VulkanSurface", "Parent has no Window interface pointer.");
+            ETCS_LOG("VulkanSurface", "Parent is not a View -- a window surface takes its size from its parent's lens.");
             return false;
         }
-        void* resizableRaw = parent->getInterfacePointer(ETCS::Buffer("Resizable"));
-        m_parentResizable = static_cast<Resizable_*>(resizableRaw);
-        if (!m_parentResizable)
+        NativeSurfaceHandle native{};
+        if (!render_native_surface(parent, native))
         {
-            ETCS_LOG("VulkanSurface", "Parent has no Resizable interface pointer.");
+            ETCS_LOG("VulkanSurface", "Parent did not answer NativeSurface -- is the window created?");
             return false;
         }
 
-        m_surface = CreateSurfaceFromNativeHandle(m_instance->GetInstance(), win->GetNativeSurfaceHandle());
+        m_surface = CreateSurfaceFromNativeHandle(m_instance->GetInstance(), native);
         if (m_surface == VK_NULL_HANDLE) return false;
 
         VkBool32 presentSupported = VK_FALSE;
@@ -140,7 +139,7 @@ public:
  * OnResize firing it inline to perform the INITIAL swapchain build. So the
  * first build was disguised as a resize, and every later resize arrived on
  * the poll thread inside a captured pointer that outlived nothing in
- * particular -- the exact capture ontology/Resizable.h's own FollowResize
+ * particular -- the exact capture RenderProvider/Contracts.h's own FollowResize
  * comment says not to write.
  *
  * Now: build once, here, on the creating thread, because Create's return
@@ -148,8 +147,8 @@ public:
  * ask on the frame thread whether the parent has moved since. Nothing is
  * captured and nothing runs on the poll thread.
  */
-        recreateSwapchain(m_parentResizable->GetSize());
-        this->FollowResize(m_parentResizable);
+        recreateSwapchain(parentSize);
+        this->FollowResize(parent);
 
         this->addTag("active");
         return m_swapchain != VK_NULL_HANDLE;
@@ -308,15 +307,16 @@ public:
     // question the frame edge asks BEFORE the walk, as against ready(), which
     // asks whether a Vulkan call may proceed.
     //
-    // Three answers, one per way of asking, and a walk is invalid under any:
+    // Two answers, one per way of asking, and a walk is invalid under either:
     //   m_dead      the WINDOW answer   -- the swapchain is going
     //   Released()  the GRAPH answer    -- this entity has let go of what it held
-    //   Halted()    the REQUEST answer  -- somebody asked the bodies to stop
     //
-    // Halted is the one that arrives FIRST on a reclaim (etcs_retire_entity
-    // halts before it releases), which is what makes it the useful one: it is
-    // set while everything a running loop is about to touch is still valid.
-    bool Retired() const { return m_dead || Released() || Halted(); }
+    // The REQUEST answer, somebody asking the bodies to stop, is not read off
+    // this object: it is the interrupt on the context each frame body was
+    // handed, which arrives first on a reclaim (etcs_retire_entity interrupts
+    // the scopes before it releases) and which a body can read without
+    // touching the surface at all.
+    bool Retired() const { return m_dead || Released(); }
 
     bool RecomposeBound()
     {
@@ -339,9 +339,9 @@ public:
      *
      * This closes the window between a surface being retired and the frame
      * edge noticing. It does not close the general case -- nothing can stop a
-     * body mid-walk, which is exactly the gap IWireThread::Halt is declared
-     * for (core/InterfaceWire.h) -- so this is a guard at one known site, not
-     * the shutdown ordering the pool still lacks.
+     * body mid-walk; a retire interrupts the body's scope and the body sees
+     * it at its next look (core/Entity.h, etcs_retire_entity) -- so this is a
+     * guard at one known site, not the shutdown ordering the pool still lacks.
      */
         if (Retired()) return false;
 
@@ -374,7 +374,7 @@ public:
      * waiting on the hold may be ahead of it in the queue. DrawInto draws;
      * that is the whole of what is allowed.
      */
-        ETCS::Held<Drawable_> root = ETCS::resolve_held<Drawable_>("Drawable", root_rid);
+        ETCS::Held<Drawn_> root = render_held<Drawn_>(root_rid);
         if (!root)
         {
             ETCS_LOG("VulkanSurface", "compose root RID:" << root_rid
@@ -409,7 +409,7 @@ public:
      * be blitted here with no compile-time relationship to this module.
      *
      * "Pixels" is still the ONE lookup on the path that succeeds, because an
-     * upload needs host bytes and a Pixels_ is a Raster_ (ontology/Raster.h)
+     * upload needs host bytes and a Pixels_ is a Raster_ (RenderProvider/Contracts.h)
      * -- it answers its own size, so nothing is asked twice. What changed is
      * the branch where it FAILS: "no host bytes" used to be one message
      * covering two unrelated causes, and Renderable is what tells them apart.
@@ -430,14 +430,14 @@ public:
 
         // Every Surface_ is an Entity (virtually), so the source's own
         // identity and its other interfaces are both reachable from here.
-        Pixels_* px = static_cast<Pixels_*>(source->getInterfacePointer(ETCS::Buffer("Pixels")));
+        Pixels_* px = render_as<Pixels_>(source);
         if (!px)
         {
             /*
  * NO HOST BYTES IS THREE DIFFERENT FACTS, and this used to report them as one.
  *
  * A raster whose pixels are on THIS device is an image copy with no host round
- * trip at all -- the seam ontology/Renderable.h describes, and the copy itself
+ * trip at all -- the seam RenderProvider/Contracts.h describes, and the copy itself
  * is the piece that is not written yet. One on ANOTHER device cannot be copied
  * however this surface is fixed: the bytes have to come back through host
  * memory first, and that is its owner's job. And a source that is no raster at
@@ -446,8 +446,7 @@ public:
  * Three causes, three different fixes, and one message for all of them was why
  * the first two looked like the third.
  */
-            Renderable_* gpu = static_cast<Renderable_*>(
-                source->getInterfacePointer(ETCS::Buffer("Renderable")));
+            Renderable_* gpu = render_as<Renderable_>(source);
             if (gpu && gpu->DeviceKey() != 0 && gpu->DeviceKey() == this->DeviceKey())
                 ETCS_LOG("VulkanSurface", "Blit source RID:" << source->getRID()
                          << " is device-resident on THIS device -- a device-to-device"
@@ -660,7 +659,7 @@ public:
         return { m_extent.width, m_extent.height };
     }
 
-    // --- Deletable_ dispatch ---
+    // --- Lifecycle_ dispatch ---
 
     bool DeleteConcrete() override
     {
@@ -675,12 +674,16 @@ public:
     // Present cycle has to happen inside one work func for now.
     void RunDemo(ETCS::Entity* windowEntity, uint32_t frameCount)
     {
-        Window_* win = static_cast<Window_*>(windowEntity->getInterfacePointer(ETCS::Buffer("Window")));
-        if (!win) { ETCS_LOG("VulkanSurface", "RunDemo: parent has no Window interface pointer."); return; }
+        // The window is pumped through its own verb, and whether it is still
+        // up is its skin (ontology/Gate.h): PollEvents closes it once the
+        // cross was pressed.
+        if (!windowEntity || !windowEntity->getInterfacePointer(ETCS::Buffer("Gate")))
+        { ETCS_LOG("VulkanSurface", "RunDemo: parent has no skin to ask whether it is open."); return; }
 
-        for (uint32_t i = 0; i < frameCount && !win->ShouldClose(); ++i)
+        for (uint32_t i = 0; i < frameCount && render_gate_open(windowEntity); ++i)
         {
-            win->PollEvents();
+            ETCS::Buffer none;
+            render_call(windowEntity, "PollEvents", none);
             ClearConcrete(0.05f, 0.05f, 0.08f, 1.0f);
             DrawRectConcrete(40, 40, 200, 120, 0.85f, 0.2f, 0.2f, 1.0f);
             DrawRectConcrete(260, 160, 150, 150, 0.2f, 0.7f, 0.3f, 1.0f);
@@ -747,7 +750,6 @@ private:
     };
 
     VulkanInstance* m_instance         = nullptr;
-    Resizable_*     m_parentResizable  = nullptr;
 
     VkSurfaceKHR   m_surface   = VK_NULL_HANDLE;
     VkSwapchainKHR m_swapchain = VK_NULL_HANDLE;
@@ -927,6 +929,16 @@ private:
 
     static std::string own_module_dir()
     {
+#if defined(_WIN32)
+        HMODULE self = nullptr;
+        char buf[MAX_PATH];
+        if (!GetModuleHandleExA(GET_MODULE_HANDLE_EX_FLAG_FROM_ADDRESS | GET_MODULE_HANDLE_EX_FLAG_UNCHANGED_REFCOUNT,
+                                reinterpret_cast<LPCSTR>(&VulkanSurface::own_module_dir), &self))
+            return "";
+        const DWORD n = GetModuleFileNameA(self, buf, sizeof(buf));
+        if (n == 0 || n == sizeof(buf)) return "";
+        std::string path(buf, n);
+#else
         Dl_info info{};
         // Any symbol defined in THIS shared object will do; a static member
         // function of this class is one that certainly is.
@@ -934,7 +946,8 @@ private:
             || info.dli_fname == nullptr)
             return "";
         std::string path = info.dli_fname;
-        const size_t slash = path.find_last_of('/');
+#endif
+        const size_t slash = path.find_last_of("/\\");
         return (slash == std::string::npos) ? "" : path.substr(0, slash + 1);
     }
 
@@ -1378,10 +1391,10 @@ private:
     // Tears down and rebuilds everything downstream of the swapchain
     // (images/views/render pass/framebuffers/pipeline) -- called on
     // initial Create (via the immediate OnResize invocation) and on every
-    // real resize thereafter (ontology/Resizable.h's notifyResize fix is
+    // real resize thereafter (RenderProvider/Contracts.h's notifyResize fix is
     // what makes the second case actually fire).
     /*
- * BE this size (ontology/Resizable.h). The verb half, which this surface had
+ * BE this size (RenderProvider/Contracts.h). The verb half, which this surface had
  * no implementation of -- it only ever heard about sizes.
  *
  * Reached from PollResize, which PresentConcrete calls, so this runs on the

@@ -4,7 +4,7 @@
 # A reusable scene: a diamond with a gem inside it, built inside whatever
 # region it is handed.
 #
-#     run scene_emblem.etcs anchor=<some Drawable2D>
+#     run scene_emblem.etcs anchor=<some Drawable>
 #
 # THIS SCRIPT NAMES NO ABSOLUTE POSITION. Every point below is stated in the
 # ANCHOR's space, so the same file produces the same emblem wherever the
@@ -17,7 +17,7 @@
 # different jobs, and mixing them is what forces every caller to know what
 # every other caller already put on the surface. The composer clears once and
 # draws the tree once (streamed_scenes.etcs); everything here just exists.
-requires anchor [Drawable2D]
+requires anchor [Drawable]
 
 # The diamond. 400x400 of the anchor's own space, whatever that space is.
 anchor.spawn(RenderProvider::PolygonDrawable2D body)

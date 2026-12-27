@@ -372,6 +372,41 @@ DEFINE_WORK_FUNC(Window, Delete)
 }
 
 /*
+ * NativeSurface -- the platform's own name for this window, for a provider
+ * that builds a device surface on it.
+ *
+ * Answered in the call's buffer, as the bytes of NativeSurfaceHandle
+ * (WindowTypes.h): a platform byte and two pointers' worth, which is an
+ * identity and not a flow of data. The asker declares the same struct on its
+ * side. Empty when the window is not up.
+ */
+DEFINE_WORK_FUNC(Window, NativeSurface)
+{
+    (void)ctx;
+    data.clear();
+    if (!self.IsActive()) return;
+    const NativeSurfaceHandle& h = self.GetNativeSurfaceHandle();
+    data.writeRaw(reinterpret_cast<const char*>(&h), sizeof(NativeSurfaceHandle));
+}
+
+// ResizeTo <w> <h> -- ask the window manager for this size. A request, not a
+// setting: the lens moves when the platform says the framebuffer did.
+DEFINE_WORK_FUNC_TYPED(Window, ResizeTo, (uint32_t, w), (uint32_t, h))
+{
+    (void)ctx;
+    if (!self.ResizeTo(WindowSize{ w, h }))
+        ETCS_LOG("ResizeTo", "not asked: the window is not up, or a dimension is zero.");
+}
+
+// WakeOnResize <rid> -- call that entity's PollResize verb once this
+// window's size has settled. See GLFWWindow::WakeOnResize for who needs it.
+DEFINE_WORK_FUNC_TYPED(Window, WakeOnResize, (ETCS::RID, follower))
+{
+    (void)ctx;
+    self.WakeOnResize(follower);
+}
+
+/*
 ** Legacy test functions preserved for reference — not compiled.
 ** All MirrorBuffer usage here predates the typed makePair interface.
 ** Do not uncomment without updating to makePair<Strategy, Page> form.

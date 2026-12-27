@@ -3,6 +3,7 @@
 
 #include "../../../core_defs.h"
 #include "../../../ontology.h"
+#include "Contracts.h"
 
 #include <cmath>
 #include <cstdint>
@@ -43,13 +44,13 @@
 // WHY THE SCENE IS AN RID AND NOT A POINTER. The camera outliving its scene is
 // an ordinary thing -- the script deletes the scene, or the closure that made
 // it ends -- and a camera holding a raw pointer would find that out by
-// dereferencing it. Resolution by RID and family (ontology/Camera.h) turns
+// dereferencing it. Resolution by RID and family (RenderProvider/Contracts.h) turns
 // that into a false return, once per frame, at a cost nobody can measure.
 // ---------------------------------------------------------------------------
 class Camera3D : public CameraBase<Camera3D>,
-                 public PixelsBase<Camera3D>,
+                 public Pixels_,
                  public ClippableBase<Camera3D>,
-                 public DeletableBase<Camera3D>
+                 public LifecycleBase<Camera3D>
 {
 public:
     WIRE_TYPE_IDENTITY(Camera3D);
@@ -57,7 +58,7 @@ public:
     // --- Orderable_ (required by Surface, which Drawable refines) ---
     int32_t m_order = 0;
     bool operator<(const Camera3D& o) const { return m_order < o.m_order; }
-    int32_t Order() override { return m_order; }
+    int32_t Order() const override { return m_order; }
 
     Camera3D()  = default;
     ~Camera3D() = default;
@@ -72,6 +73,7 @@ public:
         m_w = w;
         m_h = h;
         Allocate(w, h);          // idempotent for an unchanged size (Pixels_)
+        stateGeometry();         // the View says where this stands and how big it is
         // Watch my own scene: the render gate in DrawIntoConcrete reads this.
         this->ObserveSelf();
         this->addTag("active");
@@ -79,7 +81,7 @@ public:
     }
 
     void SetPosition(int32_t x, int32_t y)
-    { m_x = x; m_y = y; markPath(); MarkObservedBelow(); }
+    { m_x = x; m_y = y; stateGeometry(); markPath(); MarkObservedBelow(); }
     void SetOrder(int32_t z)               { m_order = z; Reorder(); markPath(); }
 
     /*
@@ -130,7 +132,7 @@ public:
         markPath();
     }
 
-    // Pose and lens go in together (ontology/Camera.h on why), so the two
+    // Pose and lens go in together (RenderProvider/Contracts.h on why), so the two
     // script-facing setters below both round-trip through the whole struct
     // rather than writing half of it.
     void LookAt(float ex, float ey, float ez, float tx, float ty, float tz)
@@ -158,16 +160,23 @@ public:
     }
     ViewFrustum GetViewConcrete() override { return m_view; }
 
+    // What this camera is a view OF is the View's subject, and there is no
+    // second copy of it here. A view with no subject set is its own subject
+    // (ontology/View.h), which for a camera means "no scene": zero.
     void SetSceneConcrete(ETCS::RID scene) override
     {
-        m_scene = scene;
+        this->SetSubject(scene);
         markPath();
     }
-    ETCS::RID GetSceneConcrete() override { return m_scene; }
+    ETCS::RID GetSceneConcrete() override
+    {
+        const ETCS::RID s = this->Subject();
+        return s == this->getRID() ? 0 : s;
+    }
 
     // Resolve, hand over self, done. The whole of what this family mandates,
     // and deliberately the whole of what this method does: how the image is
-    // produced is the scene's business (ontology/Camera.h), and a camera that
+    // produced is the scene's business (RenderProvider/Contracts.h), and a camera that
     // knew would be describing one renderer.
     /*
      * THE DEVICE TOGGLE -- the standing preference half. Camera.h holds the
@@ -187,10 +196,11 @@ public:
      * answer to a real question. Turning it OFF always succeeds; there is
      * always a CPU.
      */
-    bool SetDeviceProjectionConcrete(bool on) override
+    bool RequestDeviceProjection(bool on)
     {
-        if (m_want_device == on) return true;
-        m_want_device = on;
+        if (this->DeviceProjectionRequested() == on) return true;
+        // The preference itself is the View's (ViewBase::SetDeviceProjection).
+        this->SetDeviceProjection(on);
         // A mode change is a state change: what this camera will produce next
         // frame is different, so everything watching it has something to re-take.
         etcs_mark_observed(this);
@@ -198,19 +208,18 @@ public:
         return true;
     }
 
-    bool DeviceProjectionRequestedConcrete() const override { return m_want_device; }
-
     bool RenderConcrete() override
     {
-        if (m_scene == 0) return false;
+        const ETCS::RID scene_rid = GetSceneConcrete();
+        if (scene_rid == 0) return false;
         // Held for the same reason the compose walk is: Project walks somebody
         // else's scene graph, so the answer has to stay true for the whole
         // projection rather than for the instant it was given. Falsy now also
         // means "being deleted right now", which is nothing to render either.
-        ETCS::Held<Drawable3D_> scene = ETCS::resolve_held<Drawable3D_>("Drawable3D", m_scene);
+        ETCS::Held<Drawable3D_> scene = render_held<Drawable3D_>(scene_rid);
         if (!scene)
         {
-            ETCS_LOG("Camera3D", "scene RID:" << m_scene
+            ETCS_LOG("Camera3D", "scene RID:" << scene_rid
                      << " is gone or going -- nothing to render.");
             return false;
         }
@@ -301,8 +310,7 @@ public:
                       uint32_t w, uint32_t h, float opacity) override
     {
         if (!source) return;
-        Pixels_* px = static_cast<Pixels_*>(
-            source->getInterfacePointer(ETCS::Buffer("Pixels")));
+        Pixels_* px = render_as<Pixels_>(source);
         if (!px)
         {
             ETCS_LOG("Camera3D", "Blit source RID:" << source->getRID()
@@ -421,7 +429,7 @@ public:
  */
     bool Animating() override { return sceneInMotion() || anyChildAnimating(); }
 
-    // ── Resizable_ / Deletable_ ──────────────────────────────────────────
+    // ── Resizable_ / Lifecycle_ ──────────────────────────────────────────
 
     WindowSize GetSizeConcrete() override { return WindowSize{ m_w, m_h }; }
 
@@ -457,9 +465,10 @@ private:
  */
     bool sceneInMotion()
     {
-        if (m_scene == 0) return false;
+        const ETCS::RID scene_rid = GetSceneConcrete();
+        if (scene_rid == 0) return false;
         // Three calls through the pointer, so it is held across them.
-        ETCS::Held<Drawable3D_> scene = ETCS::resolve_held<Drawable3D_>("Drawable3D", m_scene);
+        ETCS::Held<Drawable3D_> scene = render_held<Drawable3D_>(scene_rid);
         if (!scene) return false;
         if (scene->getSourceTag() != ETCS::Buffer("Scene3D")) return false;
         return static_cast<Scene3D*>(scene->getTrueType())->InMotion();
@@ -492,9 +501,10 @@ private:
             nw = m_pending_w; nh = m_pending_h;
         }
         m_x = nx; m_y = ny;
-        if (nw == m_w && nh == m_h) return;
+        if (nw == m_w && nh == m_h) { stateGeometry(); return; }
         m_w = nw; m_h = nh;
         Allocate(m_w, m_h);
+        stateGeometry();
     }
 
     // 2D children draw over the projected frame, in the camera's own space.
@@ -502,18 +512,18 @@ private:
     // appears for a frame without the geometry under it or vice versa.
     void drawOverlay()
     {
-        std::vector<Drawable_*> ordered;
-        collectDrawableChildren(ordered);
-        if (ordered.empty()) return;
+        std::vector<Drawable_::ChildRef> ordered;
+        if (!orderedChildren(ordered) || ordered.empty()) return;
 
         PushClip(0, 0, m_w, m_h);
-        for (Drawable_* child : ordered)
+        for (const Drawable_::ChildRef& c : ordered)
         {
+            ETCS::Entity* child = getTypedChild(c.tag, c.rid);
             // A 3D child of a camera is scenery, not UI -- it is drawn by
             // being projected, which Render already did or will do through
             // the bound scene. Drawing it here would paint it flat.
-            if (child->getInterfacePointer(ETCS::Buffer("Drawable3D"))) continue;
-            child->DrawInto(this);
+            if (render_as<Drawable3D_>(child)) continue;
+            if (Drawn_* d = render_as<Drawn_>(child)) d->DrawInto(this);
         }
         PopClip();
     }
@@ -528,10 +538,10 @@ private:
         Point2D acc{0, 0};
         for (ETCS::Entity* node = getParent(); node; node = node->getParent())
         {
-            void* d2 = node->getInterfacePointer(ETCS::Buffer("Drawable2D"));
+            Drawable2D_* d2 = render_as<Drawable2D_>(node);
             if (!d2) break;
-            if (node->getInterfacePointer(ETCS::Buffer("Raster"))) break;  // origin
-            const Rect2D pb = static_cast<Drawable2D_*>(d2)->Bounds();
+            if (render_as<Raster_>(node)) break;  // origin
+            const Rect2D pb = d2->Bounds();
             acc.x += pb.x;
             acc.y += pb.y;
         }
@@ -575,12 +585,8 @@ private:
                         Point3D{0.0f, 1.0f,  0.0f},
                         60.0f * 3.14159265f / 180.0f, 0.1f, 200.0f };
 
-    ETCS::RID m_scene  = 0;
-
-    // Device mode: the request (Camera.h derives the effective mode) and the
-    // recording it produces.
-    // True by default: a camera uses a device when it has one (Camera.h).
-    bool               m_want_device = true;
+    // Device mode: the request is the View's (true by default: a camera uses
+    // a device when it has one) and this is the recording it produces.
     std::vector<Op>    m_ops;
     mutable std::mutex m_ops_mtx;
     uint64_t  m_renders = 0;

@@ -2,6 +2,7 @@
 #define GLFW_WINDOWHANDLER_H__
 
 #include "../../../ontology.h"
+#include "WindowTypes.h"
 #include <GLFW/glfw3.h>
 
 #if defined(__EMSCRIPTEN__)
@@ -66,11 +67,11 @@ inline void on_main(F&& f)
     #define ETCS_GLFW_MAIN(...) do { __VA_ARGS__; } while (0)
 #endif
 
-// Native-handle extraction (NativeSurfaceHandle, ontology/Window.h) needs
+// Native-handle extraction (NativeSurfaceHandle, WindowTypes.h) needs
 // GLFW's platform-native accessors. Exposed here, inside WindowProvider's
 // own compiled code, against the one GLFW copy that actually called
-// glfwInit() below -- see ontology/Window.h's own comment on why this
-// must never be computed anywhere else.
+// glfwInit() below: a second copy of GLFW in another module was never
+// initialised and would answer for no window.
 //
 // Wrapped in its own namespace, not included at file scope: glfw3native.h
 // with GLFW_EXPOSE_NATIVE_X11 pulls in the real X11/Xlib.h to declare
@@ -164,10 +165,27 @@ private:
     inline static int                       s_refs = 0;
 };
 
+/*
+ * WHAT THE ONTOLOGY SAYS OF A WINDOW, and all that another provider may ask:
+ *
+ *   View        where it stands on the screen (pose row 0) and how big its
+ *               image is (the lens's width and height, flat). There is no
+ *               second copy of the size for anyone else to read.
+ *   Gate        whether it is up: Open creates it, Close closes it.
+ *   Lifecycle   Delete.
+ *   Observable  a window that moved or changed size marks its watchers
+ *               (ViewBase's setters do it), so a follower holds an Observe
+ *               edge and reads the lens when its bit is set. It comes with
+ *               View and is not claimed again here.
+ *
+ * Everything else a window does -- pumping the platform queue, the input
+ * rings, the native handle -- is this provider's own (WindowTypes.h), reached
+ * through its verbs and streams and never through a header.
+ */
 class GLFWWindow :
-    public WindowBase<GLFWWindow>, public InputSourceBase<GLFWWindow>,
-    public PointerBase<GLFWWindow>,
-    public ResizableBase<GLFWWindow>, public DeletableBase<GLFWWindow>
+    public ViewBase<GLFWWindow>, public GateBase<GLFWWindow>,
+    public LifecycleBase<GLFWWindow>,
+    public WindowInput
 {
 private:
     // Position changes matter to nothing here any more -- see noteCursor --
@@ -179,11 +197,48 @@ private:
         auto handler = static_cast<GLFWWindow*>(glfwGetWindowUserPointer(window));
         if (handler) {
             ETCS_LOG("WindowPos", "Position changed: " << x << ", " << y);
+            handler->notePosition(x, y);
         }
     }
 
 public:
     WIRE_TYPE_IDENTITY(GLFWWindow);
+
+    // The ordering every View owes. Windows share no stack, so the relation
+    // only has to be a real one: by RID.
+    bool operator<(const GLFWWindow& o) const { return this->getRID() < o.getRID(); }
+
+    bool IsActive() const { return this->hasTag("active"); }
+
+    const NativeSurfaceHandle& GetNativeSurfaceHandle() const { return m_nativeSurface; }
+
+    // ── Gate: the window's skin ──────────────────────────────────────────
+    //
+    // Open's config is what Create takes, as text: width, height, title.
+    // An empty config opens at the lens's current size, or 100x100.
+    bool OpenConcrete(const ETCS::Buffer& config)
+    {
+        ETCS::Buffer cfg = config;
+        uint32_t w = 0, h = 0;
+        std::string title;
+        if (cfg.written) { cfg >> w >> h >> title; }
+        if (!w) w = this->Lens().width  ? this->Lens().width  : 100;
+        if (!h) h = this->Lens().height ? this->Lens().height : 100;
+        CreateWindow(title.empty() ? "ETCS" : title.c_str(), w, h);
+        return IsActive();
+    }
+
+    // Both phases of CloseWindow, since nobody is pumping on a caller's
+    // behalf here. True when this call is what closed it.
+    bool CloseConcrete()
+    {
+        if (!IsActive()) return false;
+        CloseWindow();
+        CloseWindow();
+        return !IsActive();
+    }
+
+    bool IsOpenConcrete() const { return IsActive(); }
 
     /*
      * NOTHING IS INSIDE GLFW WITH THIS HANDLE WHEN IT IS DESTROYED.
@@ -311,7 +366,7 @@ public:
      * with a gap both callers fit into: two glfwCreateWindow calls, one of the
      * two windows immediately unreachable.
      */
-    void CreateWindowConcrete(const char* title = "invalid window", uint32_t width = 100, uint32_t height = 100) override
+    void CreateWindow(const char* title = "invalid window", uint32_t width = 100, uint32_t height = 100)
     {
         /*
          * TWO FLAGS BECAUSE THERE ARE TWO QUESTIONS, and `opening` alone
@@ -440,10 +495,10 @@ public:
                 glfwSetKeyCallback(created, key_callback);
                 glfwSetCursorPosCallback(created, cursor_callback);
                 // Buttons were never wired at all, so anything wanting "press
-                // here" had to borrow the keyboard -- see InputSource.h.
+                // here" had to borrow the keyboard.
                 glfwSetMouseButtonCallback(created, mouse_button_callback);
                 // Registered beside the other pointer callbacks: a wheel is a
-                // pointer event (ontology/Pointer.h), not a key one.
+                // pointer event, not a key one.
                 glfwSetScrollCallback(created, scroll_callback);
                 // Focus is tracked so capture can be re-applied on regaining it;
                 // enter/leave only reports whether the pointer is over the frame.
@@ -452,7 +507,7 @@ public:
                 glfwSetWindowPosCallback(created, window_pos_callback)
             );
 #if defined(__EMSCRIPTEN__)
-            // Seeded, because on the web GetSizeConcrete reads the mirror rather
+            // Seeded, because on the web GetSize reads the mirror rather
             // than asking GLFW, and the first reader runs before any resize
             // callback has had a reason to fire.
             m_size = { width, height };
@@ -486,6 +541,9 @@ public:
                 EM_CALLBACK_THREAD_CONTEXT_MAIN_RUNTIME_THREAD);
 #endif
             populateNativeSurfaceHandle();
+            // The lens is the size anyone outside this provider reads, so it
+            // is stated before `active` says there is a window to ask.
+            noteSize(GetSize());
             // Enrolled before `active` goes on, so the first pump pass that
             // can see this window as open already has its post-poll work.
             GLFWPump::enroll(this);
@@ -512,7 +570,7 @@ public:
      * script's own Close(), and Run's exit -- so it cannot be a step each of
      * them performs. What they used to find was a live handle they all
      * destroyed, and destroying a window twice walks the toolkit's window list
-     * off its end (Window_::m_window on why that is fatal rather than merely
+     * off its end (m_window below on why that is fatal rather than merely
      * redundant).
      *
      * `removeTag("active")` does BOTH jobs at once, which is why the claim
@@ -523,7 +581,7 @@ public:
      * operation, ordered on the same stream as every other state change in
      * this module, and no second mechanism to keep in step with it.
      */
-    void CloseWindowConcrete() override
+    void CloseWindow()
     {
         {
             PlatformUse w(*this);
@@ -534,7 +592,7 @@ public:
             }
 
 #if defined(__EMSCRIPTEN__)
-            // The browser's own flag, never GLFW's -- see ShouldCloseConcrete.
+            // The browser's own flag, never GLFW's -- see ShouldClose.
             if (!m_should_close.exchange(true))
             {
                 ETCS_LOG("closeWindow", "phase 1 -- signalling close on handle " << *w << ".");
@@ -575,7 +633,7 @@ public:
         return ETCS::DestroyEvent{conjugate_key.c_str(), this}();
     }
 
-    bool ShouldCloseConcrete() override
+    bool ShouldClose()
     {
         PlatformUse w(*this);
         if (!w) return true;
@@ -585,7 +643,7 @@ public:
          * where that is also the MORE correct answer. GLFW's `shouldClose` is
          * how a window manager reports the cross being pressed; a canvas in a
          * page has no cross and nothing else ever sets the flag, so the only
-         * writer is CloseWindowConcrete -- us. Reading it back out of JS asks
+         * writer is CloseWindow -- us. Reading it back out of JS asks
          * the main thread a question only this object knows the answer to.
          *
          * And it is asked every pass of the pump, which is what makes it worth
@@ -614,7 +672,7 @@ public:
  * queue is drained; flushing per callback would be the uncoalesced behaviour
  * with extra steps.
  */
-    void PollEventsConcrete() override { GLFWPump::poll(); }
+    void PollEvents() { GLFWPump::poll(); }
 
     /*
      * This window's share of a poll pass, run by whichever thread won the
@@ -645,9 +703,9 @@ public:
 #endif
         // The resize countdown, for the same reason and in the same place as
         // the pointer flush above it: a burst arrives as a burst of callbacks,
-        // and what a consumer wants is the one value they settle on. This pass
+        // and what a follower wants is the one value they settle on. This pass
         // is the only clock either of them needs -- the pump was already going
-        // round. Costs an int read on a window nobody follows.
+        // round. Costs an int read on a window nobody asked to be woken by.
         settleResize();
         // After the poll, so the window has had every chance to become
         // viewable and focused before the mode is applied. See
@@ -655,7 +713,7 @@ public:
         applyMouseCapture(*w);
     }
 
-    WindowPosition GetPositionConcrete() override
+    WindowPosition GetPosition()
     {
         PlatformUse w(*this);
         if (!w) return {0, 0};
@@ -665,7 +723,7 @@ public:
         return { static_cast<int32_t>(x), static_cast<int32_t>(y) };
     }
 
-    void SetPositionConcrete(int32_t x, int32_t y) override
+    void SetPosition(int32_t x, int32_t y)
     {
         PlatformUse w(*this);
         if (!w) return;
@@ -675,16 +733,16 @@ public:
     }
 
 
-    WindowSize GetSizeConcrete() override
+    WindowSize GetSize()
     {
         PlatformUse w(*this);
         if (!w) return {0, 0};
 
 #if defined(__EMSCRIPTEN__)
         /*
-         * FROM THE MIRROR, for ShouldCloseConcrete's reason one step further on.
-         * m_size is already what framebuffer_size_callback records (Resizable's
-         * notifyResize), and that callback is the ONLY thing that can change a
+         * FROM THE MIRROR, for ShouldClose's reason one step further on.
+         * m_size is already what framebuffer_size_callback records
+         * (notifyResize), and that callback is the ONLY thing that can change a
          * canvas's framebuffer size -- so glfwGetFramebufferSize would hand back
          * the value this object just wrote, at the cost of a synchronous hop per
          * frame from whichever thread is presenting.
@@ -694,7 +752,7 @@ public:
 #else
         int fw = 0, fh = 0;
         ETCS_GLFW_MAIN(glfwGetFramebufferSize(*w, &fw, &fh));
-        m_size = { static_cast<uint32_t>(fw), static_cast<uint32_t>(fh) };
+        noteSize(WindowSize{ static_cast<uint32_t>(fw), static_cast<uint32_t>(fh) });
         return m_size;
 #endif
     }
@@ -707,12 +765,12 @@ public:
      * place that knows what actually happened.
      *
      * True means the request went out, which is the most a window can
-     * honestly claim (ontology/Resizable.h). The size in a window's own
+     * honestly claim. The size in a window's own
      * coordinates is what glfwSetWindowSize takes, and it is the framebuffer
      * size we hand out -- they differ on a scaled display, and reconciling
      * that belongs with whoever introduces scaling rather than here.
      */
-    bool ResizeTo(WindowSize s) override
+    bool ResizeTo(WindowSize s)
     {
         if (s.width == 0 || s.height == 0) return false;
         PlatformUse w(*this);
@@ -723,6 +781,71 @@ public:
     }
 
     GLFWwindow* GetHandle() { return static_cast<GLFWwindow*>(m_window.load()); }
+
+    /*
+     * WAKE `follower` WHEN THIS WINDOW'S SIZE SETTLES, by calling its own
+     * PollResize verb.
+     *
+     * For a follower with no loop of its own -- a layout solver sits outside
+     * every frame loop, so nobody would ever ask on its behalf. Anything that
+     * already goes round (a surface's frame loop) holds an Observe edge on
+     * this window and reads the lens when its bit is set, and needs none of
+     * this.
+     *
+     * A WAKE, NOT A MESSAGE. The call carries nothing: the size is the lens,
+     * readable by anyone holding this RID, so whoever wakes, whenever, reads
+     * the size as it is then rather than replaying an old one. That is what
+     * makes deferring the wake until the drag stops safe.
+     */
+    void WakeOnResize(ETCS::RID follower)
+    {
+        if (!follower || follower == this->getRID()) return;
+        std::lock_guard<std::mutex> lock(m_wakeMutex);
+        for (ETCS::RID r : m_wakeFollowers) if (r == follower) return;
+        m_wakeFollowers.push_back(follower);
+    }
+
+    /*
+     * One pump pass of the settle countdown (afterPoll). Every resize re-arms
+     * it, so a drag defers the wake for as long as it lasts and delivers
+     * exactly one when it stops. Rides the pump that was already going round:
+     * a window nobody asked to be woken by reads an int here and returns.
+     */
+    bool settleResize()
+    {
+        std::vector<ETCS::RID> wake;
+        {
+            std::lock_guard<std::mutex> lock(m_wakeMutex);
+            if (m_settle < 0) return false;       // idle
+            if (--m_settle > 0) return false;     // still moving
+            m_settle = -1;
+            wake = m_wakeFollowers;
+        }
+        for (ETCS::RID r : wake)
+        {
+            // The loader's view: a follower is usually another provider's.
+            ETCS::Entity* f = ETCS::etcs_resolve_rid_anywhere(&ETCS::getLoader(), r);
+            if (!f)
+            {
+                // Gone: stop waking it.
+                std::lock_guard<std::mutex> lock(m_wakeMutex);
+                for (size_t i = 0; i < m_wakeFollowers.size(); ++i)
+                    if (m_wakeFollowers[i] == r) { m_wakeFollowers.erase(m_wakeFollowers.begin() + i); break; }
+                continue;
+            }
+            ETCS::Buffer action;
+            action.write(f->getSourceTag().c_str());
+            action.write(".PollResize");
+            ETCS::Buffer none;
+            try { f->call(action, none); }
+            catch (const std::exception& e)
+            {
+                ETCS_LOG("GLFWWindow", "RID:" << r << " asked to be woken on resize and has no "
+                         "PollResize verb (" << e.what() << ").");
+            }
+        }
+        return true;
+    }
 
     /*
  * The screen's real pixel density, from the monitor's physical size.
@@ -833,7 +956,7 @@ public:
  * whichever thread pumps the event queue, and they are set on a window the
  * server has had a chance to map. So m_capture_want is what the script asked
  * for and never changes underneath anyone, m_capture_dirty says the platform
- * has not been told yet, and PollEventsConcrete carries it out. Focus changes
+ * has not been told yet, and the pump (afterPoll) carries it out. Focus changes
  * re-raise it: a window manager handing focus over later is the ordinary case
  * rather than an edge one.
  *
@@ -971,20 +1094,19 @@ public:
     /*
  * The pointer's position, recorded and nothing else -- no differencing, no
  * state to keep consistent across a warp, a focus change or a window move.
- * See the block below on what that removes, and ontology/InputSource.h on why
- * the primitive changed.
+ * See the block below on what that removes.
  *
  * Window-relative is exactly the frame the angle wants: the look is defined
  * against the camera's own frame (Scene3D::PointerPosition), so a window that
  * moves changes nothing.
  */
     /*
- * ── Pointer_ dispatch ────────────────────────────────────────────────────
+ * ── the pointer, asked rather than listened to ───────────────────────────
  *
- * "Where is it now", as against InputSource's "what happened". Both are true of
+ * "Where is it now", as against the rings' "what happened". Both are true of
  * a window and they do not overlap: a frame loop asks this every frame and
  * never misses anything by not listening; a tool that only acts on input reads
- * the ring. The family's own header makes the argument at length.
+ * the ring.
  *
  * Position is the last one RECORDED rather than the ring's tail, deliberately:
  * a poller must not consume events a stream reader is also owed, and the ring
@@ -995,7 +1117,7 @@ public:
  * of one pointer will not both see the same notch, and pretending otherwise
  * would apply it twice.
  */
-    PointerState ReadPointerConcrete() override
+    PointerState ReadPointer()
     {
         PointerState st{};
         st.x = this->currentPointerX();
@@ -1012,12 +1134,12 @@ public:
  * outside it read the same. Maintained by the enter/leave callback, because
  * that is the only thing that knows.
  */
-    bool PointerInsideConcrete() override
+    bool PointerInside()
     {
         return m_pointer_inside.load(::std::memory_order_acquire);
     }
 
-    // Set from the button callback, read by Pointer_::ReadPointer. Bit 0 is the
+    // Set from the button callback, read by ReadPointer. Bit 0 is the
     // primary button; the rest are the platform's numbering unchanged.
     void noteButtonState(int button, bool down)
     {
@@ -1054,7 +1176,7 @@ public:
 #if defined(__EMSCRIPTEN__)
     // The DOM's `buttons` uses the same bits GLFW's button numbers map to
     // (1 left, 2 right, 4 middle), so it is the mask already. Registered in
-    // OpenWindowConcrete; the reasoning is there.
+    // CreateWindow; the reasoning is there.
     static EM_BOOL dom_button_mask(int, const EmscriptenMouseEvent* e, void* user)
     {
         auto* w = static_cast<GLFWWindow*>(user);
@@ -1080,7 +1202,7 @@ public:
         /*
          * FLUSHED HERE, ON THE THREAD THE CALLBACK ARRIVED ON.
          *
-         * InputSource's coalescing pair is single-producer by construction --
+         * WindowInput's coalescing pair is single-producer by construction --
          * "record from inside the callback, flush once the queue is drained",
          * both on the thread that pumps the OS queue. In the browser those are
          * two DIFFERENT threads: emscripten's GLFW runs the callback from a DOM
@@ -1125,6 +1247,65 @@ public:
  * back, and the reading is still exactly the angle the user is asking for.
  */
 private:
+    /*
+     * Record the new size and say so. The lens is where anyone else reads it,
+     * and ViewBase::SetLens marks this window's watchers -- so the
+     * announcement carries no news, it points at it. Nothing happens on this
+     * thread beyond a store, some bits, and re-arming the countdown.
+     */
+    void notifyResize(WindowSize newSize)
+    {
+        noteSize(newSize);
+        std::lock_guard<std::mutex> lock(m_wakeMutex);
+        if (!m_wakeFollowers.empty()) m_settle = RESIZE_SETTLE_PASSES;
+    }
+
+    // The flat lens: a window is seen as a plane, so the lens says only how
+    // big the image is. Unchanged sizes are not restated, so a watcher's bit
+    // means the size really moved.
+    void noteSize(WindowSize size)
+    {
+        m_size = size;
+        ViewLens lens = this->Lens();
+        if (lens.width == size.width && lens.height == size.height) return;
+        lens.width  = size.width;
+        lens.height = size.height;
+        this->SetLens(lens);
+    }
+
+    // Where the window stands on the screen, as the View's pose (row 0).
+    void notePosition(int x, int y)
+    {
+        OrderVector pose = this->Pose();
+        pose.x = Fixed::FromInt(x);
+        pose.y = Fixed::FromInt(y);
+        this->SetPose(pose);
+    }
+
+    /*
+     * THE HANDLE IS CLAIMED, NOT CHECKED.
+     *
+     * One cross press reaches the close from three threads: the pump that saw
+     * it, the script's own Close(), and Run's exit. Destroying a platform
+     * window is not idempotent -- it unlinks the window from the toolkit's
+     * list, so a second destroy walks off the end of that list. Exchanging
+     * the handle out makes the destroy something exactly one caller wins; the
+     * losers read null, which is the "already closed" case every method here
+     * tests for. WHEN it is destroyed is PlatformUse's.
+     */
+    std::atomic<void*>  m_window{ nullptr };
+    NativeSurfaceHandle m_nativeSurface{};
+
+    // The framebuffer size as last recorded. The lens carries the same two
+    // numbers for everyone else.
+    WindowSize m_size = {};
+
+    // Who asked to be woken when the size settles (WakeOnResize), and the
+    // countdown: pump passes left, -1 = idle.
+    std::mutex             m_wakeMutex;
+    std::vector<ETCS::RID> m_wakeFollowers;
+    int                    m_settle = -1;
+
     // What was ASKED for, and whether the platform has been told yet. Kept
     // apart from m_mouseCaptured, which is what actually took -- see
     // SetMouseCapture.
@@ -1142,25 +1323,25 @@ private:
     // lost its claim returned before here.
     bool m_holds_glfw = false;
 #if defined(__EMSCRIPTEN__)
-    // The browser's close flag. See ShouldCloseConcrete for why GLFW's is not
+    // The browser's close flag. See ShouldClose for why GLFW's is not
     // the authority here.
     ::std::atomic<bool> m_should_close{ false };
 #endif
     /*
- * WHAT Pointer_ NEEDS THAT THE RING DOES NOT CARRY.
+ * WHAT ReadPointer NEEDS THAT THE RING DOES NOT CARRY.
  *
  * The ring is a log of edges; these two are the current state, and neither can
  * be recovered from the log by a reader that started late or missed a lap. Bit
- * 0 is the primary button on every device that has one, which ontology/
- * Pointer.h fixes and nothing else about the mask.
+ * 0 is the primary button on every device that has one, and nothing else
+ * about the mask is fixed.
  */
     ::std::atomic<uint32_t> m_buttons{ 0 };
     ::std::atomic<bool>     m_pointer_inside{ false };
 public:
 
     // Runs inside WindowProvider.so, against the GLFW copy that called
-    // glfwInit() above -- see ontology/Window.h's NativeSurfaceHandle
-    // comment for why this must not be duplicated anywhere else.
+    // glfwInit() above -- see WindowTypes.h's NativeSurfaceHandle comment
+    // for why this must not be duplicated anywhere else.
     void populateNativeSurfaceHandle()
     {
         PlatformUse w(*this);
@@ -1197,7 +1378,9 @@ inline bool GLFWPump::acquire()
     // GLFW selects its emscripten platform for itself; there is only one.
     ETCS_GLFW_MAIN(up = glfwInit());
 #else
+#if !defined(_WIN32)
     glfwInitHint(GLFW_PLATFORM, GLFW_PLATFORM_X11);
+#endif
     up = glfwInit();
 #endif
     if (!up) return false;
@@ -1287,7 +1470,7 @@ void GLFWWindow::framebuffer_size_callback(GLFWwindow* window, int width, int he
  * with the window half-built and nothing observing the rings it writes.
  *
  * `active` is the flag that says the window finished opening
- * (OpenWindowConcrete sets it LAST for exactly this kind of reason), so it is
+ * (CreateWindow sets it LAST for exactly this kind of reason), so it is
  * what the input callbacks wait for. Costs a tag read per event and makes the
  * browser's delivery behave like the platform's: events arrive once there is
  * somebody to receive them.
@@ -1303,18 +1486,17 @@ static inline GLFWWindow* input_ready(GLFWwindow* window)
 }
 
 /*
- * THE WHEEL, which had no home until Pointer_ turned out to have one.
+ * THE WHEEL.
  *
  * It travels the pointer ring beside the buttons, because a notch happens AT a
  * position and means different things depending on where -- and it accumulates
- * into the deltas Pointer_::ReadPointer hands back, because a per-frame consumer
+ * into the deltas ReadPointer hands back, because a per-frame consumer
  * wants "how much since I last looked" rather than a replay of notches. Both
- * readers, one source (ontology/InputSource.h::pushScroll).
+ * readers, one source (WindowInput::pushScroll).
  *
  * GLFW reports a wheel as a two-axis offset already normalised to notches, so
- * there is no unit conversion to do here -- which is the shape the ontology
- * asked for: a device converts once, at its own edge, and this device's units
- * are already the right ones.
+ * there is no unit conversion to do here: a device converts once, at its own
+ * edge, and this device's units are already the right ones.
  */
 void GLFWWindow::scroll_callback(GLFWwindow* window, double dx, double dy)
 {
@@ -1362,7 +1544,7 @@ void GLFWWindow::cursor_enter_callback(GLFWwindow* window, int entered)
     auto handler = static_cast<GLFWWindow*>(glfwGetWindowUserPointer(window));
     if (!handler) return;
 
-    // The one thing Pointer_::PointerInside can be answered from. A position
+    // The one thing PointerInside can be answered from. A position
     // clamped to the edge and a position just outside it are the same numbers,
     // so the coordinates genuinely cannot say -- only this edge can.
     handler->notePointerInside(entered != 0);

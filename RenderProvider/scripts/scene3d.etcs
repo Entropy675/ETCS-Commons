@@ -4,7 +4,7 @@
 # A reusable 3D scene: a ground slab, three towers at different depths, and a
 # near block that occludes one of them.
 #
-#     run scene3d.etcs anchor=<some Drawable3D>
+#     run scene3d.etcs anchor=<some Drawable>
 #
 # THIS SCRIPT NAMES NO ABSOLUTE POSITION, exactly as scene_emblem.etcs names
 # none in 2D. Every box below is stated in the ANCHOR's space, so the same
@@ -20,9 +20,9 @@
 # WHAT TO WATCH: the near block sits in FRONT of the middle tower without being
 # related to it in the tree -- different subtrees, no shared parent but the
 # root. Nothing in the graph says which is in front. The depth buffer does
-# (ontology/Drawable3D.h), and that is the whole reason depth is a family
-# constraint rather than a renderer's private array.
-requires anchor [Drawable3D]
+# (RenderProvider/Contracts.h), and that is the whole reason depth is a
+# constraint on the node rather than a renderer's private array.
+requires anchor [Drawable]
 
 # The ground. Wide and thin -- a box is the only primitive here, so a floor is
 # a box that is not tall, which is the same self-similarity the 2D tree has

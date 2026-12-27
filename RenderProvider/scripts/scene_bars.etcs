@@ -4,7 +4,7 @@
 # A second reusable scene: three bars across the top of whatever it is given.
 # Same contract as scene_emblem.etcs -- points in the anchor's space, no
 # drawing, no assumption about what else is on the surface.
-requires anchor [Drawable2D]
+requires anchor [Drawable]
 
 anchor.spawn(RenderProvider::PolygonDrawable2D bar_a)
 bar_a.Create()

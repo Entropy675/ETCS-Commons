@@ -2,6 +2,7 @@
 #define RENDERPROVIDER_CANVASSURFACE_H__
 
 #include "../../../ontology.h"
+#include "../RenderProvider/Contracts.h"
 #include "CanvasInstance.h"
 
 #include <algorithm>
@@ -21,10 +22,10 @@
 /*
  * CanvasSurface -- the window surface in a browser.
  *
- * [Surface + Pixels + Presentable + Resizable + Deletable + Lifecycle + Threaded]
+ * [Surface + Pixels + Presentable + Resizable + Lifecycle + Observable]
  *
  * PIXELS, NOT RENDERABLE, and that choice is the whole design. The two are
- * exclusive under Raster (ontology/Raster.h): a Renderable keeps its pixels on a
+ * exclusive under Raster (RenderProvider/Contracts.h): a Renderable keeps its pixels on a
  * device and answers a DeviceKey, a Pixels keeps host bytes. A canvas is reached
  * by handing it host bytes, so this is the Pixels side -- and everything that
  * follows falls out of it:
@@ -49,7 +50,7 @@
  *
  * WHY THAT IS CHEAP RATHER THAN A CONCESSION. Pixels_ is 8-bit RGBA in ascending
  * byte order, NOT premultiplied, tightly packed, stride = width * 4, origin
- * top-left (ontology/Pixels.h). That is byte-for-byte the layout of a canvas
+ * top-left (RenderProvider/Contracts.h). That is byte-for-byte the layout of a canvas
  * ImageData, so presenting is one putImageData over the buffer -- no conversion,
  * no repack, no intermediate copy on the C++ side.
  *
@@ -60,16 +61,12 @@
  * RenderableBase instead and change nothing above it.
  */
 class CanvasSurface : public SurfaceBase<CanvasSurface>,
-                       public PixelsBase<CanvasSurface>,
+                       public Pixels_,
                        public PresentableBase<CanvasSurface>,
-                       public DeletableBase<CanvasSurface>,
                        public LifecycleBase<CanvasSurface>,
-                       public ThreadedBase<CanvasSurface>
+                       public ObservableBase<CanvasSurface>
 {
 public:
-    // The ordering every Surface owes (Orderable, composed by SurfaceBase).
-    int32_t m_order = 0;
-    bool operator<(const CanvasSurface& o) const { return m_order < o.m_order; }
     WIRE_TYPE_IDENTITY(CanvasSurface);
 
     CanvasSurface()  = default;
@@ -102,16 +99,17 @@ public:
                      "the window it draws into.");
             return false;
         }
-        m_parentResizable = static_cast<Resizable_*>(
-            parent->getInterfacePointer(ETCS::Buffer("Resizable")));
-        if (!parent->getInterfacePointer(ETCS::Buffer("Window")) || !m_parentResizable)
+        // The window is another provider's node: its size is read as the
+        // ontology states it, a View's lens.
+        WindowSize size{0, 0};
+        if (!parent->getInterfacePointer(ETCS::Buffer("View")) || !render_size_of(parent, size))
         {
             ETCS_LOG("CanvasSurface", "Create: parent RID:" << parent->getRID()
-                     << " is not a resizable Window.");
+                     << " is not a View -- a window surface takes its size from its parent's lens.");
             return false;
         }
+        m_window = parent->getRID();
 
-        const WindowSize size = m_parentResizable->GetSize();
         if (size.width == 0 || size.height == 0)
         {
             ETCS_LOG("CanvasSurface", "Create: the window reports a zero dimension ("
@@ -119,7 +117,7 @@ public:
             return false;
         }
         Allocate(size.width, size.height);
-        this->FollowResize(m_parentResizable);
+        this->FollowResize(parent);
         this->addTag("active");
         ETCS_LOG("CanvasSurface", "ready (RID:" << getRID() << ") " << size.width
                  << "x" << size.height << " -- presenting to #" << m_target
@@ -192,7 +190,7 @@ public:
         ETCS_LOG("CanvasSurface", "resize (explicit) " << PixelWidth() << "x"
                  << PixelHeight() << " -> " << sz.width << "x" << sz.height
                  << " -- no longer following the window.");
-        m_parentResizable = nullptr;
+        m_window = 0;
         Allocate(sz.width, sz.height);
         m_front.clear();
         m_front_w = m_front_h = 0;
@@ -271,7 +269,7 @@ public:
     {
 
         if (!source) { ETCS_LOG("CanvasSurface", "Blit called with no source."); return; }
-        Pixels_* px = static_cast<Pixels_*>(source->getInterfacePointer(ETCS::Buffer("Pixels")));
+        Pixels_* px = render_as<Pixels_>(source);
         if (!px)
         {
             ETCS_LOG("CanvasSurface", "Blit source RID:" << source->getRID()
@@ -288,7 +286,7 @@ public:
         // Composite marks; do the blend here without marking.
         if (PixelBytes() == 0 || px->PixelBytes() == 0 || opacity <= 0.0f) return;
         // w/h are the destination extent when they differ from the source's own
-        // size (ontology/ScaledComposite.h). Still no mark: on this
+        // size (RenderProvider/Contracts.h). Still no mark: on this
         // surface a draw is not a frame -- Present is (see the class comment).
         if (render_blit_is_scaled(*px, w, h))
         {
@@ -441,7 +439,7 @@ public:
         }
         if (root_rid == 0) return false;
 
-        ETCS::Held<Drawable_> root = ETCS::resolve_held<Drawable_>("Drawable", root_rid);
+        ETCS::Held<Drawn_> root = render_held<Drawn_>(root_rid);
         if (!root)
         {
             ETCS_LOG("CanvasSurface", "compose root RID:" << root_rid
@@ -473,17 +471,16 @@ public:
         m_dead = true;
     }
 
-    // Three ways of being past it, and a walk is invalid under any:
+    // Two ways of being past it, and a walk is invalid under either:
     //   m_dead      the WINDOW answer  -- this surface is going
     //   Released()  the GRAPH answer   -- it has let go of what it held
-    //   Halted()    the REQUEST answer -- somebody asked the bodies to stop
-    bool Retired() const { return m_dead || Released() || Halted(); }
+    // Somebody asking the bodies to stop is the interrupt on each body's own
+    // context, not a flag here (see VulkanSurface::Retired).
+    bool Retired() const { return m_dead || Released(); }
 
-    // Stop() is ThreadedBase's and is final there -- the frame edge is stopped by
-    // the family, not by this backend.
     bool IsActive() const { return !Retired() && PixelWidth() != 0; }
 
-    // ── Deletable_ ───────────────────────────────────────────────────────────
+    // ── Lifecycle_ ───────────────────────────────────────────────────────────
 
     bool DeleteConcrete() override
     {
@@ -497,13 +494,15 @@ public:
     // inside one work func.
     void RunDemo(ETCS::Entity* windowEntity, uint32_t frameCount)
     {
-        Window_* win = static_cast<Window_*>(
-            windowEntity->getInterfacePointer(ETCS::Buffer("Window")));
-        if (!win) { ETCS_LOG("CanvasSurface", "RunDemo: parent has no Window interface pointer."); return; }
+        // The window is pumped through its own verb, and whether it is still
+        // up is its skin (ontology/Gate.h).
+        if (!windowEntity || !windowEntity->getInterfacePointer(ETCS::Buffer("Gate")))
+        { ETCS_LOG("CanvasSurface", "RunDemo: parent has no skin to ask whether it is open."); return; }
 
-        for (uint32_t i = 0; i < frameCount && !win->ShouldClose(); ++i)
+        for (uint32_t i = 0; i < frameCount && render_gate_open(windowEntity); ++i)
         {
-            win->PollEvents();
+            ETCS::Buffer none;
+            render_call(windowEntity, "PollEvents", none);
             ClearConcrete(0.05f, 0.05f, 0.08f, 1.0f);
             DrawRectConcrete(40, 40, 200, 120, 0.85f, 0.2f, 0.2f, 1.0f);
             DrawRectConcrete(260, 160, 150, 150, 0.2f, 0.7f, 0.3f, 1.0f);
@@ -517,8 +516,11 @@ private:
     // case; a real change loses the frame in progress, which is what a resize is.
     void PollResize()
     {
-        if (!m_parentResizable) return;
-        const WindowSize want = m_parentResizable->GetSize();
+        ETCS::Entity* window = render_any_entity(m_window);
+        ETCS::LifetimeHold hold(window);
+        if (!window || !hold) return;
+        WindowSize want{0, 0};
+        if (!render_size_of(window, want)) return;
         if (want.width == 0 || want.height == 0) return;
         if (want.width == PixelWidth() && want.height == PixelHeight()) return;
 
@@ -565,7 +567,9 @@ private:
     }
 
     CanvasInstance* m_instance        = nullptr;
-    Resizable_*     m_parentResizable = nullptr;
+    // The window this surface is bound to, by RID: it is another provider's
+    // node and can go away first. Zero once a script sized the surface itself.
+    ETCS::RID       m_window          = 0;
     /*
      * The canvas element this surface presents to. Defaults to "canvas" because
      * that is the id emscripten's own machinery assumes and the id every page in

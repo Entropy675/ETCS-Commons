@@ -7,4 +7,4 @@ ETCS_MODULE_EXPORT_MAIN(LayoutProvider, "Layout")
 
 ETCS_TAG_BLOCK_BASIC(Layout,
     Create, AddBox, SetDirection, SetPadding, SetGap,
-    Solve, FollowResize, Report, Delete)
+    Solve, FollowResize, PollResize, Report, Delete)

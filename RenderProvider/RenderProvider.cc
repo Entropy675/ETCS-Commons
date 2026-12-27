@@ -30,7 +30,7 @@ ETCS_TAG_BLOCK_HYBRID(Surface,
     (ProduceFrames, ConsumeFrames))
 
 // An offscreen CPU-backed surface -- a layer. Same drawing verbs, no
-// Present (it has nowhere to present to, see ontology/Presentable.h), and
+// Present (it has nowhere to present to, see RenderProvider/Contracts.h), and
 // its bytes are reachable as Pixels_ by anything holding its RID.
 ETCS_TAG_BLOCK_BASIC(ImageSurface,
     Create, Clear, DrawRect, Blit, Delete)
@@ -48,9 +48,12 @@ ETCS_TAG_BLOCK_BASIC(PolygonDrawable2D,
 // it when nothing beneath it changed costs that one blit and no subtree walk
 // at all -- see CompositeDrawable2D.h on how Pixels_'s own dirty flag ends up
 // serving both this and the device upload, in sequence.
-ETCS_TAG_BLOCK_BASIC(CompositeDrawable2D,
-    Create, SetPosition, SetOrder, SetBackground, SetRetain, SetHidden, MoveTo, ResizeTo,
-    Draw, Clear, DrawRect, Blit, Delete)
+// HYBRID for ConsumePixels: the consumer end of a stream of rectangles, which
+// is how a picture made in another provider arrives.
+ETCS_TAG_BLOCK_HYBRID(CompositeDrawable2D,
+    (Create, SetPosition, SetOrder, SetBackground, SetRetain, SetHidden, MoveTo, ResizeTo,
+     Draw, Clear, DrawRect, Blit, Delete),
+    (ConsumePixels))
 
 // The 3D scene node: a box, self-similar with its children, which projects its
 // whole subtree into a camera against one depth buffer. HYBRID because of the

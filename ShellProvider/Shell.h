@@ -4,7 +4,10 @@
 #include "../../core_defs.h"
 #include "../../ontology.h"
 
+#include <atomic>
+#include <mutex>
 #include <string>
+#include <vector>
 
 /*
  * THE FORK IS THE TERMINAL, AND NOTHING ELSE IS FORKED.
@@ -38,13 +41,18 @@
 #endif
 
 // ---------------------------------------------------------------------------
-// Shell — an ETCS control thread you can hand scripts to.
+// Shell — the type you hand ETCS scripts to.
 //
-// [Thread + Lifecycle]. Thread is the whole point: a shell IS an
-// actor, not a thing that owns one. It holds signal authority, carries a
-// closure, and is the only kind of entity that can produce another control
-// thread -- which is why Detach lives on IWireThread and why a shell is the one
-// non-detached Thread in a running system (ontology/Thread.h).
+// [Gate + Lifecycle]. A control thread is a script's execution, and that is
+// core's: its signals, the members it detaches and their joining are the
+// executor's (core/CommandExecutor.h, core/SignalContext.h). What a Shell adds
+// is WHERE an execution stands -- anchored on this entity, inside a closure
+// whose outer edge this shell holds -- so a raise from inside a script it is
+// running ends that script and leaves the shell up for the next one.
+//
+// Its skin closes one way. Halt is the Gate's Close: a halted shell takes no
+// more work and does not open again, the same one-way shape as Release and
+// Delete.
 //
 // WHY THIS IS A PROVIDER TYPE AND NOT CORE. CommandExecutor stays exactly where
 // it is: it defines how an ETCS command executes, which is a property of the
@@ -56,22 +64,19 @@
 //
 // The terminal itself is the platform header selected above, and is deliberately
 // NOT a member of this type. A Shell's actions are the run layer -- give it a
-// script, ask it to detach one -- while reading a keystroke is not a causal
-// claim about anything and has no receiver worth naming. So the terminal is
-// four function pointers this module publishes at registration, and this type
-// is what a script names.
+// script -- while reading a keystroke is not a causal claim about anything and
+// has no receiver worth naming. So the terminal is four function pointers this
+// module publishes at registration, and this type is what a script names.
 //
 // So the split is: the command execution layer is core, the command RUN layer
 // is a type. `Shell` is the contract name (Contract_ShellProvider.h) and every
 // OS implementation unifies under it, which is what lets a script say
 // `spawn ShellProvider::Shell sh` and mean the same thing everywhere.
 //
-// A ROOT SPAWNS A SHELL, and that is the only way a non-detached Thread comes
-// into existence. Everything the shell runs, and every child it detaches, hangs
-// off it -- so the script history of a session is a SUBTREE rather than a list,
-// which is what makes it reachable by a merkle walk later.
+// A ROOT SPAWNS A SHELL. What a script run here spawns is anchored on this
+// shell; what it detaches is the executor's, each job on a Root of its own.
 // ---------------------------------------------------------------------------
-class Shell : public ThreadBase<Shell>,
+class Shell : public GateBase<Shell>,
                    public LifecycleBase<Shell>
 {
 public:
@@ -80,30 +85,122 @@ public:
     Shell()  = default;
     ~Shell() = default;
 
-    // ── Thread_ dispatch ──────────────────────────────────────────────────
+    // ── Gate_: a skin that closes one way ─────────────────────────────────
 
-    ETCS::Buffer ScriptConcrete() override { return m_script; }
+    bool OpenConcrete(const ETCS::Buffer&) override { return !Halted(); }
+    bool CloseConcrete() override { Halt(); return true; }
+    bool IsOpenConcrete() const override { return !Halted(); }
 
     /*
-     * A detached script is a child SHELL, because a detached script is a
-     * control thread and a control thread is what this type is. There is no
-     * separate "detached executor" kind -- that distinction was an artifact of
-     * the executor keeping its own registry, and the registry was the entity
-     * graph written out by hand.
+     * Stop taking work. True if THIS call placed the request, false if one
+     * was already standing.
      *
-     * The child is a child ENTITY, so "which jobs did this shell start" is the
-     * typed-child list and needs nothing beside it. It inherits a COPY of this
-     * shell's closure (ThreadBase::Bind), which is what lets it carry its
-     * inputs into a lifetime that outlives the line that launched it.
-     *
-     * The Halted guard is ThreadBase's, not repeated here.
+     * The atomic is the latch and what Halted() reads; the "halted" tag is the
+     * record of it on the state surface, written on the one winning
+     * transition. The tag write emits an ordered event and blocks on it, so
+     * from an ordering thread or inside a lifetime hold it is skipped and the
+     * mark is made directly: Release reaches this from exactly there.
      */
-    uint64_t DetachConcrete(const ETCS::Buffer& script)
+    bool Halt()
     {
+        if (m_halted.exchange(true, std::memory_order_acq_rel)) return false;
+        if (!ETCS::EventNode::on_ordering_thread && ETCS::lifetime_hold_depth == 0)
+            this->addTag(ETCS::Buffer("halted"));
+        else
+            ETCS::Entity::markStateChange(this, this->getRID());
+        return true;
+    }
+
+    bool Halted() const { return m_halted.load(std::memory_order_acquire); }
+
+    // ── The closure this shell runs scripts in ────────────────────────────
+
+    /*
+     * This shell's signal authority: three flags and the context that names
+     * them, marked as a closure's outer edge (SignalContext::closure_root) and
+     * parented to the process root.
+     *
+     * ONE BLOCK FROM THE ROOT ARENA, NEVER FREED, and that is what the mark
+     * owes (core/SignalContext.h). A script this shell runs is handed this
+     * context's ADDRESS, and a job that script detaches parents its own chain
+     * to it and can run on after the script has returned. A copy on RunScript's
+     * stack would be a read of a dead frame from that job's next signal check;
+     * a member of this entity would be zeroed by a reclaim and handed to the
+     * next Shell, which is not a crash but one shell's stop reaching another's
+     * jobs. The root arena is released only when the module unloads, which
+     * cannot happen while anything still holds its lifetime token.
+     *
+     * A boundary bounds who a raise REACHES, not who hears one: reads still
+     * cross it upward, so a real SIGTERM stops everything inside.
+     */
+    ETCS::SignalContext& Signals()
+    {
+        if (Authority* a = m_authority.load(std::memory_order_acquire)) return a->sig;
+        Authority* fresh = ETCS::MemoryArena::getInstance().allocate<Authority>();
+        fresh->sig.tag          = ETCS::Buffer("shell");
+        fresh->sig.interrupt    = &fresh->interrupt;
+        fresh->sig.terminate    = &fresh->terminate;
+        fresh->sig.user1        = &fresh->user1;
+        fresh->sig.closure_root = true;
+        fresh->sig.setParent(&ETCS::RootSignalContext());
+        Authority* expected = nullptr;
+        if (m_authority.compare_exchange_strong(expected, fresh, std::memory_order_acq_rel))
+            return fresh->sig;
+        return expected->sig;   // lost the race; ours is arena-owned and simply unused
+    }
+
+    /*
+     * A name bound to a copy of its data, carried onto every child this shell
+     * makes (Detach, below).
+     *
+     * BY VALUE: a pointer into the scope that bound it is a read of dead stack
+     * by the time anything later looks. Refuses rather than truncates when the
+     * data does not fit a Buffer -- a silently shortened value is a script that
+     * half-works with nothing to say why.
+     */
+    bool Bind(const ETCS::Buffer& name, const char* data, size_t len)
+    {
+        if (!data || len >= ETCS::Buffer::bufsize) return false;
+        std::lock_guard<std::mutex> lock(m_closureMutex);
+        for (auto& e : m_closure)
+            if (e.name == name) { e.data = ETCS::Buffer(data); return true; }
+        m_closure.push_back(Binding{name, ETCS::Buffer(data)});
+        return true;
+    }
+
+    bool Lookup(const ETCS::Buffer& name, ETCS::Buffer& out) const
+    {
+        std::lock_guard<std::mutex> lock(m_closureMutex);
+        for (const auto& e : m_closure)
+            if (e.name == name) { out = e.data; return true; }
+        return false;
+    }
+
+    size_t ClosureSize() const
+    {
+        std::lock_guard<std::mutex> lock(m_closureMutex);
+        return m_closure.size();
+    }
+
+    /*
+     * Make a CHILD shell named for a script, carrying a copy of this shell's
+     * bindings. Returns its RID, or 0 from a halted shell, which makes
+     * nothing into a teardown.
+     *
+     * It starts nothing. Running a script alongside is the language's
+     * `detach`, and that is the executor's from start to join.
+     */
+    uint64_t Detach(const ETCS::Buffer& script)
+    {
+        if (Halted()) return 0;
         Shell* child = this->addTag<Shell>();
         if (!child) return 0;
         child->m_script = script;
-        this->InheritClosureTo(*child);
+        {
+            std::lock_guard<std::mutex> lock(m_closureMutex);
+            std::lock_guard<std::mutex> clock(child->m_closureMutex);
+            child->m_closure = m_closure;
+        }
         return child->getRID();
     }
 
@@ -145,7 +242,8 @@ public:
         if (this->Halted()) return false;
         m_script = ETCS::Buffer(path.c_str());
 
-        ETCS::SignalContext sig = this->Signals();
+        // By address, not a copy: see Signals() on why it has to be stable.
+        ETCS::SignalContext& sig = this->Signals();
         ETCS::ExecutionContext ctx(this, &sig);
         ctx.is_root = true;
 
@@ -159,8 +257,8 @@ public:
         /*
  * THE SHELL DROPS THE CLOSURE. IT DOES NOT EXIT.
  *
- * A Thread's context is a closure boundary (SignalContext::closure_root), so a
- * raise from inside a script this shell is running -- a window closing, a
+ * This shell's context is a closure boundary (SignalContext::closure_root), so
+ * a raise from inside a script this shell is running -- a window closing, a
  * `signal` at the prompt -- lands on THESE flags rather than on g_sig_int. The
  * boundary is what makes that raise mean "end this script", and this is what
  * ending it does: delete what it created, then stand the shell back up.
@@ -243,9 +341,8 @@ public:
     // ── Lifecycle_ ────────────────────────────────────────────────────────
 
     /*
-     * Stop before anything is taken away. A shell owns a control thread, so the
-     * arena's retire path asks it to halt (etcs_retire_entity, core/Entity.h)
-     * and this is where it comes to rest: no more detaching, no more running.
+     * Close the skin before anything is taken away: no more children made, no
+     * more scripts run.
      */
     void ReleaseConcrete()
     {
@@ -260,6 +357,20 @@ public:
     }
 
 private:
+    struct Authority
+    {
+        ETCS::SignalFlag    interrupt{0};
+        ETCS::SignalFlag    terminate{0};
+        ETCS::SignalFlag    user1{0};
+        ETCS::SignalContext sig;
+    };
+    struct Binding { ETCS::Buffer name; ETCS::Buffer data; };
+
+    std::atomic<bool>       m_halted{false};
+    std::atomic<Authority*> m_authority{nullptr};
+    mutable std::mutex      m_closureMutex;
+    std::vector<Binding>    m_closure;
+
     ETCS::Buffer m_script{""};
     int          m_last_status = 0;
     uint64_t     m_last_spawn  = 0;

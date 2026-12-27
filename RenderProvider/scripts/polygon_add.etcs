@@ -13,7 +13,7 @@
 # own Root under it), and an injection argument called `root` is refused before
 # the script starts. Worth knowing before you name a parameter after the thing
 # it obviously is.
-requires scene [Drawable2D]
+requires scene [Drawable]
 requires view [Surface]
 
 scene.spawn(RenderProvider::PolygonDrawable2D star)

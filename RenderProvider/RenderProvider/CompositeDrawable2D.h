@@ -3,6 +3,7 @@
 
 #include "../../../core_defs.h"
 #include "../../../ontology.h"
+#include "Contracts.h"
 
 #include <algorithm>
 #include <atomic>
@@ -24,7 +25,7 @@
 // only a node that owns pixels can hold the merged result.
 //
 // A MERGE POINT, NOT A NEW MECHANISM. This is a leaf claiming four families
-// that already existed -- Drawable2D, Pixels, Clippable, Deletable -- and it
+// that already existed -- Drawable2D, Pixels, Clippable, Lifecycle -- and it
 // is the natural grouping because the tree already says which regions move
 // together. A node's children are exactly the things whose coordinates are
 // relative to it, so they are exactly the things that can be flattened into
@@ -71,9 +72,9 @@
 // otherwise would be the one dishonest thing this file could do.
 // ---------------------------------------------------------------------------
 class CompositeDrawable2D : public Drawable2DBase<CompositeDrawable2D>,
-                            public PixelsBase<CompositeDrawable2D>,
+                            public Pixels_,
                             public ClippableBase<CompositeDrawable2D>,
-                            public DeletableBase<CompositeDrawable2D>
+                            public LifecycleBase<CompositeDrawable2D>
 {
 public:
     WIRE_TYPE_IDENTITY(CompositeDrawable2D);
@@ -81,7 +82,7 @@ public:
     // --- Orderable_ (required by Surface, which Drawable refines) ---
     int32_t m_order = 0;
     bool operator<(const CompositeDrawable2D& o) const { return m_order < o.m_order; }
-    int32_t Order() override { return m_order; }
+    int32_t Order() const override { return m_order; }
 
     CompositeDrawable2D()  = default;
     ~CompositeDrawable2D() = default;
@@ -96,6 +97,7 @@ public:
         m_w = w;
         m_h = h;
         Allocate(w, h);       // idempotent for an unchanged size (Pixels_)
+        stateGeometry();      // the View says where this stands and how big it is
         // Watch my own subtree: the recompose gate in DrawInto is this
         // subscription being read. See the header comment.
         this->ObserveSelf();
@@ -107,11 +109,11 @@ public:
     // stale (up), and every child's coordinates are stated relative to a frame
     // that just shifted (down). Only the first used to be made.
     void SetPosition(int32_t x, int32_t y)
-    { m_x = x; m_y = y; etcs_mark_observed(this); MarkObservedBelow(); }
+    { m_x = x; m_y = y; stateGeometry(); etcs_mark_observed(this); MarkObservedBelow(); }
     void SetOrder(int32_t z)               { m_order = z; Reorder(); etcs_mark_observed(this); }
 
     /*
-     * The two family verbs (ontology/Drawable2D.h, ontology/Resizable.h), so
+     * The two family verbs (RenderProvider/Contracts.h, RenderProvider/Contracts.h), so
      * a layout solver can place and size this without knowing what it is.
      *
      * ── THEY STAGE. THEY DO NOT APPLY. ───────────────────────────────────
@@ -248,8 +250,7 @@ public:
                       uint32_t w, uint32_t h, float opacity) override
     {
         if (!source) return;
-        Pixels_* px = static_cast<Pixels_*>(
-            source->getInterfacePointer(ETCS::Buffer("Pixels")));
+        Pixels_* px = render_as<Pixels_>(source);
         if (!px)
         {
             ETCS_LOG("CompositeDrawable2D", "Blit source RID:" << source->getRID()
@@ -287,7 +288,7 @@ public:
         // a child moved, a colour was set, a node was spawned. Animating
         // covers what a flag structurally cannot: a node that changes DURING
         // the walk, whose mark this frame's own upload then consumes (see
-        // ontology/Drawable.h). Asking costs one virtual call per child on a
+        // Drawn_::Animating). Asking costs one virtual call per child on a
         // settled tree and is what lets a moving one schedule its own next
         // frame.
         if (TakeObserved(getRID()) || anyChildAnimating())
@@ -320,7 +321,6 @@ public:
  */
         const uint64_t dst_rid = dst->getRID();
         this->Observe(dst_rid);
-        (void)TakeObserved(dst_rid);   // spent: the frame below is that answer
 
         const Point2D base = parentAbsoluteOrigin();
 
@@ -333,19 +333,22 @@ public:
  * family verb and reads the live raster -- the old behaviour, and the only one
  * available there.
  */
-        if (Pixels_* dpx = static_cast<Pixels_*>(
-                dst->getInterfacePointer(ETCS::Buffer("Pixels"))))
+        if (Pixels_* dpx = render_as<Pixels_>(dst))
         {
             std::lock_guard<std::mutex> g(m_front_mtx);
             if (m_front.empty()) publishLocked();   // first sight of this node
             if (!m_front.empty() && m_front_w && m_front_h)
             {
+                (void)TakeObserved(dst_rid);   // spent: the composite below is that answer
                 render_composite_raw(*dpx, m_front.data(), m_front_w, m_front_h,
                                      base.x + m_x, base.y + m_y, 1.0f);
                 etcs_mark_observed(dpx);
                 return;
             }
         }
+        // A device destination's edge is left for it to take: its Blit uploads
+        // only when its own TakeObserved says this raster changed. Taken here
+        // first, the device would keep showing the first frame it was given.
         dst->Blit(this, base.x + m_x, base.y + m_y, m_w, m_h, 1.0f);
     }
 
@@ -379,7 +382,7 @@ public:
 
         /*
          * SNAPSHOT WHEN THE SEQUENCE IS OVER, which is what a batch says and a
-         * mark does not. Pixels_ marks on every raster op (ontology/Pixels.h), so
+         * mark does not. Pixels_ marks on every raster op (RenderProvider/Contracts.h), so
          * a writer that clears a view and blits two layers into it marks three
          * times for one picture: copying on each is two copies of a half-built
          * frame, and copying on only the FIRST -- which a naive "once per frame"
@@ -396,7 +399,7 @@ public:
             publish();
     }
 
-    // ── Resizable_ / Deletable_ ──────────────────────────────────────────
+    // ── Resizable_ / Lifecycle_ ──────────────────────────────────────────
 
     WindowSize GetSizeConcrete() override { return WindowSize{ m_w, m_h }; }
 
@@ -478,7 +481,7 @@ private:
         }
 
         m_x = nx; m_y = ny;
-        if (nw == m_w && nh == m_h) return;
+        if (nw == m_w && nh == m_h) { stateGeometry(); return; }
 
         std::vector<uint8_t> old;
         const uint32_t ow = m_w;
@@ -493,6 +496,7 @@ private:
         m_w = nw;
         m_h = nh;
         Allocate(m_w, m_h);
+        stateGeometry();
 
         if (!old.empty())
         {
@@ -566,9 +570,7 @@ private:
 
         PushClip(0, 0, m_w, m_h);
 
-        std::vector<Drawable_*> ordered;
-        collectDrawableChildren(ordered);
-        for (Drawable_* child : ordered) child->DrawInto(this);
+        drawChildren(this);
 
         PopClip();
 
@@ -590,10 +592,10 @@ private:
         Point2D acc{0, 0};
         for (ETCS::Entity* node = getParent(); node; node = node->getParent())
         {
-            void* d2 = node->getInterfacePointer(ETCS::Buffer("Drawable2D"));
+            Drawable2D_* d2 = render_as<Drawable2D_>(node);
             if (!d2) break;
-            if (node->getInterfacePointer(ETCS::Buffer("Raster"))) break;  // origin
-            const Rect2D pb = static_cast<Drawable2D_*>(d2)->Bounds();
+            if (render_as<Raster_>(node)) break;  // origin
+            const Rect2D pb = d2->Bounds();
             acc.x += pb.x;
             acc.y += pb.y;
         }

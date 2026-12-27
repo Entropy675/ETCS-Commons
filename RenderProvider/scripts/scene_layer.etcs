@@ -16,7 +16,7 @@
 # receiving half of that: it states what this script must be handed, and the
 # family it must belong to, and is checked before line one runs.
 requires view     [Surface]
-requires backdrop [Pixels]
+requires backdrop [View]
 
 # A new layer, spawned into the live runtime.
 spawn RenderProvider::ImageSurface note

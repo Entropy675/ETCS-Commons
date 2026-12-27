@@ -12,7 +12,9 @@
 
 #define PLATFORM_SETUP_CERTS "/etc/ssl/certs/ca-certificates.crt"
     
-class MbedTLSContext : public ParserBase<MbedTLSContext>
+// A client TLS session over one link. [Ephemeral]: Reset frees the session and
+// starts a new one, and Idle is the first state. Parse is its own verb.
+class MbedTLSContext : public EphemeralBase<MbedTLSContext>
 {
     WIRE_TYPE_IDENTITY(MbedTLSContext);
 
@@ -175,7 +177,7 @@ public:
         return true;
     }
 
-    void ParseConcrete(ETCS::MirrorBuffer& io, ETCS::SignalContext ctx) override
+    void Parse(ETCS::MirrorBuffer& io, ETCS::SignalContext ctx)
     {
         io_  = &io;
         ctx_ = ctx;
