@@ -1,0 +1,30 @@
+#!/usr/bin/env etcs
+# Eight meshes for the round boxes karts are made of (kart_looks.etcs): each is
+# filled as one size of box, and shared by every part that is it.
+#   run kart_look_meshes.etcs world=<Scene3D> battle=<KartBattle>
+requires world [Scene3D]
+requires battle [KartBattle]
+world.spawn(RenderProvider::Mesh m1)
+m1.Create()
+battle.AddPartShape(round @m1 1)
+world.spawn(RenderProvider::Mesh m2)
+m2.Create()
+battle.AddPartShape(round @m2 1)
+world.spawn(RenderProvider::Mesh m3)
+m3.Create()
+battle.AddPartShape(round @m3 1)
+world.spawn(RenderProvider::Mesh m4)
+m4.Create()
+battle.AddPartShape(round @m4 1)
+world.spawn(RenderProvider::Mesh m5)
+m5.Create()
+battle.AddPartShape(round @m5 1)
+world.spawn(RenderProvider::Mesh m6)
+m6.Create()
+battle.AddPartShape(round @m6 1)
+world.spawn(RenderProvider::Mesh m7)
+m7.Create()
+battle.AddPartShape(round @m7 1)
+world.spawn(RenderProvider::Mesh m8)
+m8.Create()
+battle.AddPartShape(round @m8 1)

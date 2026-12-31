@@ -108,7 +108,7 @@ canvas.Render()
 # SetBrush as well as the tool's own setters: PaintInput keeps the stroke
 # parameters it stamps with, so a tool changed underneath it would not be seen
 # until the next BindTool. Setting both is what makes the two agree at start.
-spawn PaintProvider::PaintInput input
+main.spawn(PaintProvider::PaintInput input)
 input.Create(@doc, @brush, @canvas)
 input.SetBrush(6.0, 0.10, 0.10, 0.12, 1.0)
 
@@ -117,6 +117,8 @@ input.SetBrush(6.0, 0.10, 0.10, 0.12, 1.0)
 # something has to present it. Without this the window comes up, strokes
 # accumulate into the layer, and the screen stays blank -- which reads as
 # "painting is broken" rather than as "nobody asked for a frame".
+# First, so the window is run by the thread that made it.
+detach WindowProvider/scripts/window_run.etcs window=main
 detach RenderProvider/scripts/render_frames.etcs view=view
 
 # What Paint shows, to the sheet.
@@ -129,7 +131,7 @@ detach paint_feed.etcs feed=feed into=sheet
 # pointer positions.
 detach paint_pointer.etcs window=main input=input
 
-# The pump AND the press channel. Returns when the window closes.
+# The press channel. Returns when the window closes.
 main.ProduceEvents() -> input.ConsumeInput()
 
 # The cross was pressed. Close acknowledges it, then the session's entities go

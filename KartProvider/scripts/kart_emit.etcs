@@ -1,0 +1,8 @@
+#!/usr/bin/env etcs
+#IMPORT ACE_ROOT/modules
+
+# A GUEST'S SEAT IN THE HOST'S BATTLE: its words, for as long as this runs.
+#   detach KartProvider/scripts/kart_emit.etcs battle=<KartBattle> far=<the host's battle>
+requires battle [KartBattle]
+requires far
+battle.Emit() -> far.Take()

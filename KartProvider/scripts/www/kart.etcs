@@ -1,0 +1,66 @@
+#!/usr/bin/env etcs
+#IMPORT ACE_ROOT/modules
+
+# KART, IN A BROWSER: a battle of your own in every arena, driving alone
+# until somebody else is in it. The page's buttons and the terminal under it
+# reach the battle by its name: battle.Scores(), battle.Status(),
+# battle.Configure(random 120), battle.StartRound().
+
+spawn RenderProvider::Instance gpu
+gpu.Create()
+
+# no main.Run: the browser's loop is the page's
+spawn WindowProvider::Window main
+main.Create(1024, 768, ETCS kart)
+main.spawn(RenderProvider::Surface view)
+view.Create(@gpu)
+view.Clear(0.02, 0.02, 0.03, 1.0)
+
+# The ring, until the last lines hand the view what this page shows. The page
+# draws the same ring as a picture while all of this downloads (loading.gif).
+spawn RenderProvider::Throbber throb
+throb.Create(96)
+throb.SetPosition(464, 336)
+view.Compose(@throb)
+detach RenderProvider/scripts/render_frames.etcs view=view
+
+# The eye is the camera, and a Device under it is the whole of asking for the
+# GPU to draw what it sees. Without one the scene is drawn on the processor, and
+# the counter says which (%d).
+spawn RenderProvider::Camera3D eye
+eye.Create(1024, 768)
+eye.SetBackground(0.45, 0.62, 0.85, 1.0)
+eye.spawn(RenderProvider::Device dev)
+dev.Create(@gpu)
+
+spawn RenderProvider::Scene3D world
+world.Create(1.0, 1.0, 1.0)
+world.SetVisible(0)
+eye.SetScene(@world)
+
+# The screen is the eye's canvas: what the eye sees, with the labels and menus
+# over it. The view shows it with nothing between them.
+spawn RenderProvider::CompositeDrawable2D screen
+screen.Create(1024, 768)
+screen.SetSubject(@eye)
+
+spawn KartProvider::KartBattle battle
+battle.Create()
+run KartProvider/scripts/kart_arena.etcs anchor=world battle=battle
+# The screen is the whole canvas, and the labels keep to its corners.
+spawn LayoutProvider::Layout hud
+hud.Create(1024, 768)
+hud.AddBox(@screen, 0, 1, 0.0, 1, 0.0)
+run KartProvider/scripts/kart_play.etcs battle=battle eye=eye screen=screen view=view hud=hud
+hud.Solve()
+battle.Practice(driver)
+
+# With others: the page's own button names this and whom it joins, and runs
+# kart_host.etcs or kart_join.etcs (session.js).
+spawn NetworkProvider::Session session
+detach KartProvider/scripts/kart_lobbies.etcs battle=battle session=session
+
+detach KartProvider/scripts/kart_frames.etcs view=view battle=battle
+detach KartProvider/scripts/kart_pointer.etcs window=main battle=battle
+detach KartProvider/scripts/kart_keys.etcs window=main battle=battle
+view.Compose(@screen)

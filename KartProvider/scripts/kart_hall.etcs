@@ -1,0 +1,12 @@
+#!/usr/bin/env etcs
+#IMPORT ACE_ROOT/modules
+
+# HOW FULL A HOSTED BATTLE IS, in the hall that lists it, for as long as it is
+# hosted. Then the link to the hall is closed, and the hall forgets the name with it.
+#   detach KartProvider/scripts/kart_hall.etcs battle=<KartBattle> session=<Session> hall=<Lobby> hall_peer=<the Peer it is reached by>
+requires battle [KartBattle]
+requires session [Session]
+requires hall [Lobby]
+requires hall_peer [Peer]
+battle.TellHall(@hall @session)
+hall_peer.Close()

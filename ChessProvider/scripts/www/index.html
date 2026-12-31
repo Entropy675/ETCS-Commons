@@ -1,0 +1,90 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<link rel="icon" type="image/svg+xml" href="/favicon/favicon.svg">
+<link rel="apple-touch-icon" href="/favicon/apple-touch-icon.png">
+<link rel="manifest" href="/favicon/site.webmanifest">
+<title>ACE Chess</title>
+<link rel="stylesheet" href="stage.css">
+<style>
+  /* This window's shape (chess.etcs), where stage.css has the games' 4 by 3. */
+  canvas#canvas { aspect-ratio:1408 / 1024; background-size:6.82% auto; }
+  #stage:is(:fullscreen, :-webkit-full-screen, .etcs-pseudo-full) canvas#canvas {
+    width:min(100vw, calc(var(--etcs-vvh, 100vh) * 1408 / 1024)) !important;
+  }
+  #layout { grid-template-rows:auto minmax(0, 1fr) auto; }
+  #say { display:flex; padding:0 .75rem; }
+  #say input { flex:1; min-width:0; padding:4px 8px; color:var(--fg); background:var(--panel); border:1px solid var(--line); border-radius:4px; font:inherit; font-size:12px; }
+  /* The chat's window, beside the board: the lines the board writes, and the line typed into it at its foot. */
+  #chat-frame { display:none; position:absolute; border:1px solid rgba(100,0,228,.7); border-radius:6px; pointer-events:none; }
+  /* Under the board it stops short of the corner button. */
+  #say:not(.in) { padding-right:5.5rem; }
+  #say.in { position:absolute; z-index:5; padding:0; }
+  #stage.chat-inside #chat-frame { display:block; }
+</style>
+</head>
+<body>
+<div id="layout">
+  <header>
+    <a class="brand" href="/">ACE CHESS</a>
+    <button id="fsbtn" type="button" title="fill the screen">expand</button>
+    <form id="with"></form>
+  </header>
+  <div id="stage"><canvas id="canvas" width="1408" height="1024" oncontextmenu="return false"></canvas></div>
+  <form id="say"><input autocomplete="off" maxlength="80" placeholder="say something, enter to send" aria-label="say something"></form>
+</div>
+<script src="stage_fullscreen.js"></script>
+<script>EtcsStageFullscreen({ stage: document.getElementById('stage'), button: document.getElementById('fsbtn') });</script>
+<script>
+  // Where the typing line sits: at the foot of the chat's window on the canvas (chess_play.etcs
+  // puts that window right of the board), and under the canvas when it is drawn too small to type in.
+  (function () {
+    const stage = document.getElementById('stage'), canvas = document.getElementById('canvas');
+    const form = document.getElementById('say'), frame = document.createElement('div');
+    frame.id = 'chat-frame';
+    stage.appendChild(frame);
+    function at(el, x, y, w, h, c, s, k) {
+      el.style.left = (c.left - s.left + x * k) + 'px';
+      el.style.top = (c.top - s.top + y * k) + 'px';
+      el.style.width = (w * k) + 'px';
+      if (h) el.style.height = (h * k) + 'px';
+    }
+    function place() {
+      const c = canvas.getBoundingClientRect(), s = stage.getBoundingClientRect(), k = c.width / 1408;
+      const inside = k >= 0.6, typing = document.activeElement === form.firstElementChild;
+      stage.classList.toggle('chat-inside', inside);
+      if (inside && form.parentNode !== stage) stage.appendChild(form);
+      if (!inside && form.parentNode === stage) stage.parentNode.insertBefore(form, stage.nextSibling);
+      form.classList.toggle('in', inside);
+      if (inside) {
+        at(frame, 1032, 416, 368, 600, c, s, k);
+        at(form, 1040, 968, 352, 0, c, s, k);
+      } else form.style.left = form.style.top = form.style.width = '';
+      if (typing) form.firstElementChild.focus();
+    }
+    new ResizeObserver(place).observe(canvas);
+    new ResizeObserver(place).observe(stage);
+    document.addEventListener('etcs-fullscreen', function () { requestAnimationFrame(place); });
+  })();
+</script>
+<script>
+  // What is typed is an act like any other: game.Act(say ...).
+  (function () {
+    const form = document.getElementById('say'), line = form.firstElementChild;
+    form.onsubmit = function (ev) {
+      ev.preventDefault();
+      const words = line.value.trim();
+      if (words && window.Module && Module.ccall
+          && Module.ccall('etcs_web_call', 'number', ['string', 'string', 'string'], ['game', 'Act', 'say ' + words]) === 1) line.value = '';
+    };
+    // The runtime's window listens on the whole page before the form does.
+    for (const what of ['keydown', 'keypress', 'keyup'])
+      window.addEventListener(what, function (ev) { if (form.contains(ev.target)) ev.stopImmediatePropagation(); }, true);
+  })();
+</script>
+<script src="session.js" data-game="game" data-host="ChessProvider/scripts/chess_host.etcs" data-join="ChessProvider/scripts/chess_join.etcs"></script>
+<script src="/shell/terminal.js" data-run="chess.etcs" data-holds="32"></script>
+</body>
+</html>

@@ -1,0 +1,8 @@
+#!/usr/bin/env etcs
+# The key edge. E arms a power; Tab holds up the board; the host's Enter starts a
+# round, Esc ends one.
+# Detached: a stream edge blocks the thread that states it.
+#   detach KartProvider/scripts/kart_keys.etcs window=main battle=battle
+requires window [Window]
+requires battle [KartBattle]
+window.ProduceEvents() -> battle.ConsumeKeys()

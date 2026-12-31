@@ -1,0 +1,147 @@
+#!/usr/bin/env etcs
+# BOWL: a basin in a basin -- every wall banked, the banks meeting in the
+# corners with pads on them to send a kart round and kicking up sharply at the
+# rim, a ring road round the top,
+# and the whole middle sunk: down there a mound with a box on it, bumpers to
+# dodge behind, a ramp up each side and springs up to a deck in the air over
+# the mound.
+#   run kart_map_bowl.etcs battle=<KartBattle>
+# AddBlock <x> <z> <width> <depth> <height> <yaw>; AddRamp <x> <z> <yaw> <width>
+# <up> <flat> <down> <height>; AddHill <x> <z> <radius> <height>; AddPad <x> <z>
+# <yaw>; AddSpring <x> <z>; AddDeck <x> <z> <width> <depth> <height>; AddPit <x>
+# <z> <width> <depth> <deep>; AddPickupUp <x> <z>, a box on the deck over the
+# spot (KartArena.h). A ramp rises, and a pad pushes, toward its yaw (0 +z,
+# 90 +x, 180 -z, 270 -x); what is in a pit stands on its floor.
+requires battle [KartBattle]
+battle.AddMap(bowl)
+
+# The banks: up to the wall, each the whole wall long, so two meet in every
+# corner and the corner is ground like the rest -- a kart driven into one
+# rides up and rolls back, with nothing to wedge against. Each runs on INTO
+# the walls, to their outside (97), lip and ends alike: no strip of floor
+# between a bank and a wall, however slim the ride.
+battle.AddRamp(0.0, 85.5, 0.0, 194.0, 23.0, 0.0, 0.0, 2.4)
+battle.AddRamp(85.5, 0.0, 90.0, 194.0, 23.0, 0.0, 0.0, 2.4)
+battle.AddRamp(0.0, -85.5, 180.0, 194.0, 23.0, 0.0, 0.0, 2.4)
+battle.AddRamp(-85.5, 0.0, 270.0, 194.0, 23.0, 0.0, 0.0, 2.4)
+# The rim: on each bank, the last stretch kicks up at a half -- three and a
+# half times the bank's slope -- from 1.8 up, 3.6 at the karts' bound, under
+# the wall's top (4). Ridden fast it throws a kart up the wall; one thrown
+# past its top lands on the rim's scree, which slides it back in. Each runs on
+# into the wall as the bank does.
+battle.AddRamp(0.0, 92.4, 0.0, 194.0, 9.2, 0.0, 0.0, 4.6)
+battle.AddRamp(92.4, 0.0, 90.0, 194.0, 9.2, 0.0, 0.0, 4.6)
+battle.AddRamp(0.0, -92.4, 180.0, 194.0, 9.2, 0.0, 0.0, 4.6)
+battle.AddRamp(-92.4, 0.0, 270.0, 194.0, 9.2, 0.0, 0.0, 4.6)
+# On them, either side of every corner, a pad pointing away from it along its
+# bank: a kart that drifts up into a corner is sent round the bowl the way of
+# whichever it comes down on -- clockwise off one, the other way off the other. [Moved to 40 along the banks
+# 2026-12-08: the corner shells cover 60 now.]
+battle.AddPad(40.0, 84.0, 270.0)
+battle.AddPad(84.0, -40.0, 0.0)
+battle.AddPad(-40.0, -84.0, 90.0)
+battle.AddPad(-84.0, 40.0, 180.0)
+battle.AddPad(84.0, 40.0, 180.0)
+battle.AddPad(40.0, -84.0, 270.0)
+battle.AddPad(-84.0, -40.0, 0.0)
+battle.AddPad(-40.0, 84.0, 90.0)
+# The low ground: the middle, a hundred and two square, and a ramp out of it at
+# the middle of each side -- the way down into it too.
+battle.AddPit(0.0, 0.0, 102.0, 102.0, 2.5)
+battle.AddRamp(0.0, 41.25, 0.0, 15.0, 19.5, 0.0, 0.0, 2.5)
+battle.AddRamp(41.25, 0.0, 90.0, 15.0, 19.5, 0.0, 0.0, 2.5)
+battle.AddRamp(0.0, -41.25, 180.0, 15.0, 19.5, 0.0, 0.0, 2.5)
+battle.AddRamp(-41.25, 0.0, 270.0, 15.0, 19.5, 0.0, 0.0, 2.5)
+# Down there: the mound, a bumper before each ramp, springs between. Each bumper IS a ramp [his ask 2026-12-08: a
+# block with a ramp bounced a kart off its lip]: up from the mound's side, flat across where the block was [2.4],
+# then a sheer drop to the outer side -- 0.8, over the climb [0.35], so from outside it still blocks.
+battle.AddRamp(0.0, 20.6, 0.0, 8.0, 5.0, 2.4, 0.0, 0.8)
+battle.AddRamp(0.0, -20.6, 180.0, 8.0, 5.0, 2.4, 0.0, 0.8)
+battle.AddRamp(20.6, 0.0, 90.0, 8.0, 5.0, 2.4, 0.0, 0.8)
+battle.AddRamp(-20.6, 0.0, 270.0, 8.0, 5.0, 2.4, 0.0, 0.8)
+battle.AddHill(0.0, 0.0, 14.0, 2.1)
+battle.AddSpring(19.5, 19.5)
+battle.AddSpring(-19.5, 19.5)
+battle.AddSpring(19.5, -19.5)
+battle.AddSpring(-19.5, -19.5)
+# A deck over the mound, two and a half above the ring road: off a spring
+# at speed and onto it.
+battle.AddDeck(0.0, 0.0, 38.0, 38.0, 4.0)
+# ...thick down to the floor of its shell [his asks 2026-12-08], and raised with it so a kart fits under: the mound
+# peaks at -0.4 and a kart needs 1.5 [Headroom], so the underside is 1.5: top 4.0, 2.5 thick, the shell's base 1.6;
+# 38 across, the shell's own base [nothing of it over a gap], the springs at 19.5 just outside it.
+battle.SetDeckThick(2.5)
+
+# Pads round the ring road, pointing round it, and two springs on it [the corners are the shells' now].
+battle.AddPad(61.5, 27.0, 0.0)
+battle.AddPad(-27.0, 61.5, 270.0)
+battle.AddPad(-61.5, -27.0, 180.0)
+battle.AddPad(27.0, -61.5, 90.0)
+battle.AddSpring(61.5, -27.0)
+battle.AddSpring(-61.5, 27.0)
+
+battle.AddSpawn(0.0, -61.5)
+battle.AddSpawn(0.0, 61.5)
+battle.AddSpawn(61.5, 0.0)
+battle.AddSpawn(-61.5, 0.0)
+battle.AddSpawn(36.0, -36.0)
+battle.AddSpawn(-36.0, 36.0)
+battle.AddSpawn(36.0, 36.0)
+battle.AddSpawn(-36.0, -36.0)
+
+battle.AddPickup(0.0, 0.0)
+battle.AddPickupUp(0.0, 0.0)
+battle.AddPickup(0.0, 81.0)
+battle.AddPickup(0.0, -81.0)
+battle.AddPickup(81.0, 0.0)
+battle.AddPickup(-81.0, 0.0)
+battle.AddPickup(40.5, -18.0)
+battle.AddPickup(-40.5, 18.0)
+
+# ── shells (GeometryProvider::Seashell: a coiled tube; SetForm <pitch> <growth> <flat>) ──
+# At three scales, as on the desert: small ones scattered where the floor is open,
+# a mound or a spiral ramp where there is room for one, and past the rim a landmark.
+# The four corners, alike [his asks 2026-12-08: flat roads; then taller, wide at the base, narrowing to the top]:
+# the tube a road 10 wide at the mouth, 5 at the tip [b 5, growth 2], 2 thick [flat 0.2]; mouth on the ground, tip on
+# top [pitch under 0]; four turns, ~24 high; clear between coils [(|pitch| - 2 flat) x b]: 6 at the mouth, 3 at the top;
+# ~42 across at the base, ~21 at the top [a 16]. Sunk by the mouth's thickness [drop = 2 b flat] so the way on is a
+# smooth ramp from the floor.
+spawn GeometryProvider::Seashell bowl_ne
+bowl_ne.Create(16.0, 5.0, 4.0)
+bowl_ne.SetForm(-1.6, 2.0, 0.2)
+battle.AddShape(68.0, 68.0, 45.0, 2.0)
+bowl_ne.Facets() -> battle.TakeFacets()
+bowl_ne.Spheres() -> battle.TakeSpheres()
+spawn GeometryProvider::Seashell bowl_se
+bowl_se.Create(16.0, 5.0, 4.0)
+bowl_se.SetForm(-1.6, 2.0, 0.2)
+battle.AddShape(68.0, -68.0, 135.0, 2.0)
+bowl_se.Facets() -> battle.TakeFacets()
+bowl_se.Spheres() -> battle.TakeSpheres()
+spawn GeometryProvider::Seashell bowl_sw
+bowl_sw.Create(16.0, 5.0, 4.0)
+bowl_sw.SetForm(-1.6, 2.0, 0.2)
+battle.AddShape(-68.0, -68.0, 225.0, 2.0)
+bowl_sw.Facets() -> battle.TakeFacets()
+bowl_sw.Spheres() -> battle.TakeSpheres()
+spawn GeometryProvider::Seashell bowl_nw
+bowl_nw.Create(16.0, 5.0, 4.0)
+bowl_nw.SetForm(-1.6, 2.0, 0.2)
+battle.AddShape(-68.0, 68.0, 315.0, 2.0)
+bowl_nw.Facets() -> battle.TakeFacets()
+bowl_nw.Spheres() -> battle.TakeSpheres()
+# The middle [his asks]: a massive one standing on the gray deck [raised 1.5 with it 06:5x, so karts fit under].
+# the deck's top is 2.5, so drop -5 stands it on the deck, + the mouth's thickness [2 b flat = 2.4] sinks the mouth
+# level with it: drop -2.6. ~38 across at the base [over the 30 deck], five turns, ~34 high; clear 7.2 / 2.9.
+spawn GeometryProvider::Seashell bowl_mid
+bowl_mid.Create(13.0, 6.0, 5.0)
+bowl_mid.SetForm(-1.6, 2.5, 0.2)
+battle.AddShape(0.0, 0.0, 0.0, -4.1)
+bowl_mid.Facets() -> battle.TakeFacets()
+bowl_mid.Spheres() -> battle.TakeSpheres()
+# Past the rim: a conch, 73 across and 26 high.
+spawn GeometryProvider::Seashell bowl_far
+bowl_far.Create(30.0, 9.0, 2.5)
+bowl_far.SetForm(1.4, 4.2, 0.38)
+battle.AddScenery(0.0, 150.0, 0.0)
+bowl_far.Facets() -> battle.TakeFacets()

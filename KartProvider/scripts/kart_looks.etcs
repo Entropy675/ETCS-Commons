@@ -1,0 +1,60 @@
+#!/usr/bin/env etcs
+#IMPORT ACE_ROOT/modules
+# WHAT A KART IS MADE OF (KartBattle::dressLocked): the shapes a part may be
+# drawn as, each in the unit box with the share of it it fills (a part weighs
+# its fill of its box); how heavy each material is, as a share of the kart's own
+# density; the team colour, which a part painted it is drawn in its driver's
+# colour instead; and the materials the other colours are made with. All under
+# the world (a node names its mesh and its material by where it is).
+# The shapes are the modeller's (PaintProvider's paint_model_shapes.etcs), by
+# the same names, so a model drawn there is drawn the same here.
+#   run kart_looks.etcs world=<Scene3D> battle=<KartBattle>
+requires world [Scene3D]
+requires battle [KartBattle]
+
+world.spawn(RenderProvider::Mesh part_sphere)
+part_sphere.Create()
+part_sphere.Sphere(16)
+battle.AddPartShape(sphere @part_sphere 0.5236)
+world.spawn(RenderProvider::Mesh part_cylinder)
+part_cylinder.Create()
+part_cylinder.Cylinder(24)
+battle.AddPartShape(cylinder @part_cylinder 0.7854)
+world.spawn(RenderProvider::Mesh part_pyramid)
+run ../../RenderProvider/scripts/mesh_pyramid.etcs shape=part_pyramid
+battle.AddPartShape(pyramid @part_pyramid 0.3333)
+world.spawn(RenderProvider::Mesh part_wedge)
+run ../../RenderProvider/scripts/mesh_wedge.etcs shape=part_wedge
+battle.AddPartShape(wedge @part_wedge 0.5)
+# The hat (kart_hat_shape.etcs): a fifth of its box, a thin brim and a hollow crown. The
+# pickup wears it; a modeller's own build may, by the name.
+world.spawn(RenderProvider::Mesh part_hat)
+run kart_hat_shape.etcs shape=part_hat
+battle.AddPartShape(hat @part_hat 0.2)
+
+battle.AddMaterial(steel 3)
+battle.AddMaterial(alloy 1.5)
+battle.AddMaterial(plastic 0.8)
+battle.AddMaterial(wood 0.6)
+battle.AddMaterial(foam 0.2)
+battle.AddMaterial(rubber 0.5)
+
+# The modeller's red swatch (paint_model_bar.etcs).
+battle.LiveryKey(0.85, 0.18, 0.22)
+
+# Thirty-two colours at once, besides the drivers'.
+run kart_paints.etcs world=world battle=battle
+run kart_paints.etcs world=world battle=battle
+run kart_paints.etcs world=world battle=battle
+run kart_paints.etcs world=world battle=battle
+
+# Sixty-four sizes of round box at once. Last: whoever is driving already is
+# dressed in them.
+run kart_look_meshes.etcs world=world battle=battle
+run kart_look_meshes.etcs world=world battle=battle
+run kart_look_meshes.etcs world=world battle=battle
+run kart_look_meshes.etcs world=world battle=battle
+run kart_look_meshes.etcs world=world battle=battle
+run kart_look_meshes.etcs world=world battle=battle
+run kart_look_meshes.etcs world=world battle=battle
+run kart_look_meshes.etcs world=world battle=battle

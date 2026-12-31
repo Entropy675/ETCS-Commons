@@ -1,0 +1,13 @@
+#!/usr/bin/env etcs
+#IMPORT ACE_ROOT/modules
+
+# A GUEST'S STAY: its seat in the host's match for as long as it has one, and then
+# the links it came by closed, so it can come again.
+#   detach GolfProvider/scripts/golf_guest.etcs game=<GolfMatch> far=<the host's match> peer=<the link to the host> hall_peer=<the link to the hall>
+requires game [GolfMatch]
+requires far
+requires peer [Peer]
+requires hall_peer [Peer]
+run golf_emit.etcs game=game far=far
+peer.Close()
+hall_peer.Close()

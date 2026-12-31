@@ -1,0 +1,144 @@
+#!/usr/bin/env etcs
+# CROSSROADS: a cross of roads and a ring road between buildings of
+# different heights, a ramp up onto the roof of six of them -- and over the
+# whole north half, a roof: a deck above the buildings, a ramp up to it
+# from each end of the north ring road, springs up through it from the road
+# and the alleys, and every edge a way back down.
+#   run kart_map_crossroads.etcs battle=<KartBattle>
+# AddBlock <x> <z> <width> <depth> <height> <yaw>; AddRamp <x> <z> <yaw> <width>
+# <up> <flat> <down> <height>; AddHill <x> <z> <radius> <height>; AddPad <x> <z>
+# <yaw>; AddSpring <x> <z>; AddDeck <x> <z> <width> <depth> <height>; AddPit <x>
+# <z> <width> <depth> <deep>; AddPickupUp <x> <z>, a box on the deck over the
+# spot (KartArena.h). A ramp rises, and a pad pushes, toward its yaw (0 +z,
+# 90 +x, 180 -z, 270 -x); what is in a pit stands on its floor.
+requires battle [KartBattle]
+battle.AddMap(crossroads)
+
+# The buildings: two to a quarter, an alley seventeen wide between them. Six
+# are ground (a ramp all level top): a wall to drive into, a roof to drive on,
+# and a ramp up to each from the street outside, its lip at the wall -- every
+# building in the south, and in the north the two low enough to drive on
+# under the big roof. The other two are blocks, what that roof stands on.
+battle.AddBlock(31.5, 45.0, 10.0, 28.0, 3.0, 0.0)
+battle.AddBlock(-45.0, 58.5, 28.0, 10.0, 3.5, 0.0)
+battle.AddRamp(58.5, 45.0, 0.0, 10.0, 0.0, 28.0, 0.0, 2.2)
+battle.AddRamp(71.5, 45.0, 270.0, 8.0, 16.0, 0.0, 0.0, 2.2)
+battle.AddRamp(-45.0, 31.5, 0.0, 28.0, 0.0, 10.0, 0.0, 2.5)
+battle.AddRamp(-45.0, 18.5, 0.0, 8.0, 16.0, 0.0, 0.0, 2.5)
+battle.AddRamp(45.0, -31.5, 0.0, 28.0, 0.0, 10.0, 0.0, 3.5)
+battle.AddRamp(45.0, -16.5, 180.0, 8.0, 20.0, 0.0, 0.0, 3.5)
+battle.AddRamp(45.0, -58.5, 0.0, 28.0, 0.0, 10.0, 0.0, 2.0)
+battle.AddRamp(45.0, -71.5, 0.0, 8.0, 16.0, 0.0, 0.0, 2.0)
+battle.AddRamp(-31.5, -45.0, 0.0, 10.0, 0.0, 28.0, 0.0, 2.0)
+battle.AddRamp(-18.5, -45.0, 270.0, 8.0, 16.0, 0.0, 0.0, 2.0)
+battle.AddRamp(-58.5, -45.0, 0.0, 10.0, 0.0, 28.0, 0.0, 3.0)
+battle.AddRamp(-73.5, -45.0, 90.0, 8.0, 20.0, 0.0, 0.0, 3.0)
+# Planters on the junction's corners, clear of both roads' middles.
+battle.AddBlock(18.0, 18.0, 4.0, 4.0, 1.0, 0.0)
+battle.AddBlock(-18.0, 18.0, 4.0, 4.0, 1.0, 0.0)
+battle.AddBlock(18.0, -18.0, 4.0, 4.0, 1.0, 0.0)
+battle.AddBlock(-18.0, -18.0, 4.0, 4.0, 1.0, 0.0)
+# Up to the roof: on the north ring road, a ramp in from each end of it,
+# thirty-six long, toward the middle.
+battle.AddRamp(57.0, 72.0, 270.0, 12.0, 36.0, 0.0, 0.0, 5.1)
+battle.AddRamp(-57.0, 72.0, 90.0, 12.0, 36.0, 0.0, 0.0, 5.1)
+# The roof: a hundred and fifty by sixty-six over the north road, both
+# northern quarters and their alleys, its two north corners cut away over the
+# ramps.
+battle.AddDeck(0.0, 39.0, 150.0, 54.0, 5.1)
+battle.AddDeck(0.0, 72.0, 78.0, 12.0, 5.1)
+# Up through it: springs on the north road and in each alley.
+battle.AddSpring(0.0, 60.0)
+battle.AddSpring(45.0, 33.0)
+battle.AddSpring(-27.0, 45.0)
+
+# On the roads, each facing the middle down its road: the corners face a
+# block, so none is a spawn.
+battle.AddSpawn(0.0, -81.0)
+battle.AddSpawn(0.0, 81.0)
+battle.AddSpawn(-81.0, 0.0)
+battle.AddSpawn(81.0, 0.0)
+battle.AddSpawn(0.0, -36.0)
+battle.AddSpawn(0.0, 36.0)
+battle.AddSpawn(-36.0, 0.0)
+battle.AddSpawn(36.0, 0.0)
+
+# Pads on the cross street toward the junction, and round the ring road.
+battle.AddPad(-63.0, 0.0, 90.0)
+battle.AddPad(63.0, 0.0, 270.0)
+battle.AddPad(78.0, 30.0, 0.0)
+battle.AddPad(-78.0, -30.0, 180.0)
+battle.AddPad(15.0, 84.0, 270.0)
+battle.AddPad(30.0, -78.0, 90.0)
+# Springs on the ring road.
+battle.AddSpring(81.0, -18.0)
+battle.AddSpring(-81.0, 21.0)
+
+# Boxes on the roads, and on the roof.
+battle.AddPickup(0.0, 0.0)
+battle.AddPickup(45.0, 0.0)
+battle.AddPickup(-45.0, 0.0)
+battle.AddPickup(0.0, 45.0)
+battle.AddPickup(0.0, -45.0)
+battle.AddPickup(-45.0, -45.0)
+battle.AddPickupUp(45.0, 45.0)
+battle.AddPickupUp(-45.0, 45.0)
+
+# No bare stretches (KartArena::Faults, bare): where the ground ran on with
+# nothing on it, a bump to hop, a pad along the wall, a platform with a spring
+# beside it and a box on top, or a box.
+battle.AddHill(-88.0, -88.0, 6.0, 1.2)
+battle.AddPad(-16.0, -88.0, 90.0)
+battle.AddDeck(72.0, -88.0, 8.0, 8.0, 2.5)
+battle.AddSpring(72.0, -95.0)
+battle.AddPickupUp(72.0, -88.0)
+battle.AddPad(86.0, -52.0, 0.0)
+battle.AddPickup(-48.0, -86.0)
+
+# ── shells (GeometryProvider::Seashell: a coiled tube; SetForm <pitch> <growth> <flat>) ──
+# At three scales, as on the desert: small ones scattered where the floor is open,
+# a mound or a spiral ramp where there is room for one, and past the rim a landmark.
+# Twirly platforms [his ask 2026-12-08, as on the bowl]: each snail now a road coiling up -- 8 wide at the mouth, 5 at
+# the top [b 4, growth 1.6], 1.6 thick [flat 0.2], three turns ~15 high, 4.8 clear between coils at the mouth and 3 at
+# the top, ~26 across; mouth sunk flush [drop = 2 b flat]; kept 13 in from the walls [|x|, |z| <= 82].
+# a corkscrew, 18 across: a spiral ramp, 1 in 6.4, to 8.5 up.
+spawn GeometryProvider::Seashell crossroads_ramp
+crossroads_ramp.Create(7.0, 2.5, 1.25)
+crossroads_ramp.SetForm(2.4, 1.5, 0.45)
+battle.AddShape(12.0, -62.0, 90.0, 0.3)
+crossroads_ramp.Facets() -> battle.TakeFacets()
+crossroads_ramp.Spheres() -> battle.TakeSpheres()
+# a whelk, 18 across and 6.5 high: a mound with a road round it to the top.
+spawn GeometryProvider::Seashell crossroads_mound
+crossroads_mound.Create(9.0, 4.0, 3.0)
+crossroads_mound.SetForm(-1.6, 1.6, 0.2)
+battle.AddShape(-68.0, -76.0, 30.0, 1.6)
+crossroads_mound.Facets() -> battle.TakeFacets()
+crossroads_mound.Spheres() -> battle.TakeSpheres()
+# a snail, tip up and mouth in the floor, 8 across and 3 high.
+spawn GeometryProvider::Seashell crossroads_a
+crossroads_a.Create(9.0, 4.0, 3.0)
+crossroads_a.SetForm(-1.6, 1.6, 0.2)
+battle.AddShape(82.0, 82.0, 0.0, 1.6)
+crossroads_a.Facets() -> battle.TakeFacets()
+crossroads_a.Spheres() -> battle.TakeSpheres()
+# a snail, tip up and mouth in the floor, 8 across and 3 high.
+spawn GeometryProvider::Seashell crossroads_b
+crossroads_b.Create(9.0, 4.0, 3.0)
+crossroads_b.SetForm(-1.6, 1.6, 0.2)
+battle.AddShape(-82.0, 82.0, 90.0, 1.6)
+crossroads_b.Facets() -> battle.TakeFacets()
+crossroads_b.Spheres() -> battle.TakeSpheres()
+# a snail, tip up and mouth in the floor, 8 across and 3 high.
+spawn GeometryProvider::Seashell crossroads_c
+crossroads_c.Create(9.0, 4.0, 3.0)
+crossroads_c.SetForm(-1.6, 1.6, 0.2)
+battle.AddShape(-46.0, -18.0, 200.0, 1.6)
+crossroads_c.Facets() -> battle.TakeFacets()
+crossroads_c.Spheres() -> battle.TakeSpheres()
+# Past the rim: a nautilus, 58 across and 23 high.
+spawn GeometryProvider::Seashell crossroads_far
+crossroads_far.Create(22.0, 12.0, 1.5)
+crossroads_far.SetForm(0.6, 8.0, 0.7)
+battle.AddScenery(0.0, -150.0, 180.0)
+crossroads_far.Facets() -> battle.TakeFacets()

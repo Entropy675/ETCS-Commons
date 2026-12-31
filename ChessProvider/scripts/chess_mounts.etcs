@@ -1,0 +1,28 @@
+#!/usr/bin/env etcs
+#IMPORT ACE_ROOT/modules
+
+# THE CHESS PAGE, AS MOUNTS: inside whatever prefix the caller set.
+#
+#     run ChessProvider/scripts/chess_mounts.etcs tree=tree
+#
+# The page's own files, the scripts it runs at the paths they are run by, and the
+# page helpers it shares.
+
+requires tree [FileHtmlPage]
+
+tree.MountTree(. ACE_ROOT/modules/ChessProvider/scripts/www)
+tree.MountFile(ChessProvider/scripts/chess_play.etcs ACE_ROOT/modules/ChessProvider/scripts/chess_play.etcs)
+tree.MountFile(ChessProvider/scripts/chess_rows.etcs ACE_ROOT/modules/ChessProvider/scripts/chess_rows.etcs)
+tree.MountFile(ChessProvider/scripts/chess_row.etcs ACE_ROOT/modules/ChessProvider/scripts/chess_row.etcs)
+tree.MountFile(ChessProvider/scripts/chess_feed.etcs ACE_ROOT/modules/ChessProvider/scripts/chess_feed.etcs)
+tree.MountFile(ChessProvider/scripts/chess_frames.etcs ACE_ROOT/modules/ChessProvider/scripts/chess_frames.etcs)
+tree.MountFile(ChessProvider/scripts/chess_pointer.etcs ACE_ROOT/modules/ChessProvider/scripts/chess_pointer.etcs)
+tree.MountFile(ChessProvider/scripts/chess_keys.etcs ACE_ROOT/modules/ChessProvider/scripts/chess_keys.etcs)
+tree.MountFile(ChessProvider/scripts/chess_host.etcs ACE_ROOT/modules/ChessProvider/scripts/chess_host.etcs)
+tree.MountFile(ChessProvider/scripts/chess_join.etcs ACE_ROOT/modules/ChessProvider/scripts/chess_join.etcs)
+tree.MountFile(ChessProvider/scripts/chess_follow.etcs ACE_ROOT/modules/ChessProvider/scripts/chess_follow.etcs)
+tree.MountFile(ChessProvider/scripts/chess_emit.etcs ACE_ROOT/modules/ChessProvider/scripts/chess_emit.etcs)
+tree.MountFile(RenderProvider/scripts/render_frames.etcs ACE_ROOT/modules/RenderProvider/scripts/render_frames.etcs)
+tree.MountFile(stage_fullscreen.js ACE_ROOT/modules/WindowProvider/scripts/www/stage_fullscreen.js)
+tree.MountFile(stage.css ACE_ROOT/modules/WindowProvider/scripts/www/stage.css)
+tree.MountFile(session.js ACE_ROOT/modules/NetworkProvider/scripts/www/session.js)

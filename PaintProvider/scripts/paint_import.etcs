@@ -3,7 +3,7 @@
 
 # THE IMPORT PROMPT: what the page asks when a picture file arrives.
 #
-#     run PaintProvider/scripts/paint_import.etcs pane=<Drawable2D> palette=<PaintPalette> menu=<PaintCanvasMenu>
+#     run PaintProvider/scripts/paint_import.etcs pane=<Drawable2D> palette=<PaintPalette> menu=<PaintCanvasMenu> input=<PaintInput>
 #
 # A popup on the sheet, like the settings menu and on the same bargain: the
 # look is here, the meaning is PaintCanvasMenu's. The file's name is written
@@ -19,6 +19,7 @@
 requires pane    [Drawable]
 requires palette [PaintPalette]
 requires menu    [PaintCanvasMenu]
+requires input   [PaintInput]
 
 pane.spawn(RenderProvider::TextLabel import_title)
 import_title.Create()
@@ -36,6 +37,7 @@ import_name.SetSize(1)
 import_name.SetColor(0.90, 0.90, 0.88, 1.0)
 import_name.SetText(-)
 import_name.SetOrder(2)
+menu.BindImportPrompt(@palette, @pane, @input, @import_name)
 
 # ── as a new layer ───────────────────────────────────────────────────────────
 pane.spawn(RenderProvider::PolygonDrawable2D import_layer)

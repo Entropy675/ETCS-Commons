@@ -1,0 +1,47 @@
+#!/usr/bin/env etcs
+#IMPORT ACE_ROOT/modules
+
+# CHESS, IN A BROWSER: a board for two, until somebody else is at it. The page's
+# buttons and the terminal under it reach the game by its name: game.Status(),
+# game.Act(move e2e4).
+
+spawn RenderProvider::Instance gpu
+gpu.Create()
+
+# no main.Run: the browser's loop is the page's
+spawn WindowProvider::Window main
+main.Create(1408, 1024, ETCS chess)
+main.spawn(RenderProvider::Surface view)
+view.Create(@gpu)
+view.Clear(0.078, 0.082, 0.059, 1.0)
+
+# The ring, until the last lines hand the view what this page shows. The page
+# draws the same ring as a picture while all of this downloads (loading.gif).
+spawn RenderProvider::Throbber throb
+throb.Create(96)
+throb.SetPosition(656, 464)
+view.Compose(@throb)
+detach RenderProvider/scripts/render_frames.etcs view=view
+
+# A Device under the screen is the whole of asking for the card. Without one it is
+# drawn on the processor.
+spawn RenderProvider::CompositeDrawable2D screen
+screen.Create(1408, 1024)
+screen.SetBackground(0.078, 0.082, 0.059, 1.0)
+screen.spawn(RenderProvider::Device dev)
+dev.Create(@gpu)
+screen.spawn(RenderProvider::CompositeDrawable2D face)
+
+spawn ChessProvider::ChessGame game
+spawn ChessProvider::ChessBoard board
+run ChessProvider/scripts/chess_play.etcs game=game board=board screen=screen face=face
+
+# With others: the page's own button names this and whom it joins, and runs
+# chess_host.etcs or chess_join.etcs (session.js).
+spawn NetworkProvider::Session session
+
+detach ChessProvider/scripts/chess_feed.etcs board=board face=face
+detach ChessProvider/scripts/chess_frames.etcs view=view board=board
+detach ChessProvider/scripts/chess_pointer.etcs window=main board=board
+detach ChessProvider/scripts/chess_keys.etcs window=main board=board
+view.Compose(@screen)

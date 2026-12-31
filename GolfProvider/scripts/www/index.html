@@ -1,0 +1,27 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<link rel="icon" type="image/svg+xml" href="/favicon/favicon.svg">
+<link rel="apple-touch-icon" href="/favicon/apple-touch-icon.png">
+<link rel="manifest" href="/favicon/site.webmanifest">
+<title>ETCS golf</title>
+<link rel="stylesheet" href="stage.css">
+</head>
+<body>
+<div id="layout">
+  <header>
+    <a class="brand" href="/">ETCS golf</a>
+    <button type="button" data-call="game.Abandon" title="Esc does the same">back to the lobby</button>
+    <button id="fsbtn" type="button" title="fill the screen">expand</button>
+    <form id="with"></form>
+  </header>
+  <div id="stage"><canvas id="canvas" width="1024" height="768" oncontextmenu="return false"></canvas></div>
+</div>
+<script src="stage_fullscreen.js"></script>
+<script>EtcsStageFullscreen({ stage: document.getElementById('stage'), button: document.getElementById('fsbtn') });</script>
+<script src="session.js" data-game="game" data-leave="Practice" data-host="GolfProvider/scripts/golf_host.etcs" data-join="GolfProvider/scripts/golf_join.etcs"></script>
+<script src="/shell/terminal.js" data-run="golf.etcs" data-holds="40"></script>
+</body>
+</html>

@@ -1,0 +1,50 @@
+#!/usr/bin/env etcs
+#IMPORT ACE_ROOT/modules
+
+# THE GOLF PAGE, AS MOUNTS: inside whatever prefix the caller set.
+#
+#     run GolfProvider/scripts/golf_mounts.etcs tree=tree
+#
+# The page's own files, the scripts it runs at the paths they are run by, and
+# the page helpers it shares.
+
+requires tree [FileHtmlPage]
+
+tree.MountTree(. ACE_ROOT/modules/GolfProvider/scripts/www)
+tree.MountFile(GolfProvider/scripts/golf_world.etcs ACE_ROOT/modules/GolfProvider/scripts/golf_world.etcs)
+tree.MountFile(GolfProvider/scripts/golf_pool.etcs ACE_ROOT/modules/GolfProvider/scripts/golf_pool.etcs)
+tree.MountFile(GolfProvider/scripts/golf_balls.etcs ACE_ROOT/modules/GolfProvider/scripts/golf_balls.etcs)
+tree.MountFile(GolfProvider/scripts/golf_ball.etcs ACE_ROOT/modules/GolfProvider/scripts/golf_ball.etcs)
+tree.MountFile(GolfProvider/scripts/golf_slabs.etcs ACE_ROOT/modules/GolfProvider/scripts/golf_slabs.etcs)
+tree.MountFile(GolfProvider/scripts/golf_slab.etcs ACE_ROOT/modules/GolfProvider/scripts/golf_slab.etcs)
+tree.MountFile(GolfProvider/scripts/golf_cup.etcs ACE_ROOT/modules/GolfProvider/scripts/golf_cup.etcs)
+tree.MountFile(GolfProvider/scripts/golf_pads.etcs ACE_ROOT/modules/GolfProvider/scripts/golf_pads.etcs)
+tree.MountFile(GolfProvider/scripts/golf_pad.etcs ACE_ROOT/modules/GolfProvider/scripts/golf_pad.etcs)
+tree.MountFile(GolfProvider/scripts/golf_springs.etcs ACE_ROOT/modules/GolfProvider/scripts/golf_springs.etcs)
+tree.MountFile(GolfProvider/scripts/golf_spring.etcs ACE_ROOT/modules/GolfProvider/scripts/golf_spring.etcs)
+tree.MountFile(GolfProvider/scripts/golf_arrow.etcs ACE_ROOT/modules/GolfProvider/scripts/golf_arrow.etcs)
+tree.MountFile(GolfProvider/scripts/golf_spots.etcs ACE_ROOT/modules/GolfProvider/scripts/golf_spots.etcs)
+tree.MountFile(GolfProvider/scripts/golf_spot.etcs ACE_ROOT/modules/GolfProvider/scripts/golf_spot.etcs)
+tree.MountFile(GolfProvider/scripts/golf_puffs.etcs ACE_ROOT/modules/GolfProvider/scripts/golf_puffs.etcs)
+tree.MountFile(GolfProvider/scripts/golf_puff.etcs ACE_ROOT/modules/GolfProvider/scripts/golf_puff.etcs)
+tree.MountFile(GolfProvider/scripts/golf_course_classic.etcs ACE_ROOT/modules/GolfProvider/scripts/golf_course_classic.etcs)
+tree.MountFile(GolfProvider/scripts/golf_course_boosters.etcs ACE_ROOT/modules/GolfProvider/scripts/golf_course_boosters.etcs)
+tree.MountFile(GolfProvider/scripts/golf_course_terraces.etcs ACE_ROOT/modules/GolfProvider/scripts/golf_course_terraces.etcs)
+tree.MountFile(GolfProvider/scripts/golf_course_ridge.etcs ACE_ROOT/modules/GolfProvider/scripts/golf_course_ridge.etcs)
+tree.MountFile(GolfProvider/scripts/golf_course_channels.etcs ACE_ROOT/modules/GolfProvider/scripts/golf_course_channels.etcs)
+tree.MountFile(GolfProvider/scripts/golf_play.etcs ACE_ROOT/modules/GolfProvider/scripts/golf_play.etcs)
+tree.MountFile(GolfProvider/scripts/golf_board.etcs ACE_ROOT/modules/GolfProvider/scripts/golf_board.etcs)
+tree.MountFile(GolfProvider/scripts/golf_board_row.etcs ACE_ROOT/modules/GolfProvider/scripts/golf_board_row.etcs)
+tree.MountFile(GolfProvider/scripts/golf_frames.etcs ACE_ROOT/modules/GolfProvider/scripts/golf_frames.etcs)
+tree.MountFile(GolfProvider/scripts/golf_pointer.etcs ACE_ROOT/modules/GolfProvider/scripts/golf_pointer.etcs)
+tree.MountFile(GolfProvider/scripts/golf_keys.etcs ACE_ROOT/modules/GolfProvider/scripts/golf_keys.etcs)
+tree.MountFile(RenderProvider/scripts/render_frames.etcs ACE_ROOT/modules/RenderProvider/scripts/render_frames.etcs)
+tree.MountFile(stage_fullscreen.js ACE_ROOT/modules/WindowProvider/scripts/www/stage_fullscreen.js)
+tree.MountFile(stage.css ACE_ROOT/modules/WindowProvider/scripts/www/stage.css)
+tree.MountFile(GolfProvider/scripts/golf_join.etcs ACE_ROOT/modules/GolfProvider/scripts/golf_join.etcs)
+tree.MountFile(GolfProvider/scripts/golf_host.etcs ACE_ROOT/modules/GolfProvider/scripts/golf_host.etcs)
+tree.MountFile(GolfProvider/scripts/golf_hall.etcs ACE_ROOT/modules/GolfProvider/scripts/golf_hall.etcs)
+tree.MountFile(GolfProvider/scripts/golf_follow.etcs ACE_ROOT/modules/GolfProvider/scripts/golf_follow.etcs)
+tree.MountFile(GolfProvider/scripts/golf_emit.etcs ACE_ROOT/modules/GolfProvider/scripts/golf_emit.etcs)
+tree.MountFile(GolfProvider/scripts/golf_guest.etcs ACE_ROOT/modules/GolfProvider/scripts/golf_guest.etcs)
+tree.MountFile(session.js ACE_ROOT/modules/NetworkProvider/scripts/www/session.js)

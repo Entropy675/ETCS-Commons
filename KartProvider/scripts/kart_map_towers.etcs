@@ -1,0 +1,167 @@
+#!/usr/bin/env etcs
+# TOWERS: four storeys of sky -- 3.5, 7, 10.5 and 14 up. A grand ramp climbs
+# each side wall to the top, the west one going north and the east one south;
+# off each, at every storey it passes, a bridge runs in to the middle, where a
+# keep stands four decks high, each smaller than the one under it. Two towers
+# stand between, a spring under each. Up is by a ramp or a spring; across is
+# by a bridge; down is off any edge -- and whoever is highest sees everyone.
+#   run kart_map_towers.etcs battle=<KartBattle>
+# AddBlock <x> <z> <width> <depth> <height> <yaw>; AddRamp <x> <z> <yaw> <width>
+# <up> <flat> <down> <height>; AddHill <x> <z> <radius> <height>; AddPad <x> <z>
+# <yaw>; AddSpring <x> <z>; AddDeck <x> <z> <width> <depth> <height>; AddPit <x>
+# <z> <width> <depth> <deep>; AddPickupUp <x> <z>, a box on the deck over the
+# spot (KartArena.h). A ramp rises, and a pad pushes, toward its yaw (0 +z,
+# 90 +x, 180 -z, 270 -x); what is in a pit stands on its floor. AddSpringOn
+# <x> <z> <height>: a spring on the deck that high over the spot.
+requires battle [KartBattle]
+battle.AddMap(towers)
+
+# The grand ramps: fourteen wide, seventy-two long to fourteen up and twelve
+# level at the top. West: north from z -42. East: south from z 42. A pad at
+# the foot of each, pointing up it.
+battle.AddRamp(-84.0, 0.0, 0.0, 14.0, 72.0, 12.0, 0.0, 14.0)
+battle.AddRamp(84.0, 0.0, 180.0, 14.0, 72.0, 12.0, 0.0, 14.0)
+battle.AddPad(-84.0, -46.0, 0.0)
+battle.AddPad(84.0, 46.0, 180.0)
+
+# The keep: decks of 24, 20, 16 and 12 square, one over another, and a porch
+# on the first storey to the south and the north with a ramp up to each.
+battle.AddDeck(0.0, 0.0, 24.0, 24.0, 3.5)
+battle.AddDeck(0.0, 0.0, 20.0, 20.0, 7.0)
+battle.AddDeck(0.0, 0.0, 16.0, 16.0, 10.5)
+battle.AddDeck(0.0, 0.0, 12.0, 12.0, 14.0)
+battle.AddDeck(0.0, -20.0, 24.0, 16.0, 3.5)
+battle.AddDeck(0.0, 20.0, 24.0, 16.0, 3.5)
+battle.AddRamp(0.0, -38.5, 0.0, 10.0, 21.0, 0.0, 0.0, 3.5)
+battle.AddRamp(0.0, 38.5, 180.0, 10.0, 21.0, 0.0, 0.0, 3.5)
+
+# The bridges off the west ramp, eight wide, each from where the ramp comes up
+# to its storey and on up it a little (so the ramp beside a bridge is never
+# under it): to the south porch; to the keep's second deck; to the west tower
+# and on to the keep's third; and from the top, round to the keep's roof.
+battle.AddDeck(-44.5, -21.5, 65.0, 8.0, 3.5)
+battle.AddDeck(-43.5, -3.5, 67.0, 8.0, 7.0)
+battle.AddDeck(-58.5, 14.5, 37.0, 8.0, 10.5)
+battle.AddDeck(-32.0, 12.0, 16.0, 16.0, 10.5)
+battle.AddDeck(-32.0, 12.0, 16.0, 16.0, 3.5)
+battle.AddDeck(-16.0, 5.0, 16.0, 6.0, 10.5)
+battle.AddDeck(-36.5, 36.0, 81.0, 8.0, 14.0)
+battle.AddDeck(0.0, 19.0, 8.0, 26.0, 14.0)
+# ...and off the east ramp, the same turned about the middle.
+battle.AddDeck(44.5, 21.5, 65.0, 8.0, 3.5)
+battle.AddDeck(43.5, 3.5, 67.0, 8.0, 7.0)
+battle.AddDeck(58.5, -14.5, 37.0, 8.0, 10.5)
+battle.AddDeck(32.0, -12.0, 16.0, 16.0, 10.5)
+battle.AddDeck(32.0, -12.0, 16.0, 16.0, 3.5)
+battle.AddDeck(16.0, -5.0, 16.0, 6.0, 10.5)
+battle.AddDeck(36.5, -36.0, 81.0, 8.0, 14.0)
+battle.AddDeck(0.0, -19.0, 8.0, 26.0, 14.0)
+
+# A spring under each tower (up through its first deck) and under each
+# second-storey bridge, and cover in the yard.
+battle.AddSpring(-32.0, 12.0)
+battle.AddSpring(32.0, -12.0)
+battle.AddSpring(-50.0, -3.5)
+battle.AddSpring(50.0, 3.5)
+battle.AddBlock(-44.0, -56.0, 8.0, 8.0, 3.0, 0.0)
+battle.AddBlock(44.0, 56.0, 8.0, 8.0, 3.0, 0.0)
+battle.AddBlock(44.0, -64.0, 10.0, 2.0, 1.2, 45.0)
+battle.AddBlock(-44.0, 64.0, 10.0, 2.0, 1.2, 45.0)
+
+# Springs up on the decks. On each porch, under the roof's bridge: taken at
+# speed it throws a kart up through that bridge and onto it: the first storey
+# to the top in one. On each first- and second-storey bridge, and on each
+# tower's top: a bounce, and the view from it.
+battle.AddSpringOn(0.0, -24.0, 3.5)
+battle.AddSpringOn(0.0, 24.0, 3.5)
+battle.AddSpringOn(-60.0, -21.5, 3.5)
+battle.AddSpringOn(60.0, 21.5, 3.5)
+battle.AddSpringOn(-24.0, -3.5, 7.0)
+battle.AddSpringOn(24.0, 3.5, 7.0)
+battle.AddSpringOn(-36.0, 8.0, 10.5)
+battle.AddSpringOn(36.0, -8.0, 10.5)
+
+battle.AddSpawn(0.0, -80.0)
+battle.AddSpawn(0.0, 80.0)
+battle.AddSpawn(-60.0, -72.0)
+battle.AddSpawn(60.0, 72.0)
+battle.AddSpawn(60.0, -72.0)
+battle.AddSpawn(-60.0, 72.0)
+battle.AddSpawn(-56.0, 56.0)
+battle.AddSpawn(56.0, -56.0)
+
+battle.AddPickupUp(0.0, 0.0)
+battle.AddPickupUp(-32.0, 12.0)
+battle.AddPickupUp(32.0, -12.0)
+battle.AddPickupUp(-40.0, 36.0)
+battle.AddPickupUp(40.0, -36.0)
+battle.AddPickup(-84.0, 36.0)
+battle.AddPickup(84.0, -36.0)
+battle.AddPickup(0.0, -62.0)
+battle.AddPickup(0.0, 62.0)
+battle.AddPickup(-60.0, 30.0)
+battle.AddPickup(60.0, -30.0)
+
+# No bare stretches (KartArena::Faults, bare): where the ground ran on with
+# nothing on it, a bump to hop, a pad along the wall, a platform with a spring
+# beside it and a box on top, or a box.
+battle.AddHill(-88.0, -88.0, 6.0, 1.2)
+battle.AddPad(-88.0, 72.0, 180.0)
+battle.AddDeck(-64.0, 88.0, 8.0, 8.0, 2.5)
+battle.AddSpring(-64.0, 81.0)
+battle.AddPickupUp(-64.0, 88.0)
+battle.AddPickup(-48.0, -88.0)
+battle.AddHill(-24.0, 88.0, 6.0, 1.4)
+battle.AddPad(-16.0, -88.0, 90.0)
+battle.AddHill(16.0, -88.0, 6.0, 1.2)
+battle.AddPad(16.0, 88.0, 270.0)
+battle.AddDeck(48.0, 88.0, 8.0, 8.0, 2.5)
+battle.AddSpring(48.0, 81.0)
+battle.AddPickupUp(48.0, 88.0)
+battle.AddPickup(64.0, -88.0)
+battle.AddHill(80.0, 72.0, 6.0, 1.4)
+battle.AddPad(88.0, -72.0, 0.0)
+
+# ── shells (GeometryProvider::Seashell: a coiled tube; SetForm <pitch> <growth> <flat>) ──
+# At three scales, as on the desert: small ones scattered where the floor is open,
+# a mound or a spiral ramp where there is room for one, and past the rim a landmark.
+# a corkscrew, 18 across: a spiral ramp, 1 in 6.4, to 8.5 up.
+spawn GeometryProvider::Seashell towers_ramp_n
+towers_ramp_n.Create(7.0, 2.5, 1.25)
+towers_ramp_n.SetForm(2.4, 1.5, 0.45)
+battle.AddShape(22.0, 64.0, 0.0, 0.3)
+towers_ramp_n.Facets() -> battle.TakeFacets()
+towers_ramp_n.Spheres() -> battle.TakeSpheres()
+# a corkscrew, 18 across: a spiral ramp, 1 in 6.4, to 8.5 up.
+spawn GeometryProvider::Seashell towers_ramp_s
+towers_ramp_s.Create(7.0, 2.5, 1.25)
+towers_ramp_s.SetForm(2.4, 1.5, 0.45)
+battle.AddShape(-22.0, -64.0, 180.0, 0.3)
+towers_ramp_s.Facets() -> battle.TakeFacets()
+towers_ramp_s.Spheres() -> battle.TakeSpheres()
+# a snail, tip up and mouth in the floor, 8 across and 3 high.
+spawn GeometryProvider::Seashell towers_a
+towers_a.Create(2.6, 1.6, 2.5)
+towers_a.SetForm(-0.7, 3.8, 0.92)
+battle.AddShape(22.0, -58.0, 90.0, 0.4)
+towers_a.Facets() -> battle.TakeFacets()
+towers_a.Spheres() -> battle.TakeSpheres()
+# a snail, tip up and mouth in the floor, 8 across and 3 high.
+spawn GeometryProvider::Seashell towers_b
+towers_b.Create(2.6, 1.6, 2.5)
+towers_b.SetForm(-0.7, 3.8, 0.92)
+battle.AddShape(-22.0, 58.0, 270.0, 0.4)
+towers_b.Facets() -> battle.TakeFacets()
+towers_b.Spheres() -> battle.TakeSpheres()
+# Past the rim: an auger spire, 27 across and 75 high.
+spawn GeometryProvider::Seashell towers_far_ne
+towers_far_ne.Create(10.0, 4.0, 5.0)
+towers_far_ne.SetForm(5.0, 3.0, 1.0)
+battle.AddScenery(130.0, 130.0, 0.0)
+towers_far_ne.Facets() -> battle.TakeFacets()
+# Past the rim: an auger spire, 27 across and 75 high.
+spawn GeometryProvider::Seashell towers_far_sw
+towers_far_sw.Create(10.0, 4.0, 5.0)
+towers_far_sw.SetForm(5.0, 3.0, 1.0)
+battle.AddScenery(-130.0, -130.0, 180.0)
+towers_far_sw.Facets() -> battle.TakeFacets()

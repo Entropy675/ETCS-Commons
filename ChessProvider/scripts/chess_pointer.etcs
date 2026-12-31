@@ -1,0 +1,8 @@
+#!/usr/bin/env etcs
+#IMPORT ACE_ROOT/modules
+
+# The pointer edge: presses on the board and its panel.
+#   detach ChessProvider/scripts/chess_pointer.etcs window=main board=board
+requires window [Window]
+requires board [ChessBoard]
+window.ProducePointer() -> board.ConsumePointer()

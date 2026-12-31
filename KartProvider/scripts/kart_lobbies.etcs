@@ -1,0 +1,26 @@
+#!/usr/bin/env etcs
+#IMPORT ACE_ROOT/modules
+
+# THE PUBLIC LOBBIES: for the menu's "find a public lobby", who is hosting,
+# asked of the hall this runtime meets others in, and the one picked joined.
+#
+#     detach KartProvider/scripts/kart_lobbies.etcs battle=battle session=session
+#
+# Nothing is linked until the list is opened, and it serves until a lobby is
+# joined. The guest's stay is then as kart_join.etcs has it.
+
+requires battle [KartBattle]
+requires session [Session]
+
+spawn NetworkProvider::Peer hall_peer
+spawn NetworkProvider::Lobby hall
+spawn NetworkProvider::Peer peer
+battle.Lobbies(@session @hall_peer @hall @peer)
+
+# `ensure`, as kart_join.etcs has it: a join before this one may have left a copy.
+ensure KartProvider::KartBattle far
+far.ensure(NetworkProvider::Remote rfar)
+rfar.Bind(game @peer)
+
+detach kart_follow.etcs far=far battle=battle
+detach kart_guest.etcs battle=battle far=far peer=peer hall_peer=hall_peer

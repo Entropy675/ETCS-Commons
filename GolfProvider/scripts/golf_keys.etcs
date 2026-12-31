@@ -1,0 +1,8 @@
+#!/usr/bin/env etcs
+# The key edge. E arms a power; Tab holds up the board; the host's Enter starts a
+# round, Esc ends one.
+# Detached: a stream edge blocks the thread that states it.
+#   detach GolfProvider/scripts/golf_keys.etcs window=main game=game
+requires window [Window]
+requires game [GolfMatch]
+window.ProduceEvents() -> game.ConsumeKeys()

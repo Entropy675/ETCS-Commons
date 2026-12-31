@@ -1,0 +1,38 @@
+#!/usr/bin/env etcs
+# THE TANK: the heaviest thing in the arena -- slow to its top, slow to turn and to
+# stop, gripping like a track and hardly sliding, and over five karts' weight: it
+# shoves everything aside and its ram hurts most. The biggest target there is.
+#   run kart_vehicle_tank.etcs battle=<KartBattle>
+requires battle [KartBattle]
+battle.AddVehicle(tank)
+battle.Tune(top 13)
+battle.Tune(boost 18 10)
+battle.Tune(push 1.5 5 1)
+battle.Tune(brake 12)
+battle.Tune(reverse 4 6)
+battle.Tune(coast 1.2)
+battle.Tune(steer 0.5 0.5 2 2)
+battle.Tune(wheelbase 2)
+battle.Tune(grip 34 20)
+battle.Tune(slide 0.7 0.5)
+battle.Tune(tyres 4 0.85 0.95)
+battle.Tune(body 1.9 0.8 2.6)
+battle.Tune(tyre 0.6 0.5 0.05)
+battle.Tune(reach 1.4)
+battle.Tune(lean 0)
+battle.Tune(ram 45)
+# 1.9 across, 0.8 up, 2.6 along: a box at (x, y, z) sized (w, h, d) in metres is
+# x/1.9 y/0.8 z/2.6 w/1.9 h/0.8 d/2.6.
+# the hull
+battle.Tune(box 0.0000 0.0000 0.0000 0.7895 0.5625 0.9615)
+# the track guards along each side
+battle.Tune(box 0.4474 -0.0625 0.0000 0.1316 0.6250 1.0000)
+battle.Tune(box -0.4474 -0.0625 0.0000 0.1316 0.6250 1.0000)
+# the sloped glacis ahead
+battle.Tune(box 0.0000 -0.0625 0.5000 0.7368 0.3750 0.0962)
+# the turret
+battle.Tune(box 0.0000 0.4750 -0.0577 0.5263 0.4375 0.4231)
+# the gun, long, over the nose
+battle.Tune(box 0.0000 0.5250 0.3654 0.0632 0.1500 0.5000)
+# the hatch on top
+battle.Tune(box 0.1053 0.7500 -0.1154 0.1842 0.1000 0.1346)

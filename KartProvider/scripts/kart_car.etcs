@@ -1,0 +1,54 @@
+#!/usr/bin/env etcs
+# One kart of the pool: a body, never drawn, whose parts the battle hangs in its
+# frame from what is driven (kart_part.etcs), no drag of its own (the battle's tyres and
+# pedal are its drag); four tyres, its members -- held in its frame, so they go
+# where it goes; the battle turns them with it after every step (the front two
+# with the wheel) and hands them the friction as heat, which they shed into it
+# -- each tyre's mark (ninety-six segments, kart_ropes.etcs); an HP bar over it,
+# turned to this runtime's eye; and its shadow, a node and its own mesh, that
+# shape laid on the ground under it (KartBattle::shadowLocked). Handed to the
+# battle, which puts it all in the pit.
+#   run kart_car.etcs world=<Scene3D> battle=<KartBattle> tyre=<Mesh>
+requires world [Scene3D]
+requires battle [KartBattle]
+requires tyre [Mesh]
+world.spawn(RenderProvider::Scene3D kart)
+# A full-sized kart's 1.1 x 0.4 x 2.0, at KartBattle::kartScale() (0.7): the maps are the
+# same size, so every road is wider to the kart.
+kart.Create(0.77, 0.28, 1.4)
+kart.spawn(RenderProvider::Scene3D fl)
+kart.spawn(RenderProvider::Scene3D fr)
+kart.spawn(RenderProvider::Scene3D rl)
+kart.spawn(RenderProvider::Scene3D rr)
+run kart_wheel.etcs wheel=fl tyre=tyre
+run kart_wheel.etcs wheel=fr tyre=tyre
+run kart_wheel.etcs wheel=rl tyre=tyre
+run kart_wheel.etcs wheel=rr tyre=tyre
+run kart_ropes.etcs world=world battle=battle
+# The bar: a dark back, and a fill the battle sizes to the kart's health.
+world.spawn(RenderProvider::Scene3D bar)
+bar.Create(1.8, 0.28, 0.06)
+bar.SetColor(0.05, 0.05, 0.06, 1.0)
+bar.SetVisible(0)
+world.spawn(RenderProvider::Scene3D fill)
+fill.Create(1.7, 0.2, 0.1)
+fill.SetColor(0.25, 0.85, 0.3, 1.0)
+fill.SetVisible(0)
+battle.AddKart(@kart @fr @fl @rr @rl @bar @fill)
+world.spawn(RenderProvider::Mesh outline)
+outline.Create()
+world.spawn(RenderProvider::Scene3D shadow)
+shadow.Create(1.0, 1.0, 1.0)
+shadow.SetMesh(@outline)
+battle.AddShadow(@kart @shadow @outline)
+# The material of its driver's colour, and forty-eight nodes for its parts: as
+# many as a build may have (KartBattle::kMaxParts).
+world.spawn(RenderProvider::Material team)
+team.Create(0.8, 0.8, 0.85, 1.0)
+battle.AddPaint(@kart @team)
+run kart_parts.etcs kart=kart battle=battle
+run kart_parts.etcs kart=kart battle=battle
+run kart_parts.etcs kart=kart battle=battle
+run kart_parts.etcs kart=kart battle=battle
+run kart_parts.etcs kart=kart battle=battle
+run kart_parts.etcs kart=kart battle=battle

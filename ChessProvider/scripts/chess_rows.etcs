@@ -1,0 +1,10 @@
+#!/usr/bin/env etcs
+# Six rows beside the board. `run chess_rows.etcs screen=<CompositeDrawable2D> board=<ChessBoard>`
+requires screen [CompositeDrawable2D]
+requires board [ChessBoard]
+run chess_row.etcs screen=screen board=board
+run chess_row.etcs screen=screen board=board
+run chess_row.etcs screen=screen board=board
+run chess_row.etcs screen=screen board=board
+run chess_row.etcs screen=screen board=board
+run chess_row.etcs screen=screen board=board

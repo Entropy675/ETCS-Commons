@@ -17,6 +17,14 @@ main.spawn(RenderProvider::Surface view)
 view.Create(@gpu)
 view.Clear(0.13, 0.13, 0.15, 1.0)
 
+# The ring, until the last lines hand the view what this page shows. The page
+# draws the same ring as a picture while all of this downloads (loading.gif).
+spawn RenderProvider::Throbber throb
+throb.Create(96)
+throb.SetPosition(464, 336)
+view.Compose(@throb)
+detach RenderProvider/scripts/render_frames.etcs view=view
+
 # ── the document: paper under ink ────────────────────────────────────────────
 #
 # The layers are the document's CHILDREN, which is what makes them its layers --
@@ -61,20 +69,10 @@ sheet_root.Create(1024, 768)
 sheet_root.SetPosition(0, 0)
 sheet_root.SetOrder(0)
 
-# RETAINED, and this one line is what makes an overlay possible at all.
-#
-# A composite normally CLEARS its buffer before drawing its children, because
-# normally the buffer is derived from the tree and nothing else may write it.
-# Here two things write it: the paint document blits the picture in, and the
-# recompose draws the readout on top. Without retain the recompose wipes the
-# picture -- which reads as the sheet going blank the moment anything is
-# composed over it, and is exactly what it did before this line existed.
-#
-# Safe because the CLEAR still happens, from the other side: PaintSurface::Render
-# clears the target to its own background before blitting, so panning does not
-# smear. Retain moves the responsibility for clearing to the one writer that
-# knows when the whole surface is being redrawn.
-sheet_root.SetRetain(1)
+# The margin's own colour, for what no pane covers. Nobody else writes this
+# buffer, so it is made again from the tree: a control that was moved leaves
+# nothing behind.
+sheet_root.SetBackground(0.106, 0.110, 0.078, 1.0)
 
 # ── the drawable pane, INSET, so the ruler has somewhere to be ───────────────
 #
@@ -92,11 +90,11 @@ sheet_root.SetRetain(1)
 # document cannot spill into the band either -- this pane is its own raster, so
 # the blit is clipped by the buffer's extent rather than by a check.
 #
-# 704 rather than 768 on the bottom because the toolbar has that strip; the
-# ruler's own band sizes itself per side and simply draws nothing where a page
-# left no room (show_edge_ruler).
+# Under it are the row of steps and the toolbar, 28 and 64 high. The layout at the
+# end of the panes says all of these sizes again for the window as it is; the ones
+# given here are what it comes to at 1024x768.
 sheet_root.spawn(RenderProvider::CompositeDrawable2D paper_pane)
-paper_pane.Create(952, 632)
+paper_pane.Create(952, 604)
 paper_pane.SetPosition(36, 36)
 paper_pane.SetOrder(1)
 # Retained: what canvas shows is this buffer's one writer, and clears it itself.
@@ -124,7 +122,7 @@ canvas.SetBackground(0.13, 0.13, 0.15, 1.0)
 # Paint's picture and nothing else, and sheet_root's pixels are its children's.
 # The frame's size and place, under the pane.
 sheet_root.spawn(RenderProvider::CompositeDrawable2D ruler_frame)
-ruler_frame.Create(1024, 768)
+ruler_frame.Create(1024, 676)
 ruler_frame.SetPosition(0, 0)
 ruler_frame.SetOrder(0)
 ruler_frame.SetRetain(1)
@@ -132,21 +130,13 @@ canvas.BindRulerFrame(@ruler_frame)
 canvas.Render()
 
 # ── the toolbar, ON the sheet ───────────────────────────────────────────────
-sheet_root.spawn(RenderProvider::PolygonDrawable2D bar_bg)
-bar_bg.Create()
-bar_bg.AddPoint(0, 704)
-bar_bg.AddPoint(1024, 704)
-bar_bg.AddPoint(1024, 768)
-bar_bg.AddPoint(0, 768)
-bar_bg.SetFill(0.16, 0.16, 0.19, 1.0)
-bar_bg.SetOrder(19)
-
 # Sixteen 60px slices: six colours, eight tools, radius and alpha
 # (paint_toolbar.etcs) -- rect and oval are one shape slice now, which is what
 # gave the row its margins back.
 sheet_root.spawn(RenderProvider::CompositeDrawable2D bar)
-bar.Create(960, 64)
-bar.SetPosition(32, 704)
+bar.Create(1024, 64)
+bar.SetPosition(0, 704)
+bar.SetBackground(0.16, 0.16, 0.19, 1.0)
 bar.SetOrder(20)
 
 spawn PaintProvider::PaintPalette palette
@@ -156,45 +146,247 @@ palette.BindSurface(@canvas)
 run PaintProvider/scripts/paint_toolbar.etcs bar=bar palette=palette
 
 
-# ── the zoom readout, bottom-left of the drawing pane ────────────────────────
+# ── the row of steps, between the paper and the toolbar ──────────────────────
 #
-# Two steps and a percentage, deliberately faint: it is a thing you reach for
-# occasionally and should not compete with the picture. Children of sheet_root,
-# so they move with the pane and are picked in its space.
+# Two steps and a percentage, in the bar's own grey, which is what the palette
+# puts back when the pointer leaves a control. In a row of their own between the
+# paper and the toolbar, so they move with it and are picked in its space.
 #
 # The steps are PaintPalette entries -- a node that means a zoom, mapped by the
 # same type that maps a node meaning a colour (AddZoom says why a view setting
 # lives there). The label is pushed by the surface rather than by whoever zoomed,
 # so the wheel, these buttons and a script all keep it honest.
-sheet_root.spawn(RenderProvider::PolygonDrawable2D zoom_out)
+sheet_root.spawn(RenderProvider::CompositeDrawable2D steps)
+steps.Create(1024, 28)
+steps.SetPosition(0, 676)
+steps.SetOrder(20)
+steps.spawn(RenderProvider::PolygonDrawable2D zoom_out)
 zoom_out.Create()
-zoom_out.AddPoint(12, 668)
-zoom_out.AddPoint(36, 668)
-zoom_out.AddPoint(36, 692)
-zoom_out.AddPoint(12, 692)
-zoom_out.SetFill(0.85, 0.85, 0.88, 0.30)
+zoom_out.AddPoint(12, 2)
+zoom_out.AddPoint(36, 2)
+zoom_out.AddPoint(36, 26)
+zoom_out.AddPoint(12, 26)
+zoom_out.SetFill(0.16, 0.16, 0.20, 1.0)
 zoom_out.SetOrder(21)
 palette.AddZoom(@zoom_out, 0.8)
+steps.spawn(RenderProvider::TextLabel zoom_out_sign)
+zoom_out_sign.Create()
+zoom_out_sign.SetPosition(22, 10)
+zoom_out_sign.SetSize(1)
+zoom_out_sign.SetColor(0.80, 0.80, 0.84, 1.0)
+zoom_out_sign.SetText(-)
+zoom_out_sign.SetOrder(22)
+palette.AddZoom(@zoom_out_sign, 0.8)
 
-sheet_root.spawn(RenderProvider::PolygonDrawable2D zoom_in)
+steps.spawn(RenderProvider::PolygonDrawable2D zoom_in)
 zoom_in.Create()
-zoom_in.AddPoint(44, 668)
-zoom_in.AddPoint(68, 668)
-zoom_in.AddPoint(68, 692)
-zoom_in.AddPoint(44, 692)
-zoom_in.SetFill(0.85, 0.85, 0.88, 0.30)
+zoom_in.AddPoint(44, 2)
+zoom_in.AddPoint(68, 2)
+zoom_in.AddPoint(68, 26)
+zoom_in.AddPoint(44, 26)
+zoom_in.SetFill(0.16, 0.16, 0.20, 1.0)
 zoom_in.SetOrder(21)
 palette.AddZoom(@zoom_in, 1.25)
+steps.spawn(RenderProvider::TextLabel zoom_in_sign)
+zoom_in_sign.Create()
+zoom_in_sign.SetPosition(54, 10)
+zoom_in_sign.SetSize(1)
+zoom_in_sign.SetColor(0.80, 0.80, 0.84, 1.0)
+zoom_in_sign.SetText(+)
+zoom_in_sign.SetOrder(22)
+palette.AddZoom(@zoom_in_sign, 1.25)
 
-sheet_root.spawn(RenderProvider::TextLabel zoom_label)
+steps.spawn(RenderProvider::TextLabel zoom_label)
 zoom_label.Create()
-zoom_label.SetPosition(78, 672)
+zoom_label.SetPosition(78, 6)
 zoom_label.SetSize(2)
 zoom_label.SetColor(0.80, 0.80, 0.84, 1.0)
 zoom_label.SetText(100%)
 zoom_label.SetOrder(21)
 
 canvas.BindZoomLabel(@zoom_label)
+
+# THE MOVE TOOL, WITH THE ZOOM AND NOT ON THE BAR, because it marks nothing: a
+# drag that starts inside the selection carries its pixels, and any other moves
+# what is seen, as a right or middle drag does, for a hand that has neither
+# button. A palette tool like the others, so a press on another one
+# puts it down.
+steps.spawn(RenderProvider::PolygonDrawable2D tool_move)
+tool_move.Create()
+tool_move.AddPoint(136, 2)
+tool_move.AddPoint(180, 2)
+tool_move.AddPoint(180, 26)
+tool_move.AddPoint(136, 26)
+tool_move.SetFill(0.16, 0.16, 0.20, 1.0)
+tool_move.SetOrder(21)
+palette.AddTool(@tool_move, move)
+steps.spawn(RenderProvider::TextLabel label_move)
+label_move.Create()
+label_move.SetPosition(146, 10)
+label_move.SetSize(1)
+label_move.SetColor(0.80, 0.80, 0.84, 1.0)
+label_move.SetText(move)
+label_move.SetOrder(22)
+palette.AddTool(@label_move, move)
+
+# Undo and redo, for a hand with no keyboard. The document's own verbs, so on a
+# shared page they are said like any other and take back only one's own.
+steps.spawn(RenderProvider::PolygonDrawable2D undo_btn)
+undo_btn.Create()
+undo_btn.AddPoint(188, 2)
+undo_btn.AddPoint(232, 2)
+undo_btn.AddPoint(232, 26)
+undo_btn.AddPoint(188, 26)
+undo_btn.SetFill(0.16, 0.16, 0.20, 1.0)
+undo_btn.SetOrder(21)
+palette.AddCall(@undo_btn, @doc, PaintDocument.Undo)
+steps.spawn(RenderProvider::TextLabel undo_word)
+undo_word.Create()
+undo_word.SetPosition(199, 10)
+undo_word.SetSize(1)
+undo_word.SetColor(0.80, 0.80, 0.84, 1.0)
+undo_word.SetText(undo)
+undo_word.SetOrder(22)
+palette.AddCall(@undo_word, @doc, PaintDocument.Undo)
+steps.spawn(RenderProvider::PolygonDrawable2D redo_btn)
+redo_btn.Create()
+redo_btn.AddPoint(240, 2)
+redo_btn.AddPoint(284, 2)
+redo_btn.AddPoint(284, 26)
+redo_btn.AddPoint(240, 26)
+redo_btn.SetFill(0.16, 0.16, 0.20, 1.0)
+redo_btn.SetOrder(21)
+palette.AddCall(@redo_btn, @doc, PaintDocument.Redo)
+steps.spawn(RenderProvider::TextLabel redo_word)
+redo_word.Create()
+redo_word.SetPosition(251, 10)
+redo_word.SetSize(1)
+redo_word.SetColor(0.80, 0.80, 0.84, 1.0)
+redo_word.SetText(redo)
+redo_word.SetOrder(22)
+palette.AddCall(@redo_word, @doc, PaintDocument.Redo)
+
+# WIDTHS TO GO STRAIGHT TO, in pixels of the page. The bar's + and - step from
+# where they left it.
+steps.spawn(RenderProvider::PolygonDrawable2D size_1)
+size_1.Create()
+size_1.AddPoint(300, 2)
+size_1.AddPoint(324, 2)
+size_1.AddPoint(324, 26)
+size_1.AddPoint(300, 26)
+size_1.SetFill(0.16, 0.16, 0.20, 1.0)
+size_1.SetOrder(21)
+palette.AddSize(@size_1, 1.0)
+steps.spawn(RenderProvider::TextLabel size_1_word)
+size_1_word.Create()
+size_1_word.SetPosition(310, 10)
+size_1_word.SetSize(1)
+size_1_word.SetColor(0.80, 0.80, 0.84, 1.0)
+size_1_word.SetText(1)
+size_1_word.SetOrder(22)
+palette.AddSize(@size_1_word, 1.0)
+steps.spawn(RenderProvider::PolygonDrawable2D size_2)
+size_2.Create()
+size_2.AddPoint(326, 2)
+size_2.AddPoint(350, 2)
+size_2.AddPoint(350, 26)
+size_2.AddPoint(326, 26)
+size_2.SetFill(0.16, 0.16, 0.20, 1.0)
+size_2.SetOrder(21)
+palette.AddSize(@size_2, 2.0)
+steps.spawn(RenderProvider::TextLabel size_2_word)
+size_2_word.Create()
+size_2_word.SetPosition(336, 10)
+size_2_word.SetSize(1)
+size_2_word.SetColor(0.80, 0.80, 0.84, 1.0)
+size_2_word.SetText(2)
+size_2_word.SetOrder(22)
+palette.AddSize(@size_2_word, 2.0)
+steps.spawn(RenderProvider::PolygonDrawable2D size_4)
+size_4.Create()
+size_4.AddPoint(352, 2)
+size_4.AddPoint(376, 2)
+size_4.AddPoint(376, 26)
+size_4.AddPoint(352, 26)
+size_4.SetFill(0.16, 0.16, 0.20, 1.0)
+size_4.SetOrder(21)
+palette.AddSize(@size_4, 4.0)
+steps.spawn(RenderProvider::TextLabel size_4_word)
+size_4_word.Create()
+size_4_word.SetPosition(362, 10)
+size_4_word.SetSize(1)
+size_4_word.SetColor(0.80, 0.80, 0.84, 1.0)
+size_4_word.SetText(4)
+size_4_word.SetOrder(22)
+palette.AddSize(@size_4_word, 4.0)
+steps.spawn(RenderProvider::PolygonDrawable2D size_8)
+size_8.Create()
+size_8.AddPoint(378, 2)
+size_8.AddPoint(402, 2)
+size_8.AddPoint(402, 26)
+size_8.AddPoint(378, 26)
+size_8.SetFill(0.16, 0.16, 0.20, 1.0)
+size_8.SetOrder(21)
+palette.AddSize(@size_8, 8.0)
+steps.spawn(RenderProvider::TextLabel size_8_word)
+size_8_word.Create()
+size_8_word.SetPosition(388, 10)
+size_8_word.SetSize(1)
+size_8_word.SetColor(0.80, 0.80, 0.84, 1.0)
+size_8_word.SetText(8)
+size_8_word.SetOrder(22)
+palette.AddSize(@size_8_word, 8.0)
+steps.spawn(RenderProvider::PolygonDrawable2D size_16)
+size_16.Create()
+size_16.AddPoint(404, 2)
+size_16.AddPoint(428, 2)
+size_16.AddPoint(428, 26)
+size_16.AddPoint(404, 26)
+size_16.SetFill(0.16, 0.16, 0.20, 1.0)
+size_16.SetOrder(21)
+palette.AddSize(@size_16, 16.0)
+steps.spawn(RenderProvider::TextLabel size_16_word)
+size_16_word.Create()
+size_16_word.SetPosition(411, 10)
+size_16_word.SetSize(1)
+size_16_word.SetColor(0.80, 0.80, 0.84, 1.0)
+size_16_word.SetText(16)
+size_16_word.SetOrder(22)
+palette.AddSize(@size_16_word, 16.0)
+steps.spawn(RenderProvider::PolygonDrawable2D size_32)
+size_32.Create()
+size_32.AddPoint(430, 2)
+size_32.AddPoint(454, 2)
+size_32.AddPoint(454, 26)
+size_32.AddPoint(430, 26)
+size_32.SetFill(0.16, 0.16, 0.20, 1.0)
+size_32.SetOrder(21)
+palette.AddSize(@size_32, 32.0)
+steps.spawn(RenderProvider::TextLabel size_32_word)
+size_32_word.Create()
+size_32_word.SetPosition(437, 10)
+size_32_word.SetSize(1)
+size_32_word.SetColor(0.80, 0.80, 0.84, 1.0)
+size_32_word.SetText(32)
+size_32_word.SetOrder(22)
+palette.AddSize(@size_32_word, 32.0)
+steps.spawn(RenderProvider::PolygonDrawable2D size_64)
+size_64.Create()
+size_64.AddPoint(456, 2)
+size_64.AddPoint(480, 2)
+size_64.AddPoint(480, 26)
+size_64.AddPoint(456, 26)
+size_64.SetFill(0.16, 0.16, 0.20, 1.0)
+size_64.SetOrder(21)
+palette.AddSize(@size_64, 64.0)
+steps.spawn(RenderProvider::TextLabel size_64_word)
+size_64_word.Create()
+size_64_word.SetPosition(463, 10)
+size_64_word.SetSize(1)
+size_64_word.SetColor(0.80, 0.80, 0.84, 1.0)
+size_64_word.SetText(64)
+size_64_word.SetOrder(22)
+palette.AddSize(@size_64_word, 64.0)
 
 # ── the layer window, top-right of the paper ─────────────────────────────────
 #
@@ -212,8 +404,21 @@ layers_pane.SetPosition(740, 44)
 layers_pane.SetOrder(25)
 
 spawn PaintProvider::PaintLayerPanel layers
-run PaintProvider/scripts/paint_layers.etcs panel=layers_pane doc=doc list=layers
+run PaintProvider/scripts/paint_layers.etcs panel=layers_pane doc=doc list=layers palette=palette
 layers.Refresh()
+
+# ── the text bar ─────────────────────────────────────────────────────────────
+#
+# Over the text box that is typed into, wherever that is: PaintTextBar moves it and
+# shows it. On the sheet and not a popup, since a press beside it is a press on the
+# paper, which is how the next box is begun.
+sheet_root.spawn(RenderProvider::CompositeDrawable2D text_pane)
+text_pane.Create(296, 28)
+text_pane.SetBackground(0.10, 0.10, 0.13, 0.96)
+text_pane.SetOrder(26)
+text_pane.SetHidden(1)
+spawn PaintProvider::PaintTextBar text_bar
+run PaintProvider/scripts/paint_textbar.etcs pane=text_pane palette=palette doc=doc surface=canvas window=text_bar
 
 # ── the colour wheel's pane ──────────────────────────────────────────────────
 #
@@ -252,14 +457,13 @@ spawn PaintProvider::PaintColorWheel wheel
 wheel.Create(110, 110, 96)
 wheel.BindTool(@brush)
 wheel.BindPalette(@palette)
-wheel.BindSurface(@canvas)
 wheel.SetValue(1.0)
 # And the palette reaches back, so a swatch's own arrow can open the wheel above
 # it and aim the pick at that swatch (PaintPalette::AddWheelArrow).
 palette.BindWheel(@wheel)
 
 # ── one input machine for the sheet (toolbar is scenery inside it) ──────────
-spawn PaintProvider::PaintInput input
+main.spawn(PaintProvider::PaintInput input)
 input.Create(@doc, @brush, @canvas)
 input.SetBrush(6.0, 0.10, 0.10, 0.12, 1.0)
 input.BindRoot(@sheet_root)
@@ -278,14 +482,13 @@ input.SetWheelPane(0)
 # ctrl+PageDown / ctrl+PageUp switch pages: the present page is saved first if
 # it changed since it was loaded (PaintDocument::revision), then the neighbour
 # is loaded. `pages.New()` opens a fresh page; `pages.List()` says what there is.
-# They last as long as the run does.
+# They last as long as the run does, and the run is kept (below).
 
 spawn PaintProvider::PaintPages pages
 pages.Create(@doc)
-pages.BindSurface(@canvas)
 input.BindPages(@pages)
 
-spawn PaintProvider::PaintInput wheel_input
+main.spawn(PaintProvider::PaintInput wheel_input)
 wheel_input.Create(@doc, @brush, @canvas)
 wheel_input.BindRoot(@wheel_pane)
 wheel_input.BindWheel(@wheel)
@@ -295,7 +498,7 @@ wheel_input.SetWheelPane(1)
 #
 # Budget 1: the topmost pane containing the point, and nobody below it. That is
 # what stops a press on the wheel from also landing on the picture underneath.
-spawn PaintProvider::PaintRouter router
+main.spawn(PaintProvider::PaintRouter router)
 router.Create(1)
 router.AddPane(@sheet_root, @input)
 
@@ -308,9 +511,8 @@ wheel.BindPane(@wheel_pane, @wheel_input)
 # one place on the sheet that is neither picture nor toolbar nor scale: the band
 # is 36px, its label sits at y=16 (show_edge_ruler puts the extent at
 # oy - band_h + 2), so an octagon in the 2..14 square above it overlaps nothing.
-# A child of sheet_root like the zoom steps, for the same reason: the band is
-# drawn INTO the sheet's retained raster and children go over it every compose,
-# so the ruler's own clear never takes the gear with it.
+# A child of sheet_root, over the frame the band is drawn on, so the ruler's own
+# clear never takes the gear with it.
 #
 # A press on it is scenery routed to `input` -- inside sheet_root, outside the
 # canvas -- and PaintInput::RouteEvent asks the palette first, which is where
@@ -335,17 +537,16 @@ gear.SetOrder(21)
 # until opened, for the reason wheel_pane is. Not retained: its contents are
 # nodes (paint_menu.etcs) and the compositor draws them from the tree.
 sheet_root.spawn(RenderProvider::CompositeDrawable2D menu_pane)
-menu_pane.Create(200, 348)
+menu_pane.Create(200, 386)
 menu_pane.SetPosition(4, 18)
 menu_pane.SetOrder(29)
 menu_pane.SetBackground(0.10, 0.10, 0.13, 0.96)
 menu_pane.SetHidden(1)
 
-# The pending extent and anchor the menu edits, seeded from the document, and
-# the surface it re-renders once a resize or a new canvas has landed.
-spawn PaintProvider::PaintCanvasMenu menu
+# The pending extent and anchor the menu edits, seeded from the document. Under `main`
+# because a picture that is loaded comes in here, and is an input like a stroke.
+main.spawn(PaintProvider::PaintCanvasMenu menu)
 menu.Create(@doc)
-menu.BindSurface(@canvas)
 
 # Its own input, exactly as the wheel has one: a pane is a root to pick in and
 # an input to hand the pick to (PaintRouter::AddPane), and this pane is not the
@@ -353,23 +554,27 @@ menu.BindSurface(@canvas)
 # entry (AddCall) -- and because, with a popup open, the palette is what says a
 # press on the pane's backing is the popup's and not a stroke (PaintPalette::
 # Apply), so no BindCanvas is needed here.
-spawn PaintProvider::PaintInput menu_input
+main.spawn(PaintProvider::PaintInput menu_input)
 menu_input.Create(@doc, @brush, @canvas)
 menu_input.BindRoot(@menu_pane)
 menu_input.BindPalette(@palette)
+# A page opened or a picture brought in from here is another stack of layers.
+menu_input.BindPanel(@layers)
 
-run PaintProvider/scripts/paint_menu.etcs pane=menu_pane palette=palette menu=menu
+spawn PaintProvider::PaintPagePanel page_list
+run PaintProvider/scripts/paint_menu.etcs pane=menu_pane palette=palette menu=menu list=page_list
+menu_input.BindPageList(@page_list)
 
-# The store the menu lists and that `new` adds to. Bound after the script has
-# declared the rows, so the first RefreshPages has somewhere to write.
+# What the list shows and `new` adds to.
 menu.BindPages(@pages)
+page_list.BindPages(@pages)
 
 palette.BindRouter(@router)
 palette.AddPopup(@gear, @menu_pane, @menu_input)
 
 # ── the import prompt ────────────────────────────────────────────────────────
 #
-# A popup with no node to press for it: the page's upload hands the file's
+# A popup with no node to press for it: a file that was picked hands its
 # path to menu.OfferImport, which opens this pane and asks whether the picture
 # is another layer or a new canvas (paint_import.etcs). Over the middle of the
 # paper, order 29 like the menu, its own input for the reason menu_input is.
@@ -380,18 +585,98 @@ import_pane.SetOrder(29)
 import_pane.SetBackground(0.10, 0.10, 0.13, 0.96)
 import_pane.SetHidden(1)
 
-spawn PaintProvider::PaintInput import_input
+main.spawn(PaintProvider::PaintInput import_input)
 import_input.Create(@doc, @brush, @canvas)
 import_input.BindRoot(@import_pane)
 import_input.BindPalette(@palette)
+import_input.BindPanel(@layers)
 
-run PaintProvider/scripts/paint_import.etcs pane=import_pane palette=palette menu=menu
+run PaintProvider/scripts/paint_import.etcs pane=import_pane palette=palette menu=menu input=import_input
 menu.BindTool(@brush)
-menu.BindImportPrompt(@palette, @import_pane, @import_input, @import_name)
+
+# The hint, over everything: what the control under the pointer does. The bar has
+# its own sentences (paint_toolbar.etcs), and these are the sheet's.
+sheet_root.spawn(RenderProvider::TextLabel hint)
+hint.Create()
+hint.SetSize(1)
+hint.SetColor(0.94, 0.94, 0.92, 1.0)
+hint.SetBackground(0.06, 0.06, 0.08, 0.92)
+hint.SetPadding(4)
+hint.SetOrder(40)
+palette.BindHint(@hint)
+palette.AddHint(@zoom_out, Shows the page smaller.)
+palette.AddHint(@zoom_in, Shows the page larger.)
+palette.AddHint(@tool_move, Drag to move the view, or from inside a selection to carry it.)
+palette.AddHint(@undo_btn, Takes back your last change.)
+palette.AddHint(@redo_btn, Puts back what you took back last.)
+palette.AddHint(@size_1, A brush 1 pixel wide.)
+palette.AddHint(@size_2, A brush 2 pixels wide.)
+palette.AddHint(@size_4, A brush 4 pixels wide.)
+palette.AddHint(@size_8, A brush 8 pixels wide.)
+palette.AddHint(@size_16, A brush 16 pixels wide.)
+palette.AddHint(@size_32, A brush 32 pixels wide.)
+palette.AddHint(@size_64, A brush 64 pixels wide.)
+palette.AddHint(@gear, The canvas: its size, its pages, files in and out.)
+
+# ── the panes fit the window ─────────────────────────────────────────────────
+#
+# A column: the ruler's frame, with the paper inset 36 in it, takes what is left
+# over by the steps and the toolbar. The router hands the size on, since what a
+# press lands on depends on it (PaintRouter::FollowResize, below).
+spawn LayoutProvider::Layout panes
+panes.Create(1024, 768)
+panes.AddBox(@sheet_root, 0, 1, 0.0, 1, 0.0)
+panes.SetDirection(@sheet_root, 1)
+panes.AddBox(@ruler_frame, @sheet_root, 1, 0.0, 1, 0.0)
+panes.SetPadding(@ruler_frame, 36.0)
+panes.AddBox(@paper_pane, @ruler_frame, 1, 0.0, 1, 0.0)
+panes.AddBox(@steps, @sheet_root, 1, 0.0, 2, 28.0)
+panes.AddBox(@bar, @sheet_root, 1, 0.0, 2, 64.0)
+panes.Solve()
+
+# The sheet's view projects on the graphics card where the page has one
+# (ontology/View.h): a Device under it, as under kart's eye.
+sheet_root.spawn(RenderProvider::Device sheet_dev)
+sheet_dev.Create(@gpu)
+
+# A held +/- steps with the frames, so the frames it is held for are inputs too.
+main.spawn(PaintProvider::PaintRepeat pump)
+pump.BindPalette(@palette)
+
+# ── what is kept: the inputs ─────────────────────────────────────────────────
+#
+# ONE FILE, ONE PATH, TWO SUBSTRATES. The database is sqlite at a path, here as
+# on the desktop; in the browser the path is under /persist, which outlives the
+# tab (DatabaseProvider/OS/PersistDir.h).
+#
+# Everything a hand does comes in under `main`, through the router, the inputs
+# and the pump. Started with --resume, those go back in here, before the first new one
+# can arrive, and make the strokes and the pages again. What they change stands
+# outside `main`, so a Record of it is only good for checking, and every input is
+# gone through.
+
+# The page, for others to draw on: hosted or joined from the page's own form
+# (session.js), with the network's half in paint_host.etcs and paint_join.etcs.
+main.spawn(PaintProvider::PaintShare share)
+share.Create(@input)
+spawn NetworkProvider::Session session
+
+spawn ShellProvider::Shell sh
+sh.Create()
+spawn DatabaseProvider::LocalDatabase db
+db.Connect(/persist/run.db)
+db.Kept(@main) -> sh.Resume()
+# Whoever it was shared with is not here any more: what is on it is one's own.
+share.Leave()
+detach ShellProvider/scripts/keep_run.etcs sh=sh top=main store=db
+# The window as it is now, after the sizes it had in the run that was put back.
+# It is an input, and an input is held until keep_run has stored it.
+router.FollowResize(@main, @panes)
 
 # `view` presents whatever sheet_root composed -- the document plus the readout
-# over it. Retained, so a zoom or a stroke shows up without anything having to
-# be told to redraw.
+# over it. Asked for as the tree
+# changes, so a zoom or a stroke shows up without anything having to be told to
+# redraw.
 view.Compose(@sheet_root)
 
 # ── the pumps ────────────────────────────────────────────────────────────────
@@ -399,13 +684,10 @@ view.Compose(@sheet_root)
 # One frame edge per surface: each presents its own raster to its own element, and
 # neither knows the other exists. The last edge blocks this thread, which in the
 # browser is a detached worker.
-detach RenderProvider/scripts/render_frames.etcs view=view
 # What Paint shows, to the node that shows it.
 spawn PaintProvider::PaintFeed feed
 detach paint_feed.etcs feed=feed into=sheet_root
 # The surface's frame ticks, for the toolbar's held +/-.
-spawn PaintProvider::PaintRepeat pump
-pump.BindPalette(@palette)
 detach paint_repeat.etcs view=view pump=pump
 # Routed now, because there is more than one pane: the router decides which one
 # the pointer is over before anything interprets it. paint_pointer.etcs is still

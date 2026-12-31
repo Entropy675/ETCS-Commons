@@ -10,14 +10,15 @@
 # touched again, so if selecting a tool disturbed either of them the counts
 # below would move.
 #
-# EVERY ASSERTION IS A PIXEL COUNT, because that is the only thing that
+# EVERY ASSERTION BUT ONE IS A PIXEL COUNT, because that is the only thing that
 # distinguishes "the tool ran" from "the tool ran and drew nothing". A report
 # that merely said which kind was selected would pass with every commit path
-# removed.
+# removed. The one is the glyph tool's: its text is the document's, not the
+# layer's, so the document says what it holds.
 #
 # Counts are cumulative: the layer is not cleared between gestures, so each
 # report should be strictly larger than the one before it except where the tool
-# commits nothing (ruler) or covers ground it already covered.
+# puts no pixels in the layer (ruler, glyph) or covers ground it already covered.
 
 spawn RenderProvider::Instance gpu
 gpu.Create()
@@ -114,18 +115,24 @@ router.Pointer(320, 260)
 router.Release()
 ink.Report()
 
-# ── glyph: text INTO the layer's pixels ──────────────────────────────────
+# ── glyph: a box the document holds, typed into ──────────────────────────
 #
-# Placed centred on the click (see PaintInput::place_glyphs), and counted like
-# everything else -- text that landed beside the picture rather than in it
-# would leave this number unchanged.
+# The drag places the box (PaintInput::place_text_box) and leaves it selected,
+# so the four keys land in it, in lower case with no shift held, and Enter lets
+# it go. The document's report must say one text box at 20,220, 120x40, holding
+# "etcs", and the layer's count must be the ruler's: the text stays text.
 
 tool.SetKind(glyph)
-tool.SetText(ETCS)
-tool.SetTextSize(24)
-router.Pointer(120, 250)
+router.Pointer(20, 220)
 router.Press()
+router.Pointer(140, 260)
 router.Release()
+router.Key(69)
+router.Key(84)
+router.Key(67)
+router.Key(83)
+router.Key(257)
+doc.Report()
 ink.Report()
 
 # ── fill: one click, bounded by colour ───────────────────────────────────

@@ -1,0 +1,95 @@
+#!/usr/bin/env etcs
+#IMPORT ACE_ROOT/modules
+
+# THE MATCH ON A CAMERA'S CANVAS: the card, the frame counter, how to play and
+# the little board down the screen's left side, and the match bound to the eye
+# it steers (on this runtime's own ball) -- the same for a window and a page.
+#
+#   run GolfProvider/scripts/golf_play.etcs game=game world=world eye=eye screen=screen view=view hud=hud
+#
+# `hud` is the layout `screen` is a box of: the labels are boxes in that box, each
+# at its own corner of it, placed when whoever runs this has it Solve.
+#
+# Then: drag your ball back to aim (the arrow is the shot, opposite the drag)
+# and let go to putt -- along the ground it is on, wherever the camera is;
+# drag anywhere else, or with the right button, to walk the camera round the
+# ball; the wheel brings it in and out. Loft is the camera brought down while
+# a pull is held (the right button with the left): the shot tips up off the
+# ground by as much. E arms a power, and a left press and release puts it down
+# where the pointer is; letting go of the right button while the left holds a
+# pull or a power puts it down. In the lobby the menu is up: M folds it.
+
+requires game [GolfMatch]
+requires world [Scene3D]
+requires eye [Camera3D]
+requires screen [CompositeDrawable2D]
+requires view
+requires hud [Layout]
+
+screen.spawn(RenderProvider::TextLabel card)
+card.Create(20)
+card.SetText(golf)
+card.SetColor(1.0, 1.0, 0.85, 1.0)
+card.SetBackground(0.0, 0.0, 0.0, 0.45)
+card.SetPadding(6)
+card.SetOrder(11)
+hud.AddBox(@card, @screen, 0, 0.0, 0, 0.0)
+hud.Anchor(@card, 0, 0, 16.0, 16.0)
+
+# The view's pictures a second and what draws them, gpu or cpu; then what they
+# take in milliseconds: the work on one, the most work, the longest wait between
+# two (TextLabel.h).
+screen.spawn(RenderProvider::TextLabel fps)
+fps.Create(16)
+fps.SetText(%f fps %d / work %w ms / worst %W / longest gap %g)
+fps.BindFps(@view)
+fps.SetColor(0.75, 0.9, 0.8, 1.0)
+fps.SetBackground(0.0, 0.0, 0.0, 0.35)
+fps.SetPadding(4)
+fps.SetOrder(11)
+hud.AddBox(@fps, @screen, 0, 0.0, 0, 0.0)
+hud.Anchor(@fps, 0, 0, 16.0, 52.0)
+
+screen.spawn(RenderProvider::TextLabel howto)
+howto.Create(16)
+howto.SetText(drag from your ball: putt / right-drag: look, or loft while pulling / wheel: zoom)
+howto.SetColor(0.75, 0.9, 0.8, 1.0)
+howto.SetBackground(0.0, 0.0, 0.0, 0.35)
+howto.SetPadding(4)
+howto.SetOrder(11)
+hud.AddBox(@howto, @screen, 0, 0.0, 0, 0.0)
+hud.Anchor(@howto, 0, 0, 16.0, 84.0)
+screen.spawn(RenderProvider::TextLabel keys)
+keys.Create(16)
+keys.SetText(E then click: a power / let go of right: cancel / Tab: scores / M: menu)
+keys.SetColor(0.75, 0.9, 0.8, 1.0)
+keys.SetBackground(0.0, 0.0, 0.0, 0.35)
+keys.SetPadding(4)
+keys.SetOrder(11)
+hud.AddBox(@keys, @screen, 0, 0.0, 0, 0.0)
+hud.Anchor(@keys, 0, 0, 16.0, 108.0)
+
+# The little board: eight rows, placed in it by the match.
+screen.spawn(RenderProvider::CompositeDrawable2D board)
+board.Create(300, 260)
+board.SetOrder(12)
+hud.AddBox(@board, @screen, 0, 0.0, 0, 0.0)
+hud.Anchor(@board, 0, 0, 16.0, 140.0)
+run golf_board.etcs board=board game=game
+run golf_board.etcs board=board game=game
+
+game.BindWorld(@world)
+game.BindCamera(@eye)
+game.BindCard(@card)
+
+# The lobby's menu, in the middle of the screen: the course, how long a hole has,
+# your colour and name, and the host's start.
+screen.spawn(RenderProvider::Menu menu)
+menu.Create(640, 430)
+menu.SetOrder(20)
+game.BindMenu(@menu)
+
+game.SetPower(3.0, 12.0)
+# Looking down 55 degrees. A pull starts along the ground whatever this is;
+# bringing the camera down from where it was at the press is the loft.
+game.SetOrbit(7.0, 0.0, 55.0)

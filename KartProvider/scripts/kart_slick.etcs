@@ -1,0 +1,25 @@
+#!/usr/bin/env etcs
+# A slick of the pool: a node and its own mesh, the oil laid over the ground
+# it was spilled on (KartBattle::drapeLocked).
+#   run kart_slick.etcs world=<Scene3D> battle=<KartBattle>
+requires world [Scene3D]
+requires battle [KartBattle]
+world.spawn(RenderProvider::Mesh shape)
+shape.Create()
+world.spawn(RenderProvider::Scene3D slick)
+slick.Create(1.0, 1.0, 1.0)
+slick.SetMesh(@shape)
+battle.AddSlickNode(@slick, @shape)
+# Its flames when it burns: a thin blue sheet over it, orange at the edges -- each a
+# node and its mesh, remade as the fire runs (KartBattle's flamesLocked). Drawn only.
+world.spawn(RenderProvider::Mesh blue_shape)
+blue_shape.Create()
+world.spawn(RenderProvider::Scene3D blue)
+blue.Create(1.0, 1.0, 1.0)
+blue.SetMesh(@blue_shape)
+world.spawn(RenderProvider::Mesh orange_shape)
+orange_shape.Create()
+world.spawn(RenderProvider::Scene3D orange)
+orange.Create(1.0, 1.0, 1.0)
+orange.SetMesh(@orange_shape)
+battle.AddSlickFlames(@blue, @blue_shape, @orange, @orange_shape)

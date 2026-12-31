@@ -1,0 +1,9 @@
+#!/usr/bin/env etcs
+# A spot for a power: a gold box stood on an edge, that a ball rolls through.
+#   run golf_spot.etcs world=<Scene3D> game=<GolfMatch>
+requires world [Scene3D]
+requires game [GolfMatch]
+world.spawn(RenderProvider::Scene3D box)
+box.Create(0.55, 0.55, 0.55)
+box.SetColor(0.98, 0.78, 0.15, 1.0)
+game.AddSpotNode(@box)

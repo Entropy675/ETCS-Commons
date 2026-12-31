@@ -1,0 +1,13 @@
+#!/usr/bin/env etcs
+#IMPORT ACE_ROOT/modules
+
+# A GUEST'S STAY: its seat in the host's battle for as long as it has one, and then
+# the links it came by closed, so it can come again.
+#   detach KartProvider/scripts/kart_guest.etcs battle=<KartBattle> far=<the host's battle> peer=<the link to the host> hall_peer=<the link to the hall>
+requires battle [KartBattle]
+requires far
+requires peer [Peer]
+requires hall_peer [Peer]
+run kart_emit.etcs battle=battle far=far
+peer.Close()
+hall_peer.Close()

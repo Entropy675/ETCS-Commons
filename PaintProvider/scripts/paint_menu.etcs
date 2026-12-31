@@ -3,7 +3,7 @@
 
 # THE SETTINGS MENU: what the gear in the sheet's top-left corner opens.
 #
-#     run PaintProvider/scripts/paint_menu.etcs pane=<Drawable2D> palette=<PaintPalette> menu=<PaintCanvasMenu>
+#     run PaintProvider/scripts/paint_menu.etcs pane=<Drawable2D> palette=<PaintPalette> menu=<PaintCanvasMenu> list=<PaintPagePanel>
 #
 # Like the toolbar, the LOOK is here and the MEANING is C++ -- but this panel
 # needs no kind of its own in PaintPalette: every control is a rectangle bound
@@ -13,7 +13,7 @@
 # readouts bound here, and paints the chosen anchor cell -- the script never
 # has to keep any of that in step.
 #
-# Coordinates are the pane's own (200x224), so moving the pane moves the menu.
+# Coordinates are the pane's own (200x386), so moving the pane moves the menu.
 # Rectangles at order 1, their words at order 2 so the fill does not hide them;
 # a word is bound to the same verb as its rectangle, since a label is a sibling
 # rather than a child and a press on it picks the label.
@@ -21,6 +21,7 @@
 requires pane    [Drawable]
 requires palette [PaintPalette]
 requires menu    [PaintCanvasMenu]
+requires list    [PaintPagePanel]
 
 pane.spawn(RenderProvider::TextLabel menu_title)
 menu_title.Create()
@@ -433,12 +434,8 @@ palette.AddCall(@menu_load_word, @menu, PaintCanvasMenu.Load)
 
 # ── the pages ────────────────────────────────────────────────────────────────
 #
-# Every `new` saves the page it leaves and opens a fresh one (ApplyNew), so the
-# list below is the session's history: newest first, the one on screen
-# highlighted, and a press on a row loads that page. The rows are bound by
-# INDEX -- which page is in which row changes whenever one is added, so the id
-# is the menu's to remember and not this file's (BindPageRow).
-
+# Newest first, five at a time, and the wheel over them goes through the rest. What
+# a press on a row does is PaintPagePanel's; one row is paint_page_row.etcs.
 pane.spawn(RenderProvider::TextLabel menu_pages_word)
 menu_pages_word.Create()
 menu_pages_word.SetPosition(8, 226)
@@ -447,97 +444,38 @@ menu_pages_word.SetColor(0.79, 0.71, 0.35, 1.0)
 menu_pages_word.SetText(pages)
 menu_pages_word.SetOrder(2)
 
-pane.spawn(RenderProvider::PolygonDrawable2D menu_page_0)
-menu_page_0.Create()
-menu_page_0.AddPoint(8, 242)
-menu_page_0.AddPoint(192, 242)
-menu_page_0.AddPoint(192, 260)
-menu_page_0.AddPoint(8, 260)
-menu_page_0.SetFill(0.16, 0.16, 0.20, 1.0)
+pane.spawn(RenderProvider::CompositeDrawable2D menu_pages)
+menu_pages.Create(184, 138)
+menu_pages.SetPosition(8, 240)
+menu_pages.SetOrder(1)
+list.Create(@menu_pages)
+
+menu_pages.spawn(RenderProvider::CompositeDrawable2D menu_page_0)
+menu_page_0.Create(184, 26)
+menu_page_0.SetPosition(0, 0)
 menu_page_0.SetOrder(1)
-palette.AddCall(@menu_page_0, @menu, PaintCanvasMenu.LoadPage, 0)
-pane.spawn(RenderProvider::TextLabel menu_page_word_0)
-menu_page_word_0.Create()
-menu_page_word_0.SetPosition(14, 247)
-menu_page_word_0.SetSize(1)
-menu_page_word_0.SetColor(0.90, 0.90, 0.88, 1.0)
-menu_page_word_0.SetText(-)
-menu_page_word_0.SetOrder(2)
-palette.AddCall(@menu_page_word_0, @menu, PaintCanvasMenu.LoadPage, 0)
-menu.BindPageRow(0, @menu_page_0, @menu_page_word_0)
+run paint_page_row.etcs row=menu_page_0 list=list palette=palette
 
-pane.spawn(RenderProvider::PolygonDrawable2D menu_page_1)
-menu_page_1.Create()
-menu_page_1.AddPoint(8, 262)
-menu_page_1.AddPoint(192, 262)
-menu_page_1.AddPoint(192, 280)
-menu_page_1.AddPoint(8, 280)
-menu_page_1.SetFill(0.16, 0.16, 0.20, 1.0)
+menu_pages.spawn(RenderProvider::CompositeDrawable2D menu_page_1)
+menu_page_1.Create(184, 26)
+menu_page_1.SetPosition(0, 28)
 menu_page_1.SetOrder(1)
-palette.AddCall(@menu_page_1, @menu, PaintCanvasMenu.LoadPage, 1)
-pane.spawn(RenderProvider::TextLabel menu_page_word_1)
-menu_page_word_1.Create()
-menu_page_word_1.SetPosition(14, 267)
-menu_page_word_1.SetSize(1)
-menu_page_word_1.SetColor(0.90, 0.90, 0.88, 1.0)
-menu_page_word_1.SetText(-)
-menu_page_word_1.SetOrder(2)
-palette.AddCall(@menu_page_word_1, @menu, PaintCanvasMenu.LoadPage, 1)
-menu.BindPageRow(1, @menu_page_1, @menu_page_word_1)
+run paint_page_row.etcs row=menu_page_1 list=list palette=palette
 
-pane.spawn(RenderProvider::PolygonDrawable2D menu_page_2)
-menu_page_2.Create()
-menu_page_2.AddPoint(8, 282)
-menu_page_2.AddPoint(192, 282)
-menu_page_2.AddPoint(192, 300)
-menu_page_2.AddPoint(8, 300)
-menu_page_2.SetFill(0.16, 0.16, 0.20, 1.0)
+menu_pages.spawn(RenderProvider::CompositeDrawable2D menu_page_2)
+menu_page_2.Create(184, 26)
+menu_page_2.SetPosition(0, 56)
 menu_page_2.SetOrder(1)
-palette.AddCall(@menu_page_2, @menu, PaintCanvasMenu.LoadPage, 2)
-pane.spawn(RenderProvider::TextLabel menu_page_word_2)
-menu_page_word_2.Create()
-menu_page_word_2.SetPosition(14, 287)
-menu_page_word_2.SetSize(1)
-menu_page_word_2.SetColor(0.90, 0.90, 0.88, 1.0)
-menu_page_word_2.SetText(-)
-menu_page_word_2.SetOrder(2)
-palette.AddCall(@menu_page_word_2, @menu, PaintCanvasMenu.LoadPage, 2)
-menu.BindPageRow(2, @menu_page_2, @menu_page_word_2)
+run paint_page_row.etcs row=menu_page_2 list=list palette=palette
 
-pane.spawn(RenderProvider::PolygonDrawable2D menu_page_3)
-menu_page_3.Create()
-menu_page_3.AddPoint(8, 302)
-menu_page_3.AddPoint(192, 302)
-menu_page_3.AddPoint(192, 320)
-menu_page_3.AddPoint(8, 320)
-menu_page_3.SetFill(0.16, 0.16, 0.20, 1.0)
+menu_pages.spawn(RenderProvider::CompositeDrawable2D menu_page_3)
+menu_page_3.Create(184, 26)
+menu_page_3.SetPosition(0, 84)
 menu_page_3.SetOrder(1)
-palette.AddCall(@menu_page_3, @menu, PaintCanvasMenu.LoadPage, 3)
-pane.spawn(RenderProvider::TextLabel menu_page_word_3)
-menu_page_word_3.Create()
-menu_page_word_3.SetPosition(14, 307)
-menu_page_word_3.SetSize(1)
-menu_page_word_3.SetColor(0.90, 0.90, 0.88, 1.0)
-menu_page_word_3.SetText(-)
-menu_page_word_3.SetOrder(2)
-palette.AddCall(@menu_page_word_3, @menu, PaintCanvasMenu.LoadPage, 3)
-menu.BindPageRow(3, @menu_page_3, @menu_page_word_3)
+run paint_page_row.etcs row=menu_page_3 list=list palette=palette
 
-pane.spawn(RenderProvider::PolygonDrawable2D menu_page_4)
-menu_page_4.Create()
-menu_page_4.AddPoint(8, 322)
-menu_page_4.AddPoint(192, 322)
-menu_page_4.AddPoint(192, 340)
-menu_page_4.AddPoint(8, 340)
-menu_page_4.SetFill(0.16, 0.16, 0.20, 1.0)
+menu_pages.spawn(RenderProvider::CompositeDrawable2D menu_page_4)
+menu_page_4.Create(184, 26)
+menu_page_4.SetPosition(0, 112)
 menu_page_4.SetOrder(1)
-palette.AddCall(@menu_page_4, @menu, PaintCanvasMenu.LoadPage, 4)
-pane.spawn(RenderProvider::TextLabel menu_page_word_4)
-menu_page_word_4.Create()
-menu_page_word_4.SetPosition(14, 327)
-menu_page_word_4.SetSize(1)
-menu_page_word_4.SetColor(0.90, 0.90, 0.88, 1.0)
-menu_page_word_4.SetText(-)
-menu_page_word_4.SetOrder(2)
-palette.AddCall(@menu_page_word_4, @menu, PaintCanvasMenu.LoadPage, 4)
-menu.BindPageRow(4, @menu_page_4, @menu_page_word_4)
+run paint_page_row.etcs row=menu_page_4 list=list palette=palette

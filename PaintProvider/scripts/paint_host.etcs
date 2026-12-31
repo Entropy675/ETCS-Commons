@@ -1,0 +1,25 @@
+#!/usr/bin/env etcs
+#IMPORT ACE_ROOT/modules
+
+# SHARE THIS RUNTIME'S PAGE, and be found.
+#
+#     spawn NetworkProvider::Session session
+#     session.SetName(ann)
+#     share.Host(ann)
+#     run PaintProvider/scripts/paint_host.etcs share=share session=session
+#
+# A guest may follow what is done on the page (Inputs) and take a seat at it (Take),
+# and nothing else. The hall lists it by the session's name for as long as this
+# runtime is linked there (NetworkProvider/scripts/session_host.etcs).
+
+requires share [PaintShare]
+requires session [Session]
+
+spawn NetworkProvider::Peer hall_peer
+spawn NetworkProvider::Lobby hall
+session.Hall(@hall_peer @hall)
+
+share.Begin()
+spawn NetworkProvider::Room room
+room.Publish(game @share Inputs Take)
+session.Host(@room @hall paint)

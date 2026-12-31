@@ -1,0 +1,28 @@
+#!/usr/bin/env etcs
+#IMPORT ACE_ROOT/modules
+
+# HOST THIS RUNTIME'S MATCH, and be found.
+#
+#     spawn NetworkProvider::Session session
+#     session.SetName(ann)
+#     game.Host(ann)
+#     run GolfProvider/scripts/golf_host.etcs game=game session=session
+#
+# A guest may follow what enters the match (Inputs) and take a seat in it (Take),
+# and nothing else. The hall lists it by the session's name for as long as this
+# runtime is linked there (NetworkProvider/scripts/session_host.etcs), with how full
+# the match is, until the session is over.
+
+requires game [GolfMatch]
+requires session [Session]
+
+# `ensure`, not `spawn`: run by the page, what this names is the runtime's, and the
+# next time takes the same links and copies again.
+ensure NetworkProvider::Peer hall_peer
+ensure NetworkProvider::Lobby hall
+session.Hall(@hall_peer @hall)
+
+ensure NetworkProvider::Room room
+room.Publish(game @game Inputs Take)
+session.Host(@room @hall golf)
+detach golf_hall.etcs game=game hall=hall hall_peer=hall_peer

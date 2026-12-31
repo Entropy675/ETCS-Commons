@@ -1,0 +1,9 @@
+#!/usr/bin/env etcs
+# A slab of the pool: the match sizes, turns and colours it, and gives it its
+# material (a green's, a wall's, sand's) for the hole in play.
+#   run golf_slab.etcs world=<Scene3D> game=<GolfMatch>
+requires world [Scene3D]
+requires game [GolfMatch]
+world.spawn(RenderProvider::Scene3D slab)
+slab.Create(1.0, 1.0, 1.0)
+game.AddSlabNode(@slab)

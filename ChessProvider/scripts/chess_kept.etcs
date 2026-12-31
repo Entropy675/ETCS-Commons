@@ -1,0 +1,24 @@
+#!/usr/bin/env etcs
+#IMPORT ACE_ROOT/modules
+
+# A GAME THAT IS KEPT, and can be gone on with.
+#
+#     ./bin/etcs modules/ChessProvider/scripts/chess_kept.etcs              a new run
+#     ./bin/etcs --resume modules/ChessProvider/scripts/chess_kept.etcs     go on with the last one
+#
+# Every act is kept as it enters. A resume hands them over again, which makes the
+# same game: its moves, who held which side, and what was said. Hosted after that
+# (chess_host.etcs), it goes on as it stands.
+
+spawn ChessProvider::ChessGame game
+
+spawn ShellProvider::Shell sh
+sh.Create()
+spawn DatabaseProvider::LocalDatabase store
+store.Connect(./chess_run.db)
+
+# Before anything can enter the game, and from there on every act is kept.
+store.Kept(@game) -> sh.Resume()
+detach ShellProvider/scripts/keep_run.etcs sh=sh top=game store=store
+
+game.Status()

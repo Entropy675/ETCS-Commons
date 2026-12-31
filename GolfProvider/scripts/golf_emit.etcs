@@ -1,0 +1,8 @@
+#!/usr/bin/env etcs
+#IMPORT ACE_ROOT/modules
+
+# A GUEST'S SEAT IN THE HOST'S MATCH: its words, for as long as this runs.
+#   detach GolfProvider/scripts/golf_emit.etcs game=<GolfMatch> far=<the host's match>
+requires game [GolfMatch]
+requires far
+game.Emit() -> far.Take()

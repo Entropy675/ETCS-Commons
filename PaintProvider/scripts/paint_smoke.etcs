@@ -49,7 +49,7 @@ editor_surface.Create(@sheet)
 editor_surface.AttachDocument(@doc)
 editor_surface.Render()
 
-spawn PaintProvider::PaintInput input
+main.spawn(PaintProvider::PaintInput input)
 input.Create(@doc, @brush, @editor_surface)
 input.SetBrush(12.0, 1.0, 0.25, 0.25, 1.0)
 
@@ -59,6 +59,8 @@ input.SetBrush(12.0, 1.0, 0.25, 0.25, 1.0)
 # comes up, the input edge opens, strokes accumulate into the layer -- and the
 # screen stays blank, which reads as "painting is broken" rather than as
 # "nobody asked for a frame".
+# First, so the window is run by the thread that made it.
+detach WindowProvider/scripts/window_run.etcs window=main
 detach RenderProvider/scripts/render_frames.etcs view=view
 
 # What Paint shows, to the sheet.

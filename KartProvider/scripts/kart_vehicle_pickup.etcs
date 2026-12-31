@@ -1,0 +1,51 @@
+#!/usr/bin/env etcs
+# THE PICKUP: four wheels wide apart on a long base -- slow to its low top,
+# slow to turn and to stop, and a tyre that hardly lets go: it slides only
+# boosted on a full lock, and a slide costs it more. Over twice a kart's
+# weight, a big target, a heavy ram.
+#   run kart_vehicle_pickup.etcs battle=<KartBattle>
+# The numbers and the kart's: kart_vehicle_moto.etcs.
+requires battle [KartBattle]
+battle.AddVehicle(pickup)
+battle.Tune(top 19)
+battle.Tune(boost 24 14)
+battle.Tune(push 2 6 2)
+battle.Tune(brake 14)
+battle.Tune(reverse 3 5)
+battle.Tune(coast 1)
+battle.Tune(steer 0.4 0.5 1.8 2.5)
+battle.Tune(wheelbase 2.2)
+battle.Tune(grip 30 16)
+battle.Tune(slide 0.6 0.4)
+battle.Tune(tyres 4 0.85 0.9)
+battle.Tune(tyre 0.56 0.28 0.02)
+battle.Tune(reach 1.25)
+battle.Tune(ram 35)
+
+# boxes it always had, in the driver's colour, and on the cab's roof an orange hat --
+# Claude's, the pen cap on the Pi's standoff. A look of parts has its body from their
+# bounds and weighs what they do (KartBattle's measureLocked): 2.30 karts, near the 2.44
+# its one body said, and a little taller for the hat.
+# ground, +z ahead; KartBattle takes them at its kartScale(). The boxes are its look as it was
+# (1.5 x 0.55 x 2.6 riding at 0.3), each now a part at the kart's own density: 2.30 karts all told,
+# the 2.44 its one body gave it. Painted the livery key (0.85 0.18 0.22), drawn in the driver's colour.
+# the chassis
+battle.Part(box - 0.0000 0.3000 0.0000 0.7500 0.1250 1.3000 0.85 0.18 0.22 1 1 0 0 0)
+# the cab
+battle.Part(box - 0.0000 0.7250 0.4501 0.7000 0.3000 0.4501 0.85 0.18 0.22 1 1 0 0 0)
+# the bonnet
+battle.Part(box - 0.0000 0.5250 1.0800 0.7000 0.1000 0.1801 0.85 0.18 0.22 1 1 0 0 0)
+# the bed's sides
+battle.Part(box - -0.6900 0.5750 -0.6500 0.0600 0.1500 0.6500 0.85 0.18 0.22 1 1 0 0 0)
+battle.Part(box - 0.6900 0.5750 -0.6500 0.0600 0.1500 0.6500 0.85 0.18 0.22 1 1 0 0 0)
+# the tailgate
+battle.Part(box - 0.0000 0.5750 -1.2501 0.6900 0.1500 0.0501 0.85 0.18 0.22 1 1 0 0 0)
+# the bumpers
+battle.Part(box - 0.0000 0.2500 1.3299 0.7500 0.0800 0.0501 0.85 0.18 0.22 1 1 0 0 0)
+battle.Part(box - 0.0000 0.2500 -1.3299 0.7500 0.0800 0.0501 0.85 0.18 0.22 1 1 0 0 0)
+# the lamp bar on the roof
+battle.Part(box - 0.0000 1.0550 0.6001 0.4500 0.0300 0.0501 0.85 0.18 0.22 1 1 0 0 0)
+# the hat: Claude's -- a soft rubber cowboy hat, which is a pen cap, given by Sibte and hung on
+# a standoff of the Pi Claude runs on (2026-12-01). Orange, on the cab's roof behind the lamps,
+# turned a little; its strap hangs down the cab as it hangs down the board.
+battle.Part(hat rubber 0.0500 1.1180 0.4001 0.3000 0.0930 0.2640 1.0 0.45 0.28 1 0.9914 0 0.1305 0)

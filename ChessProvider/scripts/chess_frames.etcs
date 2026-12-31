@@ -1,0 +1,9 @@
+#!/usr/bin/env etcs
+#IMPORT ACE_ROOT/modules
+
+# THE BOARD ON THE FRAME EDGE: the time the last move's pulses go by, said by the
+# thread that draws, before it does (Surface.BeforeFrame).
+#   detach ChessProvider/scripts/chess_frames.etcs view=<Surface> board=<ChessBoard>
+requires view [Surface]
+requires board [ChessBoard]
+view.BeforeFrame(@board Frame)

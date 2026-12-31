@@ -1,0 +1,112 @@
+#!/usr/bin/env etcs
+# SERPENT: five walls across the arena, each open at one end and the next at
+# the other, so the way from one end to the other winds back and forth --
+# pads down every lane to send it round, a spring before the middle of every
+# wall (taken at speed it clears the wall, a short cut for the brave), and two
+# skyways crossing over the middle from lane 2 to lane 5.
+#   run kart_map_serpent.etcs battle=<KartBattle>
+# AddBlock <x> <z> <width> <depth> <height> <yaw>; AddRamp <x> <z> <yaw> <width>
+# <up> <flat> <down> <height>; AddHill <x> <z> <radius> <height>; AddPad <x> <z>
+# <yaw>; AddSpring <x> <z>; AddDeck <x> <z> <width> <depth> <height>; AddPit <x>
+# <z> <width> <depth> <deep>; AddPickupUp <x> <z>, a box on the deck over the
+# spot (KartArena.h). A ramp rises, and a pad pushes, toward its yaw (0 +z,
+# 90 +x, 180 -z, 270 -x); what is in a pit stands on its floor. AddDeckAt <x>
+# <z> <yaw> <width> <depth> <height>: a deck turned, `depth` along its yaw.
+requires battle [KartBattle]
+battle.AddMap(serpent)
+
+# The walls: a hundred and fifty-six long, from the wall's inside to thirty-six
+# short of the other, three high (a kart off a spring at 15 goes eleven up, well
+# over), and open east and west by turns.
+battle.AddBlock(-18.0, -64.0, 156.0, 2.0, 3.0, 0.0)
+battle.AddBlock(18.0, -32.0, 156.0, 2.0, 3.0, 0.0)
+battle.AddBlock(-18.0, 0.0, 156.0, 2.0, 3.0, 0.0)
+battle.AddBlock(18.0, 32.0, 156.0, 2.0, 3.0, 0.0)
+battle.AddBlock(-18.0, 64.0, 156.0, 2.0, 3.0, 0.0)
+# The pads, a lane at a time from the south, each pointing the way the lane
+# runs to its open end.
+battle.AddPad(-30.0, -80.0, 90.0)
+battle.AddPad(30.0, -48.0, 270.0)
+battle.AddPad(-30.0, -16.0, 90.0)
+battle.AddPad(30.0, 16.0, 270.0)
+battle.AddPad(-30.0, 48.0, 90.0)
+battle.AddPad(30.0, 80.0, 270.0)
+# The short cuts: a spring before the middle of each wall, on its south side.
+battle.AddSpring(0.0, -72.0)
+battle.AddSpring(0.0, -40.0)
+battle.AddSpring(0.0, -8.0)
+battle.AddSpring(0.0, 24.0)
+battle.AddSpring(0.0, 56.0)
+
+# THE SKYWAYS, two short cuts over the middle: narrow decks on the diagonals,
+# corner to corner, crossing in the middle one over the other. Each climbs
+# out of lane 2 at one end, the way it runs, and comes down into lane 5 at
+# the other, the far side: west to east low (4.5, a ramp 30 long), east to
+# west high (7, 35 long) -- 1.75 between them where they cross, and both
+# well over the walls (3).
+battle.AddRamp(-72.13, -52.4, 54.0, 4.0, 30.0, 0.0, 0.0, 4.5)
+battle.AddDeckAt(0.0, 0.0, 54.0, 4.0, 148.6, 4.5)
+battle.AddRamp(72.13, 52.4, 234.0, 4.0, 30.0, 0.0, 0.0, 4.5)
+battle.AddRamp(65.05, -47.3, 306.0, 4.0, 35.0, 0.0, 0.0, 7.0)
+battle.AddDeckAt(0.0, 0.0, 306.0, 4.0, 126.1, 7.0)
+battle.AddRamp(-65.05, 47.3, 126.0, 4.0, 35.0, 0.0, 0.0, 7.0)
+
+battle.AddSpawn(-72.0, -80.0)
+battle.AddSpawn(72.0, -48.0)
+battle.AddSpawn(-72.0, -16.0)
+battle.AddSpawn(72.0, 16.0)
+battle.AddSpawn(-72.0, 48.0)
+battle.AddSpawn(72.0, 80.0)
+battle.AddSpawn(36.0, -80.0)
+battle.AddSpawn(-36.0, 80.0)
+
+battle.AddPickup(78.0, -64.0)
+battle.AddPickup(-78.0, -32.0)
+battle.AddPickup(78.0, 0.0)
+battle.AddPickup(-78.0, 32.0)
+battle.AddPickup(78.0, 64.0)
+battle.AddPickup(0.0, -88.0)
+battle.AddPickup(0.0, 88.0)
+battle.AddPickup(48.0, 16.0)
+battle.AddPickup(-48.0, -16.0)
+
+# ── shells (GeometryProvider::Seashell: a coiled tube; SetForm <pitch> <growth> <flat>) ──
+# At three scales, as on the desert: small ones scattered where the floor is open,
+# a mound or a spiral ramp where there is room for one, and past the rim a landmark.
+# Twirly platforms [his ask 2026-12-08, as on the bowl]: each snail now a road coiling up -- 8 wide at the mouth, 5 at
+# the top [b 4, growth 1.6], 1.6 thick [flat 0.2], three turns ~15 high, 4.8 clear between coils at the mouth and 3 at
+# the top, ~26 across; mouth sunk flush [drop = 2 b flat]; kept 13 in from the walls [|x|, |z| <= 82].
+# a whelk, 18 across and 6.5 high: a mound with a road round it to the top.
+spawn GeometryProvider::Seashell serpent_mound
+serpent_mound.Create(9.0, 4.0, 3.0)
+serpent_mound.SetForm(-1.6, 1.6, 0.2)
+battle.AddShape(66.0, -82.0, 90.0, 1.6)
+serpent_mound.Facets() -> battle.TakeFacets()
+serpent_mound.Spheres() -> battle.TakeSpheres()
+# a corkscrew, 18 across: a spiral ramp, 1 in 6.4, to 8.5 up.
+spawn GeometryProvider::Seashell serpent_ramp
+serpent_ramp.Create(7.0, 2.5, 1.25)
+serpent_ramp.SetForm(2.4, 1.5, 0.45)
+battle.AddShape(-60.0, 84.0, 270.0, 0.3)
+serpent_ramp.Facets() -> battle.TakeFacets()
+serpent_ramp.Spheres() -> battle.TakeSpheres()
+# a snail, tip up and mouth in the floor, 8 across and 3 high.
+spawn GeometryProvider::Seashell serpent_a
+serpent_a.Create(9.0, 4.0, 3.0)
+serpent_a.SetForm(-1.6, 1.6, 0.2)
+battle.AddShape(82.0, -14.0, 0.0, 1.6)
+serpent_a.Facets() -> battle.TakeFacets()
+serpent_a.Spheres() -> battle.TakeSpheres()
+# a snail, tip up and mouth in the floor, 8 across and 3 high.
+spawn GeometryProvider::Seashell serpent_b
+serpent_b.Create(9.0, 4.0, 3.0)
+serpent_b.SetForm(-1.6, 1.6, 0.2)
+battle.AddShape(-80.0, 82.0, 180.0, 1.6)
+serpent_b.Facets() -> battle.TakeFacets()
+serpent_b.Spheres() -> battle.TakeSpheres()
+# Past the rim: a nautilus, 58 across and 23 high.
+spawn GeometryProvider::Seashell serpent_far
+serpent_far.Create(22.0, 12.0, 1.5)
+serpent_far.SetForm(0.6, 8.0, 0.7)
+battle.AddScenery(-150.0, 0.0, 270.0)
+serpent_far.Facets() -> battle.TakeFacets()

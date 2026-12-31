@@ -1,0 +1,8 @@
+#!/usr/bin/env etcs
+#IMPORT ACE_ROOT/modules
+
+# A GUEST'S COPY OF THE HOST'S GAME, from what entered it.
+#   detach ChessProvider/scripts/chess_follow.etcs far=<the host's game> game=<ChessGame>
+requires far
+requires game [ChessGame]
+far.Inputs() -> game.Follow()

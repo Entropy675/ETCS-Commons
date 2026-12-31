@@ -1,0 +1,33 @@
+#!/usr/bin/env etcs
+#IMPORT ACE_ROOT/modules
+
+# THE BOARD AND WHAT IS BESIDE IT, on a canvas of 1408 by 1024: the board's 128
+# pixels a square, then the controls, then what happened and was said, a label a
+# line. The same for a window and a page.
+#
+#   run ChessProvider/scripts/chess_play.etcs game=game board=board screen=screen face=face
+
+requires game [ChessGame]
+requires board [ChessBoard]
+requires screen [CompositeDrawable2D]
+requires face [CompositeDrawable2D]
+
+# The board's own pixels: it keeps what it is sent, and nothing is drawn over it.
+face.Create(1024, 1024)
+face.SetRetain(1)
+
+screen.spawn(RenderProvider::Menu panel)
+panel.Create(368, 400)
+panel.SetPosition(1032, 8)
+panel.SetOrder(2)
+
+board.Create(@face)
+board.BindPanel(@panel)
+run chess_rows.etcs screen=screen board=board
+run chess_rows.etcs screen=screen board=board
+run chess_rows.etcs screen=screen board=board
+run chess_row.etcs screen=screen board=board
+run chess_row.etcs screen=screen board=board
+run chess_row.etcs screen=screen board=board
+run chess_row.etcs screen=screen board=board
+board.BindGame(@game)

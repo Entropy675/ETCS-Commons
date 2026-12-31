@@ -1,0 +1,31 @@
+#!/usr/bin/env etcs
+#IMPORT ACE_ROOT/modules
+
+# JOIN A MATCH BY ITS HOST'S NAME.
+#
+#     spawn NetworkProvider::Session session
+#     session.SetName(bob)
+#     session.Seek(ann)
+#     game.Join(bob ann)
+#     run GolfProvider/scripts/golf_join.etcs game=game session=session
+#
+# `game` becomes this runtime's copy of that match, its ball a seat in it. The hall
+# knows who there is: `hall.Find(golf)`.
+
+requires game [GolfMatch]
+requires session [Session]
+
+# `ensure`, not `spawn`: run by the page, what this names is the runtime's, and the
+# next time takes the same links and copies again.
+ensure NetworkProvider::Peer hall_peer
+ensure NetworkProvider::Lobby hall
+session.Hall(@hall_peer @hall)
+
+ensure NetworkProvider::Peer peer
+session.Join(@hall @peer)
+ensure GolfProvider::GolfMatch far
+far.ensure(NetworkProvider::Remote rfar)
+rfar.Bind(game @peer)
+
+detach golf_follow.etcs far=far game=game
+detach golf_guest.etcs game=game far=far peer=peer hall_peer=hall_peer

@@ -1,0 +1,13 @@
+#!/usr/bin/env etcs
+# A wheel of a kart: a tyre on its side, dark, held in the body's frame (fit
+# leaves an anchored member where it was made), hidden until its kart is in
+# the arena. Quick to shed the heat the battle hands it -- a third of it a
+# tick -- so its mark follows what the tyre is doing.
+#   run kart_wheel.etcs wheel=<Scene3D> tyre=<Mesh>
+requires wheel [Scene3D]
+requires tyre [Mesh]
+# A full-sized kart's 0.46 x 0.24 tyre, at KartBattle::kartScale() (0.7).
+wheel.Create(0.322, 0.168, 0.322)
+wheel.SetMesh(@tyre)
+wheel.SetColor(0.08, 0.08, 0.09, 1.0)
+wheel.SetVisible(0)

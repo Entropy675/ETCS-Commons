@@ -12,13 +12,15 @@
 // thread / OS event pump affinity).
 ETCS_MODULE_EXPORT_MAIN(PaintProvider,
     "PaintDocument PaintLayer PaintTool PaintSurface PaintInput PaintPalette "
-    "PaintRouter PaintLayerPanel PaintColorWheel PaintRepeat PaintCanvasMenu PaintPages PaintFeed")
+    "PaintRouter PaintLayerPanel PaintPagePanel PaintTextBar PaintColorWheel PaintRepeat PaintCanvasMenu PaintPages PaintFeed "
+    "PaintShare PaintSeat")
+ETCS_WEB_TAKES("kb=6100")
 
 // SetKind is what makes one tool eight: radius/colour/hardness vary
 // independently of it, and the kind is the shape of the whole gesture rather
 // than which nib is loaded. See PaintToolKind.
 ETCS_TAG_BLOCK_BASIC(PaintTool,
-    SetRadius, SetColor, SetKind, SetMode, SetShape, SetText, SetTextSize, SetTolerance,
+    SetRadius, SetColor, SetKind, SetMode, SetShape, SetTip, SetText, SetTextSize, SetTolerance,
     SetMotionCoalesceMs, SetAlphaPercent,
     BeginStroke, MoveStroke, EndStroke, CancelStroke, Delete)
 
@@ -37,8 +39,8 @@ ETCS_TAG_BLOCK_BASIC(PaintLayer,
 // file plus ImportImage (PaintDocument::ImportCanvas).
 ETCS_TAG_BLOCK_BASIC(PaintDocument,
     Create, SetActiveLayer, ClearLayer, RenderToSurface, NewLayer,
-    MoveLayerTo, RenameLayer, RemoveLayer, IsolateLayer, ClearIsolate,
-    AddTextBox, SetTextBoxText, RemoveTextBox,
+    MoveLayerTo, RenameLayer, RemoveLayer, MergeLayer, IsolateLayer, ClearIsolate,
+    AddTextBox, SetTextBoxText, SetTextBoxSize, StepTextBoxSize, SetTextBoxColor, RemoveTextBox,
     ShowTextBoxes, SelectTextBox,
     SelectRect, SelectEllipse, SelectColor, SelectPath, ClearSelection, MoveSelection,
     CopySelection, CutSelection, PasteSelection, DeleteSelection, Undo, Redo,
@@ -54,7 +56,7 @@ ETCS_TAG_BLOCK_BASIC(PaintSurface,
 
 ETCS_TAG_BLOCK_HYBRID(PaintInput,
     (Create, BindDocument, BindTool, BindSurface, SetBrush,
-     BindRoot, BindCanvas, BindPalette, BindPanel, SetHoldCapacity, BindPages,
+     BindRoot, BindCanvas, BindPalette, BindPanel, BindPageList, SetHoldCapacity, BindPages,
      BindWheel, SetWheelPane,
      Pointer, Press, Release, Report, Delete),
     (ConsumeInput, ConsumePointer, ConsumeRouted, ConsumeRoutedPointer))
@@ -72,18 +74,18 @@ ETCS_TAG_BLOCK_HYBRID(PaintInput,
 ETCS_TAG_BLOCK_BASIC(PaintPalette,
     BindTool, BindSurface, AddColor, AddSize, AddTool, AddZoom,
     AddRadiusDelta, AddAlphaDelta, SetRadiusReadout, SetAlphaReadout,
-    BindWheel, AddWheelArrow, AddModeArrow, SetModeReadout, SetShapeReadout, SetHoldCapacity, AddHoverLabel,
+    BindWheel, AddWheelArrow, AddModeArrow, SetModeReadout, SetShapeReadout, SetTipReadout, SetHoldCapacity, AddHoverLabel,
+    BindHint, AddHint,
     AddCall, AddPopup, OpenPopup, ClosePopup, BindRouter,
     SetColorOf, Report, Delete)
 
 // The pages of this session -- see PaintPages.
 ETCS_TAG_BLOCK_BASIC(PaintPages,
-    Create, BindSurface, Save, Load, New, Next, Prev, List, Delete, Destroy)
+    Create, Save, Rename, Load, New, Next, Prev, List, Delete, Destroy)
 
-// The surface's frame ticks, taken off a stream -- see PaintRepeat.
-ETCS_TAG_BLOCK_HYBRID(PaintRepeat,
-    (BindPalette, Delete),
-    (ConsumeFrames))
+// The held steppers, on the surface's frame time -- see PaintRepeat.
+ETCS_TAG_BLOCK_BASIC(PaintRepeat,
+    BindPalette, Frame, Delete)
 
 // What Paint shows and the images it uses, sent down a stream -- see PaintFeed.
 ETCS_TAG_BLOCK_HYBRID(PaintFeed,
@@ -93,16 +95,22 @@ ETCS_TAG_BLOCK_HYBRID(PaintFeed,
 // A mapping from picked node to layer action, and nothing else -- it owns no
 // pixels for the same reason PaintPalette owns none. See PaintLayerPanel.
 ETCS_TAG_BLOCK_BASIC(PaintLayerPanel,
-    Create, BindDocument, AddRow, BindAdd, BindTitle, BindWindow,
-    SetHoverDim, SetEyeColors, SetRowColors,
+    Create, BindDocument, AddRow, RowNode, BindAdd, BindFold, BindGhost, BindTitle, BindWindow,
+    SetHoverDim, SetEyeColors, SetIrisColors, SetRowColors,
     Scroll, Refresh, CommitRename,
     SelectRow, ToggleRow, RemoveRow, MoveRow, ArmRename, HoverRow,
     Report, Delete)
 
+// The pages as rows of nodes, as PaintLayerPanel is the layers.
+ETCS_TAG_BLOCK_BASIC(PaintPagePanel, Create, AddRow, BindPages, Scroll, Delete)
+
+// What stands over the text box that is typed into.
+ETCS_TAG_BLOCK_BASIC(PaintTextBar, Create, Delete)
+
 // A region where POSITION means colour, rather than a node meaning one -- which
 // is why it is not a PaintPalette entry. See PaintColorWheel.
 ETCS_TAG_BLOCK_BASIC(PaintColorWheel,
-    Create, BindTool, BindPalette, BindRouter, BindPane, BindSurface, SetValue,
+    Create, BindTool, BindPalette, BindRouter, BindPane, SetValue,
     Open, OpenAt, SetTargetSlot, Close, Pick, Report, Delete)
 
 // The settings menu's PENDING extent and anchor, and the two verbs that hand
@@ -111,10 +119,10 @@ ETCS_TAG_BLOCK_BASIC(PaintColorWheel,
 // nodes bound through PaintPalette::AddCall, which is why nothing here is a
 // pick. See PaintCanvasMenu.
 ETCS_TAG_BLOCK_BASIC(PaintCanvasMenu,
-    Create, BindSurface, StepWidth, StepHeight, SetAnchor,
+    Create, StepWidth, StepHeight, SetAnchor,
     BindWidthReadout, BindHeightReadout, BindAnchorCell, BindAnchorArrow,
     ApplyResize, ApplyNew, Save, Load,
-    BindTool, BindPages, BindPageRow, LoadPage, RefreshPages,
+    BindTool, BindPages,
     BindImportPrompt, OfferImport, ImportAsLayer, ImportAsCanvas, ImportCancel,
     Report, Delete)
 
@@ -122,5 +130,15 @@ ETCS_TAG_BLOCK_BASIC(PaintCanvasMenu,
 // control-thread ends of the window's producers, not one-shot calls.
 ETCS_TAG_BLOCK_HYBRID(PaintRouter,
     (Create, AddPane, RemovePane, SetPassBudget,
-     Pointer, Press, Release, PressButton, ReleaseButton, Key, Report, Delete),
+     Pointer, Press, Release, PressButton, ReleaseButton, Key, ReleaseKey,
+     FollowResize, PollResize, Report, Delete),
     (ConsumePointer, ConsumeInput))
+
+// One page for several runtimes: the verbs that begin and end it, and the two
+// pairs of streams between a host's and a guest's -- see PaintShare.h.
+ETCS_TAG_BLOCK_HYBRID(PaintShare,
+    (Create, Host, Join, Begin, Leave, Here, Stands, Delete),
+    (Inputs, Follow, Emit, Take))
+
+// Somebody at that page. PaintShare makes it; no script does.
+ETCS_TAG_BLOCK_BASIC(PaintSeat, Delete)

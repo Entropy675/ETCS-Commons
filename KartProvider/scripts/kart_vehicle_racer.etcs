@@ -1,0 +1,40 @@
+#!/usr/bin/env etcs
+# THE RACER: low, long and narrow -- the highest top of the cars and a tyre that
+# grips hard, a slide it keeps little of; quick to stop. Light and fragile: a
+# small target and a weak ram.
+#   run kart_vehicle_racer.etcs battle=<KartBattle>
+requires battle [KartBattle]
+battle.AddVehicle(racer)
+battle.Tune(top 32)
+battle.Tune(boost 40 22)
+battle.Tune(push 3 14 2.5)
+battle.Tune(brake 26)
+battle.Tune(reverse 4 5)
+battle.Tune(coast 0.5)
+battle.Tune(steer 0.38 0.45 1.6 3.5)
+battle.Tune(wheelbase 1.9)
+battle.Tune(grip 26 14)
+battle.Tune(slide 0.6 0.3)
+battle.Tune(tyres 4 0.65 0.85)
+battle.Tune(body 1.0 0.3 2.4)
+battle.Tune(tyre 0.5 0.3 0.0)
+battle.Tune(reach 0.9)
+battle.Tune(lean 0)
+battle.Tune(ram 14)
+# 1.0 across, 0.3 up, 2.4 along: a box at (x, y, z) sized (w, h, d) in metres is
+# x/1.0 y/0.3 z/2.4 w/1.0 h/0.3 d/2.4.
+# the tub, long and low
+battle.Tune(box 0.0000 -0.0667 0.0000 0.6000 0.8667 0.8750)
+# the nose, narrowing ahead
+battle.Tune(box 0.0000 -0.1667 0.4583 0.3500 0.5333 0.1667)
+# the front wing
+battle.Tune(box 0.0000 -0.3667 0.5208 1.0000 0.1333 0.0833)
+# the cockpit's rim and the driver's head
+battle.Tune(box 0.0000 0.5000 0.0000 0.4000 0.3333 0.2083)
+battle.Tune(box 0.0000 0.9000 -0.0208 0.2000 0.6000 0.0833)
+# the side pods
+battle.Tune(box 0.3500 -0.1000 -0.0417 0.2000 0.6667 0.3333)
+battle.Tune(box -0.3500 -0.1000 -0.0417 0.2000 0.6667 0.3333)
+# the rear wing on its post
+battle.Tune(box 0.0000 0.5000 -0.4375 0.0600 1.0000 0.0250)
+battle.Tune(box 0.0000 1.0667 -0.4583 0.9000 0.1667 0.1042)

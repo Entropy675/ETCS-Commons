@@ -1,0 +1,62 @@
+#!/usr/bin/env etcs
+#IMPORT ACE_ROOT/modules
+
+# KART, IN A WINDOW: a battle of your own in every arena, driving alone.
+#
+#     ./bin/etcs modules/KartProvider/scripts/kart.etcs
+#
+# The same arenas and the same battle the page runs (www/kart.etcs); what
+# differs is the window, which runs its own loop. To play with another runtime,
+# host with kart_host.etcs or join with kart_join.etcs from a terminal here.
+
+spawn RenderProvider::Instance gpu
+gpu.Create()
+spawn WindowProvider::Window main
+main.Create(1024, 768, 'ETCS kart')
+main.spawn(RenderProvider::Surface view)
+view.Create(@gpu)
+
+spawn RenderProvider::CompositeDrawable2D stage
+stage.Create(1024, 768)
+stage.SetPosition(0, 0)
+stage.SetBackground(0.04, 0.05, 0.08, 1.0)
+spawn RenderProvider::Camera3D eye
+eye.Create(1024, 768)
+eye.SetBackground(0.45, 0.62, 0.85, 1.0)
+
+spawn RenderProvider::Scene3D world
+world.Create(1.0, 1.0, 1.0)
+world.SetVisible(0)
+eye.SetScene(@world)
+
+stage.spawn(RenderProvider::CompositeDrawable2D screen)
+screen.Create(1024, 768)
+screen.SetPosition(0, 0)
+screen.SetOrder(1)
+screen.SetSubject(@eye)
+
+# The battle, named here so the terminal can reach it (battle.Scores(),
+# battle.Status()); the arena builds the pools and the maps and hands them over.
+spawn KartProvider::KartBattle battle
+battle.Create()
+run KartProvider/scripts/kart_arena.etcs anchor=world battle=battle
+# The stage and the screen in it fill the window as it is dragged.
+spawn LayoutProvider::Layout hud
+hud.Create(1024, 768)
+hud.AddBox(@stage, 0, 1, 0.0, 1, 0.0)
+hud.AddBox(@screen, @stage, 1, 0.0, 1, 0.0)
+run KartProvider/scripts/kart_play.etcs battle=battle eye=eye screen=screen view=view hud=hud
+hud.Solve()
+hud.FollowResize(@main)
+battle.Practice(driver)
+spawn NetworkProvider::Session session
+detach KartProvider/scripts/kart_lobbies.etcs battle=battle session=session
+
+view.Clear(0.02, 0.02, 0.03, 1.0)
+view.Compose(@stage)
+# First, so the window is run by the thread that made it.
+detach KartProvider/scripts/kart_window.etcs main=main gpu=gpu view=view
+detach RenderProvider/scripts/render_frames.etcs view=view
+detach KartProvider/scripts/kart_frames.etcs view=view battle=battle
+detach KartProvider/scripts/kart_pointer.etcs window=main battle=battle
+detach KartProvider/scripts/kart_keys.etcs window=main battle=battle

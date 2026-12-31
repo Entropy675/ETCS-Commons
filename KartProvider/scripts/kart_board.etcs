@@ -1,0 +1,8 @@
+#!/usr/bin/env etcs
+# Four rows of the board, in order. `run kart_board.etcs screen=<CompositeDrawable2D> battle=<KartBattle>`
+requires screen [CompositeDrawable2D]
+requires battle [KartBattle]
+run kart_board_row.etcs screen=screen battle=battle
+run kart_board_row.etcs screen=screen battle=battle
+run kart_board_row.etcs screen=screen battle=battle
+run kart_board_row.etcs screen=screen battle=battle

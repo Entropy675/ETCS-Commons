@@ -1,0 +1,38 @@
+#!/usr/bin/env etcs
+# THE HOTROD: a big engine in front -- the strongest boost of all, a high top, and a
+# rear end that lets go: it drifts readily and keeps its speed through a slide.
+#   run kart_vehicle_hotrod.etcs battle=<KartBattle>
+requires battle [KartBattle]
+battle.AddVehicle(hotrod)
+battle.Tune(top 27)
+battle.Tune(boost 42 26)
+battle.Tune(push 3.5 13 2.5)
+battle.Tune(brake 18)
+battle.Tune(reverse 5 6)
+battle.Tune(coast 0.5)
+battle.Tune(steer 0.42 0.5 1.5 3)
+battle.Tune(wheelbase 1.9)
+battle.Tune(grip 15 8)
+battle.Tune(slide 0.5 0.12)
+battle.Tune(tyres 4 0.7 0.8)
+battle.Tune(body 1.2 0.45 2.4)
+battle.Tune(tyre 0.56 0.3 0.02)
+battle.Tune(reach 1.05)
+battle.Tune(lean 0)
+battle.Tune(ram 22)
+# 1.2 across, 0.45 up, 2.4 along: a box at (x, y, z) sized (w, h, d) in metres is
+# x/1.2 y/0.45 z/2.4 w/1.2 h/0.45 d/2.4.
+# the body, long
+battle.Tune(box 0.0000 -0.1111 -0.0417 0.8333 0.6667 0.8750)
+# the cab, set back
+battle.Tune(box 0.0000 0.4889 -0.1875 0.7500 0.6222 0.3333)
+# the engine block out through the bonnet
+battle.Tune(box 0.0000 0.4444 0.2292 0.4167 0.5556 0.2500)
+# its two stacks
+battle.Tune(box 0.1500 1.0000 0.2292 0.0667 0.5556 0.0333)
+battle.Tune(box -0.1500 1.0000 0.2292 0.0667 0.5556 0.0333)
+# the grille
+battle.Tune(box 0.0000 -0.0444 0.4667 0.5000 0.5556 0.0250)
+# the rear fenders, wide
+battle.Tune(box 0.4583 0.0000 -0.3125 0.1250 0.6667 0.2500)
+battle.Tune(box -0.4583 0.0000 -0.3125 0.1250 0.6667 0.2500)

@@ -28,6 +28,7 @@
 #include <set>
 #include <string>
 #include <unordered_map>
+#include <utility>
 #include <vector>
 
 // ── plain geometry ────────────────────────────────────────────────────────
@@ -55,6 +56,9 @@ struct InputEvent
 };
 
 static constexpr uint8_t INPUT_BUTTONS_STATED = 0x80;
+
+// Which of PaintInput's four stream edges an event came in on.
+enum class PaintEdge : uint8_t { Keys, Pointer, RoutedKeys, RoutedPointer };
 
 static inline uint8_t input_button_bit(uint16_t button)
 { return (button < 7) ? static_cast<uint8_t>(1u << button) : 0u; }
@@ -93,6 +97,9 @@ public:
         --m_charge;
         return true;
     }
+
+    // What is left of it, for a Record (ontology/Record.h).
+    uint16_t& Charge() { return m_charge; }
 
 private:
     uint16_t m_capacity;
@@ -324,7 +331,8 @@ struct PaintDraw
 };
 
 // An image's name on the stream: whose it is, and which of the owner's.
-enum class PaintPart : uint32_t { Layer = 0, Lift = 1, Mask = 2, Disc = 3 };
+enum class PaintPart : uint32_t { Layer = 0, Lift = 1, Mask = 2, Disc = 3, SeatLift = 4, SeatMask = 5,
+                                 Page = 16 };       // and up: the page with that many less for its id, small (PaintPages)
 
 struct PaintImageId
 {
@@ -378,12 +386,20 @@ public:
     }
 
     void Text(const ::std::string& text, uint32_t size_px, int32_t x, int32_t y,
-              float r, float g, float b, float a)
+              float r, float g, float b, float a, float zoom = 1.0f)
     {
         PaintDraw& d = add(PaintDrawKind::Text, r, g, b, a);
-        d.x = x; d.y = y; d.size = size_px;
+        d.x = x; d.y = y; d.size = size_px; d.zoom = zoom;
         d.text = static_cast<uint32_t>(m_text.size()); d.text_len = static_cast<uint32_t>(text.size());
         m_text += text;
+    }
+
+    // Another one's draws, over these.
+    void Append(const PaintPicture& over)
+    {
+        const uint32_t at = static_cast<uint32_t>(m_text.size());
+        for (PaintDraw d : over.m_draws) { d.text += at; m_draws.push_back(d); }
+        m_text += over.m_text;
     }
 
     const ::std::vector<PaintDraw>& draws() const { return m_draws; }
@@ -419,6 +435,14 @@ struct PaintImageBytes
 // False when the owner is gone or has no such image. PaintProvider.h, once the
 // owners are types.
 static inline bool paint_read_image(PaintImageId id, PaintImageBytes& out);
+
+// Who follows what it observes, in the order they are asked: an input or a
+// panel may change what the document shows, and a surface states the outcome.
+enum class PaintFollows : uint8_t { Input, Menu, Panel, Pages, Surface, TextBar };
+using PaintFollower = ::std::pair<PaintFollows, ETCS::RID>;
+
+// Its Pull. False when it is gone.
+static inline bool paint_pull(const PaintFollower& f);
 
 // Which part of an image one edge has yet to send, in tiles: a long thin
 // stroke across a page is the tiles it crosses, not the box around it.
@@ -527,14 +551,40 @@ public:
         ++m_working;
     }
 
+    // The last one out asks everyone who follows something whether it changed
+    // under them, while the step is still open: what they state belongs to it.
+    // A step of another thread that began and ended while they were asked is
+    // asked about as well: that one was not the last out.
     void Close()
     {
         {
-            ::std::lock_guard<::std::mutex> g(m_mu);
+            ::std::unique_lock<::std::mutex> g(m_mu);
+            m_unasked = true;
+            while (m_working == 1 && ::std::exchange(m_unasked, false))
+            {
+                const ::std::set<PaintFollower> ask = m_followers;
+                g.unlock();
+                for (const PaintFollower& f : ask)
+                    if (!paint_pull(f)) Unfollow(f);
+                g.lock();
+            }
             if (--m_working != 0 || !m_wanted) return;
             m_wanted = false;
         }
         ETCS::Cross();      // the feed sleeps on it
+    }
+
+    // Someone to ask at the end of each step, until it is gone.
+    void Follow(const PaintFollower& f)
+    {
+        ::std::lock_guard<::std::mutex> g(m_mu);
+        m_followers.insert(f);
+    }
+
+    void Unfollow(const PaintFollower& f)
+    {
+        ::std::lock_guard<::std::mutex> g(m_mu);
+        m_followers.erase(f);
     }
 
     // `r` of an image changed, and the image is w x h.
@@ -702,6 +752,8 @@ private:
     bool         m_wanted  = false;     // a feed has something to take
     ::std::unordered_map<ETCS::RID, PaintPicture> m_pictures;
     ::std::vector<Outlet*> m_outlets;
+    ::std::set<PaintFollower> m_followers;      // see Close
+    bool                      m_unasked = false;   // a step ended since they were
 };
 
 static inline PaintDesk& paint_desk() { static PaintDesk d; return d; }

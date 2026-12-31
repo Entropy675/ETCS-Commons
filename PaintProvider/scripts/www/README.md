@@ -1,28 +1,19 @@
 # ETCS Paint in the browser — two canvases
 
-    cd modules/PaintProvider/scripts && etcs serve_paint.etcs
+    etcs modules/PaintProvider/scripts/serve_paint.etcs
     then open https://localhost:8443/
 
-The page holds the runtime, two canvases and the terminal:
+The page is a canvas, three buttons and the name of the script it starts,
+`boot_paint_panels.etcs`; the runtime fetches what that needs, and the terminal is
+the corner button (`WindowProvider/scripts/www/README.md`). Build with
 
-    #canvas    1024x768   the sheet -- strokes land here
-    #toolbar    640x64    the palette strip, above the ETCS Shell block
-    iframe      shell     ShellProvider's own page, embedded as the terminal
-
-Deploy is the same two steps every page in this tree uses — build, then copy the
-outputs into `www/`:
-
-    ace wasm make module WindowProvider
-    ace wasm make module RenderProvider
-    ace wasm make module PaintProvider
-    ace wasm make module ShellProvider
+    ace wasm make modules
     ace wasm make loader etcs
-    cp bin/etcs.js bin/etcs.wasm bin/{Window,Render,Paint,Shell}Provider.wasm \
-       modules/PaintProvider/scripts/www/
 
 (`ace wasm make modules` builds only the modules whose own manifest declares
 `"Web"`; PaintProvider and ShellProvider build from `default.json` and so are
-listed as not-built rather than guessed at. The tool says so.)
+listed as not-built rather than guessed at. The tool says so. Build those by name:
+`ace wasm make module PaintProvider`.)
 
 ## Why the second canvas is a second SURFACE, not a second window
 
@@ -109,20 +100,15 @@ there are two spaces, not because there are two devices.
 
 ## Colour in the terminal
 
-The runtime emits the same ANSI SGR a terminal gets — `color_enabled()` is now true
-under emscripten — and ShellProvider's page parses SGR into spans. The alternative
-was a second colouring channel for the web and two tables that have to keep
-agreeing about what `COLOR_LIB` means; this way there is one vocabulary and the
-page is one more thing that reads it. The shades are the page's own (an xterm's
-`#0dbc79` fights this background); the MAPPING is standard, which is the half that
-has to match.
-
-Only the status line strips escapes, because it is `textContent` on one element,
-where an escape is bytes on screen rather than a colour.
+The runtime writes the same ANSI SGR a terminal gets, and the Shell turns it into
+spans for the page (`ShellProvider/Web/WebTerminal.h`), so there is one vocabulary
+for colour and the page is one more thing that reads it. The shades are the page's
+own (`terminal.css`: an xterm's `#0dbc79` fights this background); the MAPPING is
+standard, which is the half that has to match.
 
 ## The drawing area is INSET, and the ruler lives in the margin
 
-`paper_pane` is a 952x632 pane at (36, 36) inside `sheet_root`, and the band around
+`paper_pane` is a 952x604 pane at (36, 36) inside `sheet_root`, and the band around
 it is where the edge ruler's marks every 100 px go. They used to be drawn along the
 inside of the drawing area, which put them on the picture — over the paper near the
 edges, and paintable, so a stroke near a corner went through the scale it was being
@@ -140,13 +126,27 @@ Nothing enforces that the band is unpaintable; two facts already in the tree do 
 a node of its own, the frame's size, under the pane, because a node Paint paints
 holds Paint's picture and nothing else. With nothing bound the ruler falls back to
 the inside of the pane, which is all a page with no margin can have. The band sizes itself per side from the room the page
-left (the toolbar takes the bottom strip, so there is no bottom band) and measures
+left and measures
 its own labels, so the numbers are not clipped by a provider with a wider advance.
 The margin is CLEARED to a fixed width (64px) each frame even though the band
 follows the labels: the band is 36px at 100% and 31px at 125%, and a clear that
 shrank with it left the previous width's pixels standing -- the stray "1" in front
 of the extent at some zooms was the corner label drawn twice, five pixels apart. A
 tick label that would start under the extent's tail is skipped for the same reason.
+
+## The panes fit the window
+
+`panes`, a `LayoutProvider::Layout`, is a column: the ruler's frame with the paper
+in it takes what the row of steps (28) and the toolbar (64) leave. A window dragged
+larger shows more of the page, at the zoom it had. The layer window keeps its
+distance from the side it is nearer to, and nothing that opens opens out of reach.
+The toolbar's controls are 960 wide and are cut off in a narrower window.
+
+    router.FollowResize(@main, @panes)
+
+The size goes through the router and not straight to the layout because it is an
+input: what a press lands on depends on it, so a run that is put back needs each
+size at its place among the presses.
 
 ## The brush's size is the width of the mark
 
@@ -167,6 +167,30 @@ pixels so that a 2px mark is two pixels rather than three; stroking a path with 
 wide brush still spills half the width either side of it, which is what stroking
 means.
 
+## Tips, sizes, undo and hints
+
+The arrow on the `brush` slice steps the tip (`brush.SetTip(round|stylus|erase)`),
+and the word under it says which is in hand. A stylus is a chisel at a slant: thin
+along it, as wide as `size` across it. The eraser takes away what is on the active
+layer, whatever the opacity. Lines, shapes and smears are made with the tip too.
+
+Under the picture: `-` and `+` for the zoom, `move`, `undo`, `redo`, and seven
+widths to go straight to. While the pointer is on a control a sentence says what it
+does (`palette.BindHint`, `palette.AddHint`).
+
+## Words
+
+With `text` in hand a drag makes a box to type in. A line ends where the width runs
+out, at a space if there is one; Enter begins another, Escape leaves the box. While
+a box is open a bar stands over it with its size, six colours, `done` and `x`; its
+lower right corner sizes it and the rest of it carries it. Words are counted in
+pixels of the page, so the lines are the same at every zoom and on every screen.
+
+    doc.SetTextBoxSize(1, 32)    doc.StepTextBoxSize(0, 1)    doc.SetTextBoxColor(0, 0.8, 0.1, 0.1)
+
+0 is the box that is being typed into. There is one face, the 5x8 one of
+`RenderProvider::TextLabel`, and its sizes are whole multiples of 8.
+
 ## A selection belongs to one layer
 
 A lift is cut from the active layer and dropped onto the active layer, and the
@@ -181,7 +205,7 @@ exported verb, a page load, an import.
 ## Selecting, and moving what is selected
 
 The `select` slice sits between `brush` and `line` in the bar, which is now
-sixteen 60px slices (960x64, 32px in from either edge of the 1024 sheet; rect and
+sixteen 60px slices (960x64, from the left edge; rect and
 oval share one `shape` slice whose arrow steps rect, oval, triangle, diamond, star,
 with the current outline's name under the word in gold, as `select`'s mode is
 under its word; the two steppers at the end carry `size` and `opacity` captions
@@ -250,11 +274,9 @@ Four verbs on the document, each taking a path:
 They work from the terminal on both substrates with no change of spelling. That is
 the design: the browser hands the page a `File` and the desktop hands the shell a
 path, and those are two ways of arriving at bytes at a name the process can open.
-The page already stages every script it boots into the emscripten filesystem
-(`preRun`: `FS.mkdirTree`, `FS.writeFile`), so an upload is one more file written
-the same way and a download is one file read back. The page holds no image code —
-it is a file proxy (`PaintDocument::ImportImage`, and the format note above
-`PaintImage`).
+In the browser the dialog's file is written under `/uploads` and the picture is read
+back from `/exports` (`PageFiles.h`); from there the verbs are the same
+(`PaintDocument::ImportImage`, and the format note above `PaintImage`).
 
 **In**: PNG, JPEG, BMP, GIF (first frame), TGA — read by `stb_image`, vendored
 into the module by its manifest (`manifests/PaintProvider.json`, fetched by `ace`
@@ -274,8 +296,8 @@ region round the image, then drag. The import knows the extent (the new layer's
 raster IS the image), so it states it as the selection and switches the tool:
 press inside and drag, and the first press lifts it.
 
-The header's two controls sit beside the brand. **upload** writes the chosen file
-to `/uploads/<name>` and calls `menu.OfferImport(<path>)`, which opens a prompt
+The header's two buttons call the gear menu's own verbs. **upload** (`menu.Load`)
+writes the chosen file to `/uploads/<name>` and offers it (`OfferImport`): a prompt
 over the paper asking what the picture is for: **new layer** (`ImportImage`),
 **new canvas** (`ImportCanvas` — the page takes the image's size, every layer is
 cleared, and the image goes on as a layer above the paper so its transparency is
@@ -284,9 +306,9 @@ kept and undoing it is still the row's delete), or **cancel**. The prompt is
 buttons are `palette.AddCall(@node, @menu, PaintCanvasMenu.ImportAsLayer)` and
 so on, it is opened by `PaintPalette::OpenPopup` rather than by a press, and a
 press anywhere else puts it away. With no prompt bound (a native session driven
-from the terminal) `OfferImport` imports as a layer at once. **download** calls
-`doc.ExportImage(/exports/paint.png)`, reads the file back and hands it to the
-browser as `paint.png`. Every verb says in the terminal what it did — path,
+from the terminal) `OfferImport` imports as a layer at once. **download** (`menu.Save`) calls
+`doc.ExportImage(/exports/paint.png)` and hands that file to the browser as
+`paint.png`. Every verb says in the terminal what it did — path,
 size, layer — or why it did not.
 
 An import is a layer spawned the way the boot script spawns one (`addTag<PaintLayer>`
@@ -304,11 +326,12 @@ lost its captions says so.
 Top-right of the paper: a title bar with a **+** on it and seven rows, built by
 `PaintProvider/scripts/paint_layers.etcs` on the toolbar's bargain
 (`PaintLayerPanel` maps nodes to layer actions and owns none of the drawing). A
-row is `[eye][thumb][name .......][x]`, five nodes for five questions.
+row is `[eye][thumb][name .......][up/down][x]` (`paint_layer_row.etcs`).
 
     +          a new, page-sized, transparent layer directly above the active
                one -- not on top of everything, because "add a layer" while
                working on layer 2 of 5 means one to draw on next to this
+    ^          folds the window up to its title bar, and opens it again
     eye        show or hide that layer; every layer has one, the base included,
                since hiding the paper to see through it is what it is for
     thumb      what is ON the layer, drawn from its own pixels over a checker.
@@ -317,17 +340,22 @@ row is `[eye][thumb][name .......][x]`, five nodes for five questions.
                all there otherwise is. Averaged, not sampled: a page is 1024
                wide and a thumb is 24, so one tap per pixel reads one source
                pixel in 1800 and a six-pixel stroke survives in none of them
-    name       press to choose the layer, press again to rename it: the field
-               opens on the row, takes every key until Enter (keep) or Escape
-               (drop), and shows what is being typed with a caret. While it is
-               open the keyboard is the panel's -- ctrl+z is a z
+    name       press to choose the layer and rename it: the field opens on the
+               row, takes every key until Enter or a press somewhere else (keep)
+               or Escape (drop), and shows what is being typed with a caret.
+               While it is open the keyboard is the panel's -- ctrl+z is a z
+    up/down    put the layer into the one above or below it. The page looks as
+               it did, and undo does not part them (`doc.MergeLayer`)
     x          remove the layer. The bottom row has none: the base is the
                page's ground and PaintDocument::RemoveLayer refuses it
                (ClearLayer empties it instead)
 
-Dragging a row onto another restacks; hovering one isolates its layer
-(everything else dims to 0.25) so a layer can be found by looking. The title
-bar is the handle -- press it and the window follows the pointer -- and there
+Dragging a row restacks: its picture and name go with the pointer and a line says
+where it would land. Let go outside the window it stays where it was. Hovering an
+eye isolates its layer (everything else dims to 0.25) so a layer can be found by
+looking. The wheel over the window goes through the layers past its seven rows. The
+title bar is the handle -- press it and the window follows the pointer until the
+button is up, off the page too -- and there
 is no close button, on purpose: the window is the only thing that says which
 layer is active, and a window that can be dismissed will be.
 
@@ -353,12 +381,22 @@ The gear menu's **new** makes a NEW PAGE at the size the two steppers show
 (`PaintPages::NewAt`): the present page is saved to its slot first, then a fresh
 one opens, which is what makes a second page exist to go back to.
 
-The menu lists the last five, newest first, with the one on screen highlighted;
-a press on a row loads that page, as `ctrl+PageUp` / `ctrl+PageDown` do. The
-pages hold the pixels, in memory (about 6 MB for a two-layer 1024x768 page), so a
-page comes back as the picture it was rather than as its dimensions.
+The menu lists them newest first, five at a time, and the wheel goes through the
+rest. A row is `[picture][name and size][x]` (`paint_page_row.etcs`, on the layer
+row's bargain; `PaintPagePanel`). A press on a row goes to that page, as
+`ctrl+PageUp` / `ctrl+PageDown` do. The name of the page on screen opens for typing:
+Enter or a press somewhere else keeps, Escape drops. `x` takes a page out of the
+list, for good; the one on screen stays there and gets a new place when it is put
+away. The picture is the page as it was last put away, without its words. The pages
+hold the pixels, in memory (about 6 MB for a two-layer 1024x768 page), so a page
+comes back as the picture it was rather than as its dimensions.
 
-Nothing stores a page: they last as long as the tab does.
+Nothing stores a page. What is kept is every key and pointer event, in
+`/persist/run.db`; the page starts the script with `data-resume`, which hands them
+over again, and they make the strokes and the pages as they did the first time.
+Two things do not come back that way, because they do not come in as an event: a
+picture that was uploaded (its file came past the runtime's inputs), and whatever
+was typed into the terminal. A boot script that was edited begins a new run.
 
 ## The gear: a new canvas, a resize, save and load
 
@@ -395,16 +433,12 @@ the way the colour wheel opens (into the router and drawn, one fact), and a
 press anywhere outside the pane closes it and is swallowed, so putting the menu
 away never leaves a dab.
 
-`save` and `load` cannot finish in the runtime -- a path becomes a file the user
-can see only through the page -- so the verbs raise a DOM event (`etcs-menu`)
-and `index.html` answers with the same download and upload the header buttons
-run (so `load` ends in the same layer-or-canvas prompt). `load` clicks the file
-input from a call proxied off the router's Worker; a file dialog needs transient
-user activation, and whether the canvas press that opened the menu still counts
-by then is the browser's decision and is untested from this path. The header's
-`upload` is the fallback that always works. On the desktop the two buttons log
-the verb to type instead (`doc.ExportImage(<path>)` / `doc.ImportImage(<path>)`),
-since no file dialog exists there yet.
+`save` and `load` are `menu.Save` and `menu.Load`, as in the header. A browser opens
+a file dialog only for a press that just happened, and a press on the canvas reaches
+the verb through a worker and back; the few seconds the browsers allow are meant to
+cover that. The header's `upload` is a plain press on the page and always counts. On
+the desktop the two buttons log the verb to type instead (`doc.ExportImage(<path>)` /
+`doc.ImportImage(<path>)`), since no file dialog exists there yet.
 
 **Memory.** The wasm heap is fixed at the size the loader was built with
 (`-sINITIAL_MEMORY`, 512 MB by ACE's default; growth is off for the reason
@@ -414,6 +448,19 @@ boot, so a page is a budget. `resize`, `new` and every import ask first
 layer `Rebase` holds while it copies) and refuse with the numbers -- `needs 832
 MB and the page has 264 MB to spare` -- rather than letting `malloc` abort the
 tab, which is what `unreachable executed` on a two-axis resize was.
+
+## Expand and shrink
+
+The header's button gives the sheet the whole screen, and gives it back; Esc does
+too where the browser has a fullscreen of its own. On a touch screen the sheet
+starts shrunk in a page that scrolls, a finger on it included: a press on it expands
+it, the cross in its corner shrinks it, and it is painted on expanded. On an iPhone,
+which has no fullscreen for a canvas, the sheet is laid over the page instead, and a
+swipe up on the strip under it hides the browser's bar
+(`WindowProvider/scripts/www/stage_fullscreen.js`, mounted by `../paint_mounts.etcs`).
+
+The window stays 1024x768, so an expanded sheet is as big as the screen holds at 4:3,
+with bars beside it.
 
 ## Deploying
 

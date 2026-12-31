@@ -1,0 +1,9 @@
+#!/usr/bin/env etcs
+#IMPORT ACE_ROOT/modules
+
+# THE MATCH ON THE FRAME EDGE: the host's time, and what is drawn, moved by the
+# thread that draws and just before it does (Surface.BeforeFrame).
+#   detach GolfProvider/scripts/golf_frames.etcs view=<Surface> game=<GolfMatch>
+requires view [Surface]
+requires game [GolfMatch]
+view.BeforeFrame(@game Frame)

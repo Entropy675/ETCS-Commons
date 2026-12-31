@@ -1,57 +1,33 @@
 #!/usr/bin/env etcs
 #IMPORT ACE_ROOT/modules
 
-# SERVE THE PAINT PAGE -- two canvases and a terminal -- over TLS.
+# THE PAINT PAGE on its own, over TLS.
 #
-#     cd modules/PaintProvider/scripts && etcs serve_paint.etcs
+#     etcs modules/PaintProvider/scripts/serve_paint.etcs
 #     then open https://localhost:8443/
 #
-# RUN IT FROM THIS DIRECTORY. Every path below is relative to it. Same shape as
-# WindowProvider's serve_web.etcs, and for the same reasons: one FileHtmlPage
-# child (two StaticHtmlPage siblings under one server is a coin flip the hash
-# re-tosses -- see that script), the two isolation headers without which a
-# -pthread build's Workers die on `wasmMemory is undefined`, and every script
-# MOUNTED at the path it is fetched from rather than copied into www/.
-#
-# ONE SERVER AT A TIME on 8443. This page and the window page are two views of
-# the same runtime, not two services.
+# One server at a time on 8443. A site that has the page beside others runs the
+# same list of mounts (scripts/site_apps.etcs).
 
 spawn NetworkProvider::HttpServer web
 web.SetPort(8443)
 web.EnableTLS(/tmp/etcs-cert.pem /tmp/etcs-key.pem)
 
-# Cross-origin isolation, which is what makes SharedArrayBuffer -- and therefore
-# threads -- available at all. Confirm from the page's console with
-# `crossOriginIsolated, typeof SharedArrayBuffer`: true / "function".
+# THREADS NEED THESE TWO. The runtime's memory is shared between its threads, and
+# a browser shares memory only with a page that is cross-origin isolated: these
+# headers ask for that, and TLS above is the secure context it also needs. In the
+# page's console, `crossOriginIsolated` says whether it was given.
 web.AddHeader(Cross-Origin-Opener-Policy same-origin)
 web.AddHeader(Cross-Origin-Embedder-Policy require-corp)
 
 web.spawn(NetworkProvider::FileHtmlPage tree)
-tree.LoadFromDisk(./www)
 tree.SetDefaultExtension(.html)
+run PaintProvider/scripts/paint_mounts.etcs tree=tree
+run ShellProvider/scripts/shell_mounts.etcs tree=tree
+tree.MountTree(favicon ACE_ROOT/scripts/www/favicon)
 
-# ── the mounts ───────────────────────────────────────────────────────────────
-#
-# Each at the path the page stages it under (www/modules.json), which is the path
-# the OS side reads it from -- so boot_paint_panels.etcs's `detach` and `run`
-# lines are spelled once for both substrates instead of twice.
-tree.MountFile(paint_routed_pointer.etcs ./paint_routed_pointer.etcs)
-tree.MountFile(paint_feed.etcs ./paint_feed.etcs)
-tree.MountFile(paint_repeat.etcs ./paint_repeat.etcs)
-tree.MountFile(PaintProvider/scripts/paint_toolbar.etcs ./paint_toolbar.etcs)
-tree.MountFile(PaintProvider/scripts/paint_wheel.etcs ./paint_wheel.etcs)
-tree.MountFile(PaintProvider/scripts/paint_menu.etcs ./paint_menu.etcs)
-tree.MountFile(PaintProvider/scripts/paint_layers.etcs ./paint_layers.etcs)
-tree.MountFile(PaintProvider/scripts/paint_import.etcs ./paint_import.etcs)
-tree.MountFile(RenderProvider/scripts/render_frames.etcs ../../RenderProvider/scripts/render_frames.etcs)
-
-# The terminal view, from ShellProvider's own page rather than a copy of it.
-# Mounted at "shell", which is what index.html's iframe points at; the MIME comes
-# from the disk name.
-tree.MountFile(shell ../../ShellProvider/scripts/www/index.html)
-
-# The whole served surface, which is the fastest way to catch a staging mistake:
-# a name the page asks for and this does not list is a 404 waiting to happen.
+# Everything served, by path. A mount that could not be read said so and is not
+# in this list.
 tree.ListPaths()
 
 web.Start()

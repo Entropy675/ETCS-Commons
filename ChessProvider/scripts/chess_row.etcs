@@ -1,0 +1,11 @@
+#!/usr/bin/env etcs
+# A row beside the board, for what happened and was said: the board places it and
+# writes it.
+#   run chess_row.etcs screen=<CompositeDrawable2D> board=<ChessBoard>
+requires screen [CompositeDrawable2D]
+requires board [ChessBoard]
+screen.spawn(RenderProvider::TextLabel row)
+row.Create(16)
+row.SetColor(0.91, 0.89, 0.84, 1.0)
+row.SetOrder(3)
+board.AddRow(@row)

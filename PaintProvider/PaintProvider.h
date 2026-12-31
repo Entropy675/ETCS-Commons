@@ -2,6 +2,9 @@
 #define PAINTPROVIDER_H__
 
 #define ETCS_DLL_EXPORTS
+// The host of a shared page keeps an Inputs open for every guest, and each holds a
+// worker (core/ETCS_API.h, HOW MANY WORKERS A POOL HAS): seven guests, and four spare.
+#define DEFAULT_THREAD_POOL_THREADS 11
 #include "../../core_defs.h"
 #include "../../ontology.h"
 #include "Contract_PaintProvider.h"
@@ -13,7 +16,9 @@
 #include <cstdint>
 #include <cstring>
 #include <functional>
+#include <initializer_list>
 #include <iostream>
+#include <sstream>
 #include <thread>
 #include <string>
 #include <unordered_map>
@@ -35,17 +40,12 @@
 #include "stb_image_write.h"
 
 #if defined(__EMSCRIPTEN__)
-// For MAIN_THREAD_EM_ASM: the canvas menu's save/load reach the page's own
-// file controls by dispatching a DOM event (PaintCanvasMenu::page_event).
-#include <emscripten.h>
-#include <emscripten/em_asm.h>
+#include "PageFiles.h"
 // For paint_heap_headroom: the wasm heap is fixed (loaders/Makefile's memory
 // note), so a picture has to ask before it allocates.
 #include <emscripten/heap.h>
 #include <malloc.h>
 #include <unistd.h>
-extern "C" void etcs_web_shell_write(const char* text);
-extern "C" int  etcs_web_shell_try_pop_line(char* out, int cap);
 #endif
 
 // PaintProvider is a Pinta-like document/canvas/tool model. It owns no render
@@ -85,13 +85,21 @@ struct PaintColor
     float a = 1.0f;
 };
 
-enum class PaintBlendMode : uint8_t
+// The nib: a disc, a chisel held at a slant, thin along its slant and full width
+// across it, and a disc that takes away what is there.
+enum class PaintTip : uint8_t { Round, Stylus, Erase };
+
+inline const char* paint_tip_name(PaintTip t)
+{ return t == PaintTip::Stylus ? "stylus" : t == PaintTip::Erase ? "erase" : "round"; }
+
+// An unknown name is the round one and says so.
+inline PaintTip paint_tip_from(const std::string& name)
 {
-    Normal = 0,
-    Multiply = 1,
-    Screen = 2,
-    Erase = 3,
-};
+    if (name == "stylus") return PaintTip::Stylus;
+    if (name == "erase")  return PaintTip::Erase;
+    if (name != "round") ETCS_LOG("PaintTool", "unknown tip '" << name << "' -- using round.");
+    return PaintTip::Round;
+}
 
 struct PaintStrokePoint
 {
@@ -111,7 +119,7 @@ struct PaintBrushState
     float size_px = 8.0f;
     float hardness = 0.75f;
     PaintColor color{1.0f, 0.0f, 0.0f, 1.0f};
-    PaintBlendMode blend = PaintBlendMode::Normal;
+    PaintTip tip = PaintTip::Round;
     bool enabled = true;
 };
 
@@ -170,6 +178,7 @@ class PaintRef
 public:
     PaintRef() = default;
     PaintRef(const T* bound) : m_rid(bound ? bound->getRID() : 0) {}
+    explicit PaintRef(ETCS::RID rid) : m_rid(rid) {}
 
     T* get() const
     {
@@ -209,11 +218,14 @@ struct PaintStamp
     int   lo = 0, hi = 0;      // offsets covered on each axis, inclusive
     float c  = 0.0f;           // where the centre sits relative to offset 0
     float r2 = 0.25f;
+    float thick = 0.0f;        // a stylus: half of what it is across its slant. 0 is a disc
+    float step  = 1.0f;        // the furthest two of them may be apart and leave no gap
 
     bool has(int dx, int dy) const
     {
         const float fx = static_cast<float>(dx) - c, fy = static_cast<float>(dy) - c;
-        return fx * fx + fy * fy <= r2;
+        if (fx * fx + fy * fy > r2) return false;
+        return thick == 0.0f || std::fabs(fx + fy) * 0.70710678f <= thick;
     }
 
     // The inclusive x-span of row dy, false when the row is empty. Walked
@@ -229,21 +241,29 @@ struct PaintStamp
     }
 };
 
-static inline PaintStamp paint_stamp_of(float size_px)
+static inline PaintStamp paint_stamp_of(float size_px, PaintTip tip = PaintTip::Round)
 {
     const int w = std::max(1, static_cast<int>(std::lround(size_px)));
     PaintStamp s;
     if (w % 2) { s.lo = -(w - 1) / 2; s.hi = (w - 1) / 2; s.c = 0.0f; }
     else       { s.lo = -w / 2;       s.hi = w / 2 - 1;   s.c = -0.5f; }
     const float rad = static_cast<float>(w) * 0.5f;
-    s.r2 = rad * rad;
+    s.r2   = rad * rad;
+    s.step = std::max(1.0f, rad);
+    // A quarter as thick as it is long, and never so thin that a step of one
+    // pixel each way leaves some between: those are 0.71 apart across it.
+    if (tip == PaintTip::Stylus)
+    {
+        s.thick = std::max(0.75f, rad * 0.25f);
+        s.step  = std::max(1.0f, s.thick);
+    }
     return s;
 }
 
 /*
  * WHAT A STROKE BECOMES.
  *
- * The kind is not "which brush" -- radius, colour, hardness and blend already
+ * The kind is not "which brush" -- radius, colour, hardness and tip already
  * say that, and they vary independently of this. It is the shape of the whole
  * INTERACTION: how many points matter, whether the marks land while the pointer
  * moves or only when it is let go, and whether anything is committed at all.
@@ -263,9 +283,9 @@ static inline PaintStamp paint_stamp_of(float size_px)
  * second path through the same gesture.
  *
  * Select is anchored for the same reason and commits nothing for a different
- * one: defining a region changes no pixel. What commits is the drag that begins
- * INSIDE a region -- a carry, which is not a stroke at all (PaintInput's carry
- * branch, beside the text box's), so it is not the anchored commit either.
+ * one: defining a region changes no pixel. What moves its pixels is the move
+ * tool's drag from inside it, which is not a stroke at all (PaintInput's carry
+ * branch, beside the text box's).
  */
 // GLFW's numbering, which is what arrives on the pointer ring (pushButton takes
 // the platform's index unchanged). Named here so the input edge does not test a
@@ -352,6 +372,9 @@ public:
     // Everything up. See the note above on the key-up that never arrives.
     void Forget() { m_down = 0; }
 
+    // Which are down, for a Record (ontology/Record.h).
+    uint8_t& Down() { return m_down; }
+
 private:
     static constexpr uint8_t SHIFT_L = 1u << 0, CTRL_L = 1u << 1, ALT_L = 1u << 2;
     static constexpr uint8_t SHIFT_R = 1u << 3, CTRL_R = 1u << 4, ALT_R = 1u << 5;
@@ -405,6 +428,18 @@ static constexpr uint16_t PAINT_BUTTON_MIDDLE = 2;  // GLFW middle -- pan, like 
  */
 static constexpr double PAINT_MOTION_COALESCE_DEFAULT_MS = 1.0;
 
+// How far a move said by a script puts the inputs' time on: past every
+// interval, so each one is a sample of its own.
+static constexpr double PAINT_SCRIPTED_STEP_MS = 1000.0;
+
+// The clock, for the edges that take input from outside and for nothing past
+// them: what it said goes in with the input (PaintInput::Take).
+inline double paint_clock_ms()
+{
+    using clock = ::std::chrono::steady_clock;
+    return ::std::chrono::duration<double, ::std::milli>(clock::now().time_since_epoch()).count();
+}
+
 enum class PaintToolKind : uint8_t
 {
     Brush,      // stamp every sample, join consecutive ones
@@ -415,10 +450,13 @@ enum class PaintToolKind : uint8_t
     Smudge,     // carry pixels along the stroke instead of laying new ones
     Ruler,      // measure and show; commit nothing
     Glyph,      // drag a box; prompt for text; fit the run inside it
-    Select,     // drag a region; drag INSIDE it to carry its pixels elsewhere
+    Select,     // drag a region
     Shape,      // the two corners again, as whichever outline PaintShapeMode names
-    Eyedrop     // one press: the colour under it becomes the tool's, then the
+    Eyedrop,    // one press: the colour under it becomes the tool's, then the
                 // previous kind comes back (PaintColorWheel::BeginPick)
+    Move        // carry the selection from inside it, and drag the view from
+                // anywhere else, for a hand with no right or middle button;
+                // marks nothing (PaintInput::act_on)
 };
 
 /*
@@ -513,6 +551,7 @@ inline const char* paint_tool_kind_name(PaintToolKind k)
     case PaintToolKind::Ruler:   return "ruler";
     case PaintToolKind::Glyph:   return "glyph";
     case PaintToolKind::Select:  return "select";
+    case PaintToolKind::Move:    return "move";
     }
     return "brush";
 }
@@ -532,6 +571,7 @@ inline PaintToolKind paint_tool_kind_from(const std::string& name)
     if (name == "select")  return PaintToolKind::Select;
     if (name == "shape")   return PaintToolKind::Shape;
     if (name == "eyedrop") return PaintToolKind::Eyedrop;
+    if (name == "move")    return PaintToolKind::Move;
     if (name != "brush")
         ETCS_LOG("PaintTool", "unknown tool kind '" << name << "' -- using the brush.");
     return PaintToolKind::Brush;
@@ -557,6 +597,18 @@ inline PaintToolKind paint_tool_kind_from(const std::string& name)
  *   Lasso           the path the pointer took, closed back to where it began
  */
 enum class PaintSelectMode : uint8_t { Rect, Ellipse, Wand, Lasso };
+
+// What a selection gesture does to the selection already there: a plain one
+// takes its place, control adds to it, alt takes away from it.
+enum class PaintSelectOp : uint8_t { Replace, Add, Subtract };
+
+// What a press is besides where it is: what its keys make of a selection, and
+// how far in document pixels a hand may slip for it to be a click still.
+struct PaintPress
+{
+    PaintSelectOp op   = PaintSelectOp::Replace;
+    float         slip = 0.0f;
+};
 
 inline const char* paint_select_mode_name(PaintSelectMode m)
 {
@@ -670,7 +722,7 @@ inline double paint_tool_default_coalesce_ms(PaintToolKind k)
 
 
 
-class PaintTool : public LifecycleBase<PaintTool>
+class PaintTool : public LifecycleBase<PaintTool>, public ObservableBase<PaintTool>, public RecordBase<PaintTool>
 {
 public:
     WIRE_TYPE_IDENTITY(PaintTool);
@@ -678,10 +730,62 @@ public:
     PaintTool() = default;
     bool DeleteConcrete() override { return ETCS::DestroyEvent{ "PaintProvider:PaintTool", this }(); }
 
+    void ValuesConcrete(ETCS::Values& v)   // ontology/Record.h
+    {
+        v("size", m_brush.size_px)("hardness", m_brush.hardness)
+         ("r", m_brush.color.r)("g", m_brush.color.g)("b", m_brush.color.b)("a", m_brush.color.a)
+         ("tip", m_brush.tip)("enabled", m_brush.enabled)("kind", m_kind)
+         ("text", m_text)("text_px", m_text_px)("coalesce", m_motion_coalesce_ms)
+         ("alpha_pct", m_alpha_pct)("alpha", m_alpha)("tolerance", m_tolerance)
+         ("mode", m_mode)("shape", m_shape)("active", m_active);
+        v.each("points", m_points, [](ETCS::Values& p, PaintStrokePoint& at)
+        { p("x", at.x)("y", at.y)("pressure", at.pressure); });
+    }
+
+    // What a mark is made with, as words, and from them: how a shared page has
+    // everybody's (PaintShare). False if they are not.
+    std::string Settings() const
+    {
+        std::ostringstream to;
+        to.precision(9);
+        const PaintColor& c = m_brush.color;
+        to << m_brush.size_px << " " << m_brush.hardness << " " << c.r << " " << c.g << " " << c.b << " " << c.a
+           << " " << static_cast<int>(m_brush.tip) << " " << static_cast<int>(m_kind) << " " << static_cast<int>(m_mode)
+           << " " << static_cast<int>(m_shape) << " " << m_tolerance << " " << m_motion_coalesce_ms << " " << m_text_px;
+        return to.str();
+    }
+    bool Set(std::istream& from)
+    {
+        float  size = 0, hard = 0;
+        double every = 0;
+        int    tip = 0, kind = 0, mode = 0, shape = 0;
+        PaintColor c;
+        uint32_t   tolerance = 0, text_px = 0;
+        if (!(from >> size >> hard >> c.r >> c.g >> c.b >> c.a >> tip >> kind >> mode >> shape >> tolerance >> every >> text_px)) return false;
+        const auto within = [](double at, double lo, double hi) { return at >= lo && at <= hi; };
+        if (!within(size, 1, MAX_SAID_SIZE) || !within(hard, 0, 1) || !within(c.r, 0, 1) || !within(c.g, 0, 1) || !within(c.b, 0, 1)
+            || !within(c.a, 0, 1) || !within(tip, 0, static_cast<int>(PaintTip::Erase)) || !within(kind, 0, static_cast<int>(PaintToolKind::Move))
+            || !within(mode, 0, static_cast<int>(PaintSelectMode::Lasso)) || !within(shape, 0, static_cast<int>(PaintShapeMode::Star))
+            || tolerance > 255 || !within(every, 1, 60000) || !within(text_px, 1, MAX_SAID_SIZE)) return false;
+        m_brush.size_px = size;
+        m_brush.hardness = hard;
+        m_brush.color = c;
+        m_brush.tip = static_cast<PaintTip>(tip);
+        m_kind  = static_cast<PaintToolKind>(kind);
+        m_mode  = static_cast<PaintSelectMode>(mode);
+        m_shape = static_cast<PaintShapeMode>(shape);
+        m_tolerance = tolerance;
+        m_motion_coalesce_ms = every;
+        m_text_px = text_px;
+        return true;
+    }
+
     void SetKind(const std::string& name)
     {
         m_kind = paint_tool_kind_from(name);
         SetMotionCoalesceMs(paint_tool_default_coalesce_ms(m_kind));
+        PaintWork step;
+        etcs_mark_observed(this);       // PaintInput::Pull
     }
     PaintToolKind kind() const { return m_kind; }
 
@@ -789,13 +893,10 @@ public:
         m_brush.hardness = std::clamp(hardness, 0.0f, 1.0f);
     }
 
-    void SetBlendMode(const std::string& mode)
-    {
-        if (mode == "multiply") m_brush.blend = PaintBlendMode::Multiply;
-        else if (mode == "screen") m_brush.blend = PaintBlendMode::Screen;
-        else if (mode == "erase") m_brush.blend = PaintBlendMode::Erase;
-        else m_brush.blend = PaintBlendMode::Normal;
-    }
+    // What the marks are laid down with, a line's and a shape's too.
+    void SetTip(const std::string& name) { m_brush.tip = paint_tip_from(name); }
+    void CycleTip() { m_brush.tip = static_cast<PaintTip>((static_cast<uint8_t>(m_brush.tip) + 1) % 3); }
+    PaintTip tip() const { return m_brush.tip; }
 
     void BeginStroke(int32_t x, int32_t y)
     {
@@ -835,6 +936,8 @@ public:
     int32_t anchorY() const { return m_points.empty() ? 0 : m_points.front().y; }
 
 private:
+    static constexpr double MAX_SAID_SIZE = 4096;   // a wider brush than that is nobody's
+
     PaintBrushState m_brush;
     PaintToolKind m_kind = PaintToolKind::Brush;
     std::string m_text = "Text";
@@ -946,7 +1049,133 @@ struct PaintSelection
         count = moved.count;
         Changed();
     }
+
+    // What another region of the same extent has, put in or taken out. Set can
+    // only grow the box, so these state the mask first and then both from it.
+    void Union(const PaintSelection& other)
+    {
+        if (other.w != w || other.h != h) return;
+        for (size_t i = 0; i < mask.size(); ++i) if (other.mask[i]) mask[i] = 1;
+        Recount();
+    }
+
+    void Subtract(const PaintSelection& other)
+    {
+        if (other.w != w || other.h != h) return;
+        for (size_t i = 0; i < mask.size(); ++i) if (other.mask[i]) mask[i] = 0;
+        Recount();
+    }
+
+    // The box and the count, from the mask.
+    void Recount()
+    {
+        count = 0; x0 = y0 = 0; x1 = y1 = -1;
+        for (uint32_t y = 0; y < h; ++y)
+            for (uint32_t x = 0; x < w; ++x)
+            {
+                if (!mask[static_cast<size_t>(y) * w + x]) continue;
+                ++count;
+                const int32_t px = static_cast<int32_t>(x), py = static_cast<int32_t>(y);
+                if (x1 < x0) { x0 = x1 = px; y0 = y1 = py; continue; }
+                x0 = std::min(x0, px); x1 = std::max(x1, px);
+                y1 = py;
+            }
+        Changed();
+    }
+
+    // Its values, each under a name that begins with `under` (ontology/Record.h).
+    void ValuesOf(ETCS::Values& v, const std::string& under)
+    {
+        const auto at = [&](const char* name) { return under + name; };
+        v(at("mask").c_str(), mask)(at("w").c_str(), w)(at("h").c_str(), h)
+         (at("x0").c_str(), x0)(at("y0").c_str(), y0)(at("x1").c_str(), x1)(at("y1").c_str(), y1)
+         (at("count").c_str(), count)(at("lift").c_str(), lift)(at("dx").c_str(), dx)(at("dy").c_str(), dy);
+        if (v.taking()) Changed();
+    }
+
+    // Whether its parts are of one size, for one that came from another runtime.
+    bool Sound() const
+    {
+        if (mask.size() != static_cast<size_t>(w) * h) return false;
+        if (empty()) return lift.empty();
+        return x0 >= 0 && y0 >= 0 && static_cast<uint32_t>(x1) < w && static_cast<uint32_t>(y1) < h
+            && (lift.empty() || lift.size() == static_cast<size_t>(width()) * height() * 4);
+    }
 };
+
+/*
+ * ── ONE STEP OF THE HISTORY ──────────────────────────────────────────────────
+ *
+ * THE PIXELS ONE PERSON'S CHANGE WROTE, each as it was before and as that change
+ * left it, in tiles of the layer. Not the whole layer: somebody else may be
+ * drawing on it at the same time, and undoing is taking back one's own.
+ *
+ * A PIXEL THAT IS NO LONGER WHAT THE STEP LEFT IS SOMEBODY ELSE'S BY NOW, or a
+ * later step's, and stays. So Swap is its own inverse, and undo and redo are one
+ * step gone through in two directions.
+ */
+struct PaintStep
+{
+    static constexpr uint32_t TILE = 32, AREA = TILE * TILE;
+
+    ETCS::RID             layer = 0;
+    uint32_t              w = 0, h = 0;       // the layer's size when it was made
+    std::vector<uint32_t> tiles;              // which, in the order they were first written
+    std::vector<uint8_t>  was, now;           // RGBA, a tile after another
+    std::vector<uint8_t>  mine;               // one per pixel: this step wrote it
+    bool                  moved = false;      // the selection went along with them,
+    PaintSelection        sel;                // and this is the other one (PaintDocument::Remember)
+
+    void Wrote(uint32_t x, uint32_t y, const uint8_t before[4], const uint8_t after[4])
+    {
+        const uint32_t tile = (y / TILE) * ((w + TILE - 1) / TILE) + x / TILE;
+        const size_t   at   = slot(tile) * AREA + (y % TILE) * TILE + x % TILE;
+        if (!mine[at]) { mine[at] = 1; ::std::memcpy(&was[at * 4], before, 4); }
+        ::std::memcpy(&now[at * 4], after, 4);
+    }
+
+    void ValuesOf(ETCS::Values& v)
+    {
+        v.who("layer", layer)("w", w)("h", h)("tiles", tiles)("was", was)("now", now)("mine", mine)("moved", moved);
+        sel.ValuesOf(v, "sel.");
+    }
+
+    // Whether every pixel it has is on a layer of its size, for one that came
+    // from another runtime.
+    bool Sound() const
+    {
+        const size_t n = tiles.size();
+        if (!sel.Sound()) return false;
+        if (w == 0 || h == 0 || mine.size() != n * AREA || was.size() != n * AREA * 4 || now.size() != n * AREA * 4) return n == 0;
+        const uint32_t cols = (w + TILE - 1) / TILE;
+        for (size_t i = 0; i < mine.size(); ++i)
+        {
+            const uint32_t tile = tiles[i / AREA], at = static_cast<uint32_t>(i % AREA);
+            if (mine[i] && (tile % cols * TILE + at % TILE >= w || static_cast<uint64_t>(tile / cols) * TILE + at / TILE >= h)) return false;
+        }
+        return true;
+    }
+
+private:
+    size_t slot(uint32_t tile)
+    {
+        // A mark stays where it is for a while.
+        if (m_last < tiles.size() && tiles[m_last] == tile) return m_last;
+        const auto it = ::std::find(tiles.begin(), tiles.end(), tile);
+        m_last = static_cast<size_t>(it - tiles.begin());
+        if (it == tiles.end())
+        {
+            tiles.push_back(tile);
+            was.resize(tiles.size() * AREA * 4);
+            now.resize(tiles.size() * AREA * 4);
+            mine.resize(tiles.size() * AREA);
+        }
+        return m_last;
+    }
+    size_t m_last = 0;
+};
+
+class PaintDocument;
 
 /*
  * A LAYER IS ORDERABLE, and that is the whole of layer prioritisation.
@@ -973,13 +1202,23 @@ struct PaintSelection
  */
 class PaintLayer : public OrderableBase<PaintLayer>,
                    public PaintPixels,
-                   public LifecycleBase<PaintLayer>
+                   public LifecycleBase<PaintLayer>,
+                   public ObservableBase<PaintLayer>,
+                   public RecordBase<PaintLayer>
 {
 public:
     WIRE_TYPE_IDENTITY(PaintLayer);
 
     explicit PaintLayer(bool of_document = false) : m_of_document(of_document) {}
     bool DeleteConcrete() override { return ETCS::DestroyEvent{ "PaintProvider:PaintLayer", this }(); }
+
+    void ValuesConcrete(ETCS::Values& v)   // ontology/Record.h
+    {
+        PaintWork work;
+        v("w", m_pw)("h", m_ph)("pixels", m_pixels)("order", m_order)("name", m_name)
+         ("visible", m_visible)("opacity", m_opacity)("number", m_number).aside("dim", m_dim);
+        if (v.taking()) { this->Reorder(); changed(); }
+    }
 
     // --- Orderable_ ---
     int32_t m_order = 0;
@@ -1035,8 +1274,22 @@ public:
  */
     void touch_document();
 
+    // Which layer this is on every copy of a shared page, where a RID says it
+    // only here (PaintDocument::Crosses). 0 is one the page has not counted.
+    uint32_t number() const { return m_number; }
+    void     Number(uint32_t n) { m_number = n; }
+
+    // Said to a shared page instead of done here (PaintDocument::Crosses).
+    template <typename... A>
+    bool Crosses(const char* verb, const A&... args);
+
     void SetVisible(bool visible) { m_visible = visible; touch_document(); }
-    void ToggleVisible()           { m_visible = !m_visible; touch_document(); }
+    void ToggleVisible()
+    {
+        if (Crosses("ToggleVisible")) return;
+        m_visible = !m_visible;
+        touch_document();
+    }
 
     void SetOpacity(float opacity)
     {
@@ -1061,7 +1314,7 @@ public:
     // Made by its document (a new layer, an import, a page) and not by a script.
     bool ofDocument() const { return m_of_document; }
 
-    void SetDim(float dim) { m_dim = std::clamp(dim, 0.0f, 1.0f); }
+    void SetDim(float dim);
     float dim() const { return m_dim; }
 
     /*
@@ -1097,30 +1350,31 @@ public:
     void Clear(float r, float g, float b, float a)
     {
         PaintWork work;
+        Writing whole(*this, Rect2D{ 0, 0, m_pw, m_ph });
         const uint8_t px[4] = { paint_to_byte(r), paint_to_byte(g), paint_to_byte(b), paint_to_byte(a) };
         for (size_t i = 0; i < m_pixels.size(); i += 4) ::std::memcpy(m_pixels.data() + i, px, 4);
-        changed();
     }
 
     void DrawPixel(int32_t x, int32_t y, float r, float g, float b, float a)
     {
         PaintWork work;
         const uint8_t px[4] = { paint_to_byte(r), paint_to_byte(g), paint_to_byte(b), paint_to_byte(a) };
+        Writing one(*this, Rect2D{ x, y, 1, 1 });
         put(x, y, px);
-        changed(Rect2D{ x, y, 1, 1 });
     }
 
-    // The mark, exactly as wide as the brush says (PaintStamp).
+    // The mark, exactly as wide as the brush says (PaintStamp). An eraser leaves
+    // nothing, at any opacity.
     void DrawBrush(int32_t cx, int32_t cy, const PaintBrushState& brush)
     {
         PaintWork work;
-        const PaintStamp st = paint_stamp_of(brush.size_px);
-        const PaintColor& c = brush.color;
+        const PaintStamp st = paint_stamp_of(brush.size_px, brush.tip);
+        const PaintColor c = brush.tip == PaintTip::Erase ? PaintColor{ 0.0f, 0.0f, 0.0f, 0.0f } : brush.color;
         const uint8_t px[4] = { paint_to_byte(c.r), paint_to_byte(c.g), paint_to_byte(c.b), paint_to_byte(c.a) };
+        Writing nib(*this, nib_at(st, cx, cy));
         for (int dy = st.lo; dy <= st.hi; ++dy)
             for (int dx = st.lo; dx <= st.hi; ++dx)
                 if (st.has(dx, dy)) put(cx + dx, cy + dy, px);
-        changed(nib_at(st, cx, cy));
     }
 
     void DrawLine(int32_t x0, int32_t y0, int32_t x1, int32_t y1,
@@ -1277,13 +1531,15 @@ public:
             int32_t right = x;
             while (right + 1 < w && matches((static_cast<size_t>(y) * w + (right + 1)) * 4)) ++right;
 
-            for (int32_t rx2 = left; rx2 <= right; ++rx2)
             {
-                size_t ri = (static_cast<size_t>(y) * w + rx2) * 4;
-                ::std::memcpy(px + ri, want, 4);
-                ++filled;
+                Writing run(*this, Rect2D{ left, y, static_cast<uint32_t>(right - left + 1), 1 });
+                for (int32_t rx2 = left; rx2 <= right; ++rx2)
+                {
+                    size_t ri = (static_cast<size_t>(y) * w + rx2) * 4;
+                    ::std::memcpy(px + ri, want, 4);
+                    ++filled;
+                }
             }
-            changed(Rect2D{ left, y, static_cast<uint32_t>(right - left + 1), 1 });
             // One seed per contiguous run on each neighbouring row, found by
             // walking the run we just filled -- this is the whole saving.
             for (int32_t ny : { y - 1, y + 1 })
@@ -1324,11 +1580,11 @@ public:
         const int32_t h = static_cast<int32_t>(this->PixelHeight());
         // The same nib every other mark uses, so a smudge covers exactly what a
         // stroke of the same size would have (PaintStamp).
-        const PaintStamp st = paint_stamp_of(brush.size_px);
+        const PaintStamp st = paint_stamp_of(brush.size_px, brush.tip);
         const float k = std::clamp(strength, 0.0f, 1.0f);
         if (k <= 0.0f) return;
         PaintWork work;
-        changed(nib_at(st, tx, ty));
+        Writing nib(*this, nib_at(st, tx, ty));
 
         const int side = st.hi - st.lo + 1;
         std::vector<uint8_t> src(static_cast<size_t>(side) * side * 4, 0);
@@ -1445,7 +1701,7 @@ public:
     void LiftPixels(const PaintSelection& sel, std::vector<uint8_t>& out)
     {
         PaintWork work;
-        changed(Rect2D{ sel.x0, sel.y0, sel.width(), sel.height() });
+        Writing hole(*this, Rect2D{ sel.x0, sel.y0, sel.width(), sel.height() });
         uint8_t* px = this->PixelData();
         const uint32_t bw = sel.width(), bh = sel.height();
         out.assign(static_cast<size_t>(bw) * bh * 4, 0);
@@ -1568,8 +1824,33 @@ public:
     {
         if (!bytes || bw == 0 || bh == 0) return;
         PaintWork work;
+        Writing box(*this, Rect2D{ x, y, bw, bh });
         paint_composite_over(this->PixelData(), m_pw, m_ph, bytes, bw, bh, x, y, 1.0f);
-        changed(Rect2D{ x, y, bw, bh });
+    }
+
+    // What a step wrote, put back (`back`) or put on again, where it is still
+    // what the step left. False for a layer of another size.
+    bool Swap(const PaintStep& s, bool back)
+    {
+        if (s.w != m_pw || s.h != m_ph || m_pixels.empty()) return false;
+        PaintWork work;
+        const std::vector<uint8_t>& from = back ? s.now : s.was;
+        const std::vector<uint8_t>& to   = back ? s.was : s.now;
+        const uint32_t cols = (m_pw + PaintStep::TILE - 1) / PaintStep::TILE;
+        for (size_t t = 0; t < s.tiles.size(); ++t)
+        {
+            const uint32_t x0 = s.tiles[t] % cols * PaintStep::TILE, y0 = s.tiles[t] / cols * PaintStep::TILE;
+            for (size_t i = 0; i < PaintStep::AREA; ++i)
+            {
+                const size_t at = t * PaintStep::AREA + i;
+                if (!s.mine[at]) continue;
+                uint8_t* px = m_pixels.data()
+                    + (static_cast<size_t>(y0 + i / PaintStep::TILE) * m_pw + x0 + i % PaintStep::TILE) * 4;
+                if (::std::memcmp(px, &from[at * 4], 4) == 0) ::std::memcpy(px, &to[at * 4], 4);
+            }
+            changed(Rect2D{ static_cast<int32_t>(x0), static_cast<int32_t>(y0), PaintStep::TILE, PaintStep::TILE });
+        }
+        return true;
     }
 
     // This layer in a picture, at the view's pan and zoom.
@@ -1589,6 +1870,49 @@ public:
     float opacity() const { return m_opacity; }
 
 private:
+    // Around every write to the pixels: `r` is what it may touch. It is marked
+    // for whoever shows the layer, and what changed in it goes into the step
+    // that is being made, if one is (PaintHand::open).
+    class Writing
+    {
+    public:
+        Writing(PaintLayer& l, const Rect2D& r) : m_l(l), m_r(r), m_step(l.step())
+        {
+            if (!m_step) return;
+            m_x0 = std::max<int64_t>(0, r.x); m_x1 = std::min<int64_t>(l.m_pw, static_cast<int64_t>(r.x) + r.w);
+            m_y0 = std::max<int64_t>(0, r.y); m_y1 = std::min<int64_t>(l.m_ph, static_cast<int64_t>(r.y) + r.h);
+            if (m_x0 >= m_x1 || m_y0 >= m_y1) { m_step = nullptr; return; }
+            m_was.reserve(static_cast<size_t>((m_x1 - m_x0) * (m_y1 - m_y0) * 4));
+            for (int64_t y = m_y0; y < m_y1; ++y) m_was.insert(m_was.end(), l.at(m_x0, y), l.at(m_x0, y) + (m_x1 - m_x0) * 4);
+        }
+        ~Writing()
+        {
+            m_l.changed(m_r);
+            if (!m_step) return;
+            const uint8_t* was = m_was.data();
+            for (int64_t y = m_y0; y < m_y1; ++y)
+                for (int64_t x = m_x0; x < m_x1; ++x, was += 4)
+                    if (::std::memcmp(was, m_l.at(x, y), 4) != 0)
+                        m_step->Wrote(static_cast<uint32_t>(x), static_cast<uint32_t>(y), was, m_l.at(x, y));
+        }
+        Writing(const Writing&)            = delete;
+        Writing& operator=(const Writing&) = delete;
+    private:
+        PaintLayer&          m_l;
+        Rect2D               m_r;
+        PaintStep*           m_step;
+        int64_t              m_x0 = 0, m_y0 = 0, m_x1 = 0, m_y1 = 0;
+        std::vector<uint8_t> m_was;
+    };
+
+    uint8_t* at(int64_t x, int64_t y)
+    { return m_pixels.data() + (static_cast<size_t>(y) * m_pw + static_cast<size_t>(x)) * 4; }
+
+    // This layer's document, if it is in one.
+    PaintDocument* document() const;
+    // The step a write to this layer is part of.
+    PaintStep* step() const;
+
     // One pixel becomes this one. What is outside the layer is dropped.
     void put(int32_t x, int32_t y, const uint8_t px[4])
     {
@@ -1610,6 +1934,7 @@ private:
     // is what every layer is until a row is hovered.
     float m_dim = 1.0f;
     bool  m_of_document = false;   // see ofDocument
+    uint32_t m_number = 0;         // see number
 };
 
 
@@ -1619,10 +1944,9 @@ private:
  * A PATH IS THE INTERFACE, on both substrates, and that is the whole design.
  * A browser hands the page a File and a desktop hands the shell a path; those
  * are two ways of arriving at one thing, bytes at a name the process can open.
- * The page already stages every script it boots into the emscripten filesystem
- * (index.html's preRun: FS.mkdirTree, FS.writeFile), so an upload is one more
- * file written the same way and a download is one file read back. So there is
- * one import and one export with no #ifdef in either, and the substrate's part
+ * In the browser a file dialog writes one more file here and a download reads one
+ * back (PageFiles.h). So there is one import and one export with no #ifdef in
+ * either, and the substrate's part
  * is getting bytes to and from a name -- which it was already doing.
  *
  * PAM, BECAUSE IT IS THE PIXELS. P7 with TUPLTYPE RGB_ALPHA is exactly what
@@ -1856,7 +2180,7 @@ static inline bool paint_image_parse(const uint8_t* p, size_t n, PaintImage& out
     return true;
 }
 
-static inline bool paint_image_read(const std::string& path, PaintImage& out, std::string& why)
+static inline bool paint_file_read(const std::string& path, std::vector<char>& bytes, std::string& why)
 {
     std::ifstream in(path, std::ios::binary);
     if (!in) { why = "cannot open " + path; return false; }
@@ -1864,10 +2188,17 @@ static inline bool paint_image_read(const std::string& path, PaintImage& out, st
     const std::streamoff len = in.tellg();
     if (len < 0) { why = "cannot size " + path; return false; }
     in.seekg(0, std::ios::beg);
-    std::vector<uint8_t> bytes(static_cast<size_t>(len));
-    if (len > 0 && !in.read(reinterpret_cast<char*>(bytes.data()), len))
+    bytes.resize(static_cast<size_t>(len));
+    if (len > 0 && !in.read(bytes.data(), len))
     { why = "short read on " + path; return false; }
-    return paint_image_parse(bytes.data(), bytes.size(), out, why);
+    return true;
+}
+
+static inline bool paint_image_read(const std::string& path, PaintImage& out, std::string& why)
+{
+    std::vector<char> bytes;
+    return paint_file_read(path, bytes, why)
+        && paint_image_parse(reinterpret_cast<const uint8_t*>(bytes.data()), bytes.size(), out, why);
 }
 
 // By EXTENSION on the way out, because a file being written has no bytes to
@@ -1963,10 +2294,10 @@ static inline std::string paint_path_stem(const std::string& path)
  * it. What it is, is a second kind of thing the document contains, which is why
  * the document holds them.
  *
- * ONE STRING, NO WRAPPING. The run is scaled to the largest size that fits the
- * box (see fit_text_px), so the box is the type size control -- drag a tall box
- * for big text. Wrapping would need a line breaker and a notion of leading, and
- * neither exists here yet; a second line today is a second box.
+ * THE BOX IS THE COLUMN, THE SIZE IS THE TYPE. A line ends where the width runs
+ * out, at a space if there is one, and at an Enter. What is under the box's foot is
+ * not drawn: its corner makes room for it. Everything is counted in document
+ * pixels, so the lines are the same at every zoom and on every screen.
  */
 struct PaintTextBox
 {
@@ -1978,9 +2309,191 @@ struct PaintTextBox
     // draw time, because the tool's colour moves on and this text should not: two
     // captions placed with different colours stay different.
     float       rgba[4] = { 0.08f, 0.08f, 0.10f, 1.0f };
+    uint32_t    size = 16;          // how high a letter's cell is
+
+    static constexpr int32_t  PAD = 4;          // from the edge to the words
+    static constexpr int32_t  CORNER = 10;      // the square that sizes it, inside its lower right
+    static constexpr int32_t  LEAST_SIDE = 16;
+    static constexpr uint32_t SIZES[] = { 8, 16, 24, 32, 40, 48, 64, 80, 96, 128, 192, 256 };
+
+    // The next size there is, up or down.
+    static uint32_t StepOf(uint32_t from, int32_t by)
+    {
+        if (by > 0) { for (uint32_t s : SIZES) if (s > from) return s; return std::end(SIZES)[-1]; }
+        uint32_t below = SIZES[0];
+        for (uint32_t s : SIZES) if (s < from) below = s;
+        return below;
+    }
+    // One of them: the letters are made of whole pixels at these.
+    static uint32_t SizeOf(uint32_t asked)
+    {
+        uint32_t best = SIZES[0];
+        for (uint32_t s : SIZES) if (s <= asked) best = s;
+        return best;
+    }
+
+    int32_t Pitch() const { return static_cast<int32_t>(size + size / 4); }     // one line to the next
+    int32_t Corner() const { return std::min(CORNER, std::min(w, h) / 2); }
+    bool OnCorner(int32_t px, int32_t py) const
+    { return px >= x + w - Corner() && px < x + w && py >= y + h - Corner() && py < y + h; }
+
+    std::vector<std::string> Lines() const
+    {
+        const uint32_t one = paint_measure_text("m", size).width, two = paint_measure_text("mm", size).width;
+        const uint32_t room = static_cast<uint32_t>(std::max(0, w - 2 * PAD));
+        const size_t   most = room < one ? 1 : 1 + (room - one) / (two - one);
+        std::vector<std::string> lines;
+        size_t at = 0;
+        while (true)
+        {
+            const size_t end = std::min(text.find('\n', at), text.size());
+            while (end - at > most)
+            {
+                size_t cut = text.rfind(' ', at + most);
+                const bool space = cut != std::string::npos && cut > at;
+                if (!space) cut = at + most;
+                lines.push_back(text.substr(at, cut - at));
+                at = cut + (space ? 1 : 0);
+            }
+            lines.push_back(text.substr(at, end - at));
+            if (end == text.size()) return lines;
+            at = end + 1;
+        }
+    }
+
+    void ValuesOf(ETCS::Values& t)   // ontology/Record.h
+    { t("x", x)("y", y)("w", w)("h", h)("text", text)("id", id)("rgba", rgba)("size", size); }
 };
 
-class PaintDocument : public LifecycleBase<PaintDocument>
+// A page that is not on a document: what it holds and its layers, bottom first.
+struct PaintPage
+{
+    struct Layer { std::string name; bool visible = true; float opacity = 1.0f; bool active = false; PaintImage image; };
+
+    int64_t            id = 0;
+    std::string        name;
+    uint32_t           w = 0, h = 0;
+    std::vector<Layer> layers;
+    std::vector<PaintTextBox> text;
+
+    void ValuesOf(ETCS::Values& p)   // ontology/Record.h
+    {
+        p("id", id)("name", name)("w", w)("h", h);
+        p.each("layer", layers, [](ETCS::Values& l, Layer& layer)
+        { l("name", layer.name)("visible", layer.visible)("opacity", layer.opacity)("active", layer.active)
+           ("w", layer.image.w)("h", layer.image.h)("pixels", layer.image.rgba); });
+        p.each("text", text, [](ETCS::Values& t, PaintTextBox& box) { box.ValuesOf(t); });
+    }
+
+    // As bytes, and back. False if they are no page.
+    ETCS::Content Pack();
+    bool          Unpack(const std::vector<char>& bytes);
+};
+
+/*
+ * ── A HAND ON THE PAGE ───────────────────────────────────────────────────────
+ *
+ * WHAT ONE PERSON HAS OF A PAGE, apart from the page: the layer they are on, what
+ * they have selected and copied, the text box they type into, and the steps they
+ * can take back. A document alone has one. On a shared page everybody has their
+ * own (PaintSeat), and the document's verbs are done by the hand that is at work
+ * (PaintDocument::hand).
+ */
+struct PaintHand
+{
+    static constexpr size_t DEPTH = 3;   // steps back, and forward
+
+    PaintRef<PaintLayer>   active;
+    PaintSelection         sel;
+    PaintSelection         clip;         // the clipboard: a selection's shape and bytes, kept
+    PaintSelectOp          sel_op = PaintSelectOp::Replace;   // the open gesture's, and what it
+    PaintSelection         sel_base;     // began on (PaintDocument::BeginSelectionGesture)
+    std::vector<PaintStep> undo, redo;
+    bool                   open = false; // the newest step is still being made
+    uint32_t               text_sel = 0;
+    uint64_t               stated = 0;   // the edition of sel last shown -- see PaintDocument::Show
+
+    // The page under it is another one, w x h.
+    void LetGo(uint32_t w, uint32_t h)
+    {
+        sel.Reset(w, h);
+        sel_op = PaintSelectOp::Replace; sel_base = PaintSelection();
+        undo.clear(); redo.clear();
+        open = false;
+        text_sel = 0;
+    }
+
+    void ValuesOf(ETCS::Values& v)
+    {
+        v("text_sel", text_sel)("open", open)("sel_op", sel_op);
+        sel.ValuesOf(v, "sel.");
+        clip.ValuesOf(v, "clip.");
+        sel_base.ValuesOf(v, "sel_base.");
+        const auto step = [](ETCS::Values& s, PaintStep& one) { one.ValuesOf(s); };
+        v.each("undo", undo, step).each("redo", redo, step);
+    }
+
+    bool Sound() const
+    {
+        const auto fine = [](const std::vector<PaintStep>& all) { return std::all_of(all.begin(), all.end(), [](const PaintStep& s) { return s.Sound(); }); };
+        return sel.Sound() && clip.Sound() && sel_base.Sound() && fine(undo) && fine(redo);
+    }
+
+    // The pixels in the air, as an image of their own box (PaintDesk).
+    bool LiftImage(PaintImageBytes& out) const
+    {
+        if (!sel.lifted()) return false;
+        out.w = sel.width(); out.h = sel.height(); out.channels = 4;
+        out.px = sel.lift.data();
+        return sel.lift.size() == static_cast<size_t>(out.w) * out.h * 4;
+    }
+
+    // The selection's mask, cut to its box.
+    bool MaskImage(PaintImageBytes& out) const
+    {
+        if (sel.empty()) return false;
+        out.w = sel.width(); out.h = sel.height(); out.channels = 1;
+        out.made.resize(static_cast<size_t>(out.w) * out.h);
+        for (uint32_t y = 0; y < out.h; ++y)
+            ::std::memcpy(out.made.data() + static_cast<size_t>(y) * out.w,
+                          sel.mask.data() + static_cast<size_t>(sel.y0 + y) * sel.w + sel.x0, out.w);
+        out.px = out.made.data();
+        return true;
+    }
+};
+
+/*
+ * PaintSeat -- somebody at a shared page (PaintShare): a child of the document,
+ * on every copy of it, with the hand they draw with. Their brush and their
+ * gesture are a PaintTool and a PaintInput under it.
+ */
+class PaintSeat : public LifecycleBase<PaintSeat>, public ObservableBase<PaintSeat>, public RecordBase<PaintSeat>
+{
+public:
+    WIRE_TYPE_IDENTITY(PaintSeat);
+
+    PaintSeat() = default;
+    bool DeleteConcrete() override { return ETCS::DestroyEvent{ "PaintProvider:PaintSeat", this }(); }
+
+    void ValuesConcrete(ETCS::Values& v)   // ontology/Record.h
+    {
+        ETCS::RID on = hand.active ? hand.active->getRID() : 0;
+        v("name", name)("nonce", nonce)("number", number).who("active", on);
+        hand.ValuesOf(v);
+        if (v.taking()) hand.active = PaintRef<PaintLayer>(on);
+    }
+
+    std::string name;      // no two at a page have the same
+    std::string nonce;     // what its own runtime knows it by
+    uint32_t    number = 0;   // which seat this is, on every copy of the page
+    PaintRef<PaintTool>        tool;    // its children: what it draws with,
+    PaintRef<class PaintInput> input;   // and the gesture it is making
+    PaintHand   hand;
+};
+
+class PaintShare;
+
+class PaintDocument : public LifecycleBase<PaintDocument>, public ObservableBase<PaintDocument>, public RecordBase<PaintDocument>
 {
 public:
     WIRE_TYPE_IDENTITY(PaintDocument);
@@ -1988,12 +2501,127 @@ public:
     PaintDocument() = default;
     bool DeleteConcrete() override { return ETCS::DestroyEvent{ "PaintProvider:PaintDocument", this }(); }
 
+    // The layers say their own; this says which of them is the active one, and
+    // what the document holds beside them (ontology/Record.h).
+    void ValuesConcrete(ETCS::Values& v)
+    {
+        PaintWork work;
+        ETCS::RID active = m_own.active ? m_own.active->getRID() : 0;
+        v("w", m_width)("h", m_height)("name", m_name).who("active", active)
+         ("text_seq", m_text_seq)("layer_seq", m_layer_seq)("revision", m_revision);
+        v.each("text", m_text, [](ETCS::Values& t, PaintTextBox& box) { box.ValuesOf(t); });
+        m_own.ValuesOf(v);
+        if (!v.taking()) return;
+        m_own.active = nullptr;
+        for (PaintLayer* l : layers()) if (l->getRID() == active) m_own.active = l;
+    }
+
+    /*
+ * ── who is at work on it ─────────────────────────────────────────────────
+ *
+ * THE HAND A VERB IS DONE BY. The document's own, for a document alone. On a
+ * shared page, the hand of whoever's input is being taken (Work); between inputs
+ * it is this runtime's own person's (Mine), which is also the one whose selection
+ * is outlined here.
+ */
+    PaintHand& hand() { return *m_hand; }
+    const PaintHand& hand() const { return *m_hand; }
+
+    class Work
+    {
+    public:
+        Work(PaintDocument& d, PaintHand& by) : m_d(d) { d.m_hand = &by; d.m_acting = true; }
+        ~Work() { m_d.m_hand = m_d.m_mine; m_d.m_acting = false; }
+        Work(const Work&)            = delete;
+        Work& operator=(const Work&) = delete;
+    private:
+        PaintDocument& m_d;
+    };
+
+    // This runtime's own person's seat, or nobody: then it is the document's own
+    // hand. What that one held goes along, both ways.
+    void Mine(PaintSeat* seat, bool carry)
+    {
+        PaintHand* const to = seat ? &seat->hand : &m_own;
+        if (to != m_mine && carry) *to = std::exchange(*m_mine, PaintHand());
+        m_mine = to;
+        if (!m_acting) m_hand = to;
+        Shown();
+    }
+
+    PaintSeat* Seat(const std::string& name) const
+    {
+        for (PaintSeat* s : seats()) if (s->name == name) return s;
+        return nullptr;
+    }
+    std::vector<PaintSeat*> seats() const { return typed<PaintSeat>("PaintSeat"); }
+
+    /*
+ * ── a shared page ────────────────────────────────────────────────────────
+ *
+ * EVERY VERB THAT CHANGES THE PAGE OR A HAND ASKS THIS FIRST. On a page that is
+ * shared, one said here is not done here: it is said to the share, and done on
+ * every copy when the host has given it its place (PaintShare). True means that
+ * it was. While an input is being done it is false, and the verb does it.
+ *
+ * A layer is said by its number, "#3".
+ */
+    void Share(PaintShare* by) { m_share = by; }
+    bool shared() const { return m_share && !m_acting; }
+    // While this is held nobody else's act is done on a shared page. For whoever
+    // looks at more than one thing on it, or asks whether it is shared.
+    std::unique_lock<std::recursive_mutex> Still() const;
+
+    struct LayerNo { uint32_t n; };
+    template <typename... A>
+    bool Crosses(const char* verb, const A&... args) { return CrossesFor(0, "PaintDocument", verb, args...); }
+    template <typename... A>
+    bool CrossesFor(uint32_t layer, const char* type, const char* verb, const A&... args)
+    {
+        if (!m_share) return false;
+        std::ostringstream words;
+        words.precision(9);
+        words << "v " << layer << " " << type << "." << verb;
+        (void)std::initializer_list<int>{ (say_one(words, args), 0)... };
+        return crosses(words.str());
+    }
+    bool Say(const std::string& words) { return m_share && crosses(words); }
+    LayerNo no(ETCS::RID layer) const
+    { for (PaintLayer* l : layers()) if (l->getRID() == layer) return { l->number() }; return { 0 }; }
+    PaintLayer* Layer(uint32_t number) const
+    { for (PaintLayer* l : layers()) if (number && l->number() == number) return l; return nullptr; }
+    // Every layer has a number from here on.
+    void NumberLayers() { for (PaintLayer* l : layers()) if (!l->number()) l->Number(++m_layer_seq); }
+
+    // Somebody sits down at the page, with a brush and a gesture of their own,
+    // and gets up again. What they still carry lands where it hovers.
+    PaintSeat* Sit(uint32_t number, const std::string& name, const std::string& nonce);
+    void       Rise(PaintSeat* seat, bool hand_stays = false);
+
+    // Whether everything on it is of the size it says, for a page that came from
+    // another runtime; and one with nothing on it, for when it is not.
+    bool Sound() const
+    {
+        bool sound = m_width && m_height;
+        for (const PaintLayer* l : layers())
+            sound = sound && l->PixelBytes() == static_cast<size_t>(l->width()) * l->height() * 4;
+        for (const PaintTextBox& b : m_text) sound = sound && b.size == PaintTextBox::SizeOf(b.size);
+        each_hand([&sound](const PaintHand& one) { sound = sound && one.Sound(); });
+        return sound;
+    }
+    void Blank()
+    {
+        each_hand([](PaintHand& one) { one = PaintHand(); });
+        DestroyLayers();
+        m_width = m_height = 0;
+    }
+
     bool Create(uint32_t w, uint32_t h, const std::string& name = "Untitled")
     {
         m_width = w;
         m_height = h;
         m_name = name;
-        m_active_layer = nullptr;
+        hand().active = nullptr;
         return true;
     }
 
@@ -2019,18 +2647,24 @@ public:
  */
     void OrderedLayers(std::vector<PaintLayer*>& out) const
     {
-        out.clear();
+        out = typed<PaintLayer>("PaintLayer");
+    }
+
+    template <typename T>
+    std::vector<T*> typed(const char* name) const
+    {
+        std::vector<T*> out;
         std::vector<std::pair<ETCS::Buffer, ETCS::RID>> kids;
         this->getOrderedTypedChildren(kids);
-        out.reserve(kids.size());
-        static const ETCS::Buffer kLayerTag("PaintLayer");
+        const ETCS::Buffer tag(name);
         for (const auto& entry : kids)
         {
-            if (!(entry.first == kLayerTag)) continue;
+            if (!(entry.first == tag)) continue;
             ETCS::Entity* child = this->getTypedChild(entry.first, entry.second);
             if (!child) continue;
-            if (auto* l = static_cast<PaintLayer*>(child->getTrueType())) out.push_back(l);
+            if (auto* t = static_cast<T*>(child->getTrueType())) out.push_back(t);
         }
+        return out;
     }
 
     /*
@@ -2046,6 +2680,8 @@ public:
  */
     void MoveLayerTo(ETCS::RID layer_rid, int32_t depth)
     {
+        if (Crosses("MoveLayerTo", no(layer_rid), depth)) return;
+        PaintWork work;
         Touch();
         ETCS::Entity* raw = paint_resolve_tag("PaintLayer", layer_rid);
         if (!raw) return;
@@ -2079,7 +2715,13 @@ public:
  * touch_document -- call it directly, because they change what a page IS and
  * Remember does not see them.
  */
-    void Touch() { ++m_revision; }
+    void Touch() { ++m_revision; Shown(); }
+
+    // SOMETHING THAT IS SHOWN OF THIS CHANGED, part of the page or not: a
+    // selection, a dim, which box is being typed into. Marked on the edge of
+    // everyone who observes this document (ontology/Observable.h), and a surface
+    // that shows it states its picture again when the step is over (PaintWork).
+    void Shown() { PaintWork step; etcs_mark_observed(this); }
 
     // A layer out of the stack, still there for who holds its RID. Detaching is
     // bookkeeping and tells nobody, and which layers there are is state.
@@ -2093,6 +2735,7 @@ public:
 
     void RenameLayer(ETCS::RID layer_rid, const std::string& name)
     {
+        if (Crosses("RenameLayer", no(layer_rid), name)) return;
         Touch();
         ETCS::Entity* raw = paint_resolve_tag("PaintLayer", layer_rid);
         if (!raw) return;
@@ -2111,6 +2754,8 @@ public:
  */
     void RemoveLayer(ETCS::RID layer_rid)
     {
+        if (Crosses("RemoveLayer", no(layer_rid))) return;
+        PaintWork work;
         ETCS::Entity* raw = paint_resolve_tag("PaintLayer", layer_rid);
         if (!raw) return;
         auto* layer = static_cast<PaintLayer*>(raw->getTrueType());
@@ -2127,9 +2772,69 @@ public:
             return;
         }
         Touch();
-        if (m_active_layer == layer) m_active_layer = nullptr;
+        if (hand().active == layer) hand().active = nullptr;
+        // Whoever else was on it is on the one below now.
+        const auto below = std::find(stack.begin(), stack.end(), layer);
+        each_hand([&](PaintHand& h)
+        {
+            if (h.active != layer) return;
+            if (h.sel.lifted()) drop(h);
+            h.active = *(below - 1);
+        });
         layer->SetDim(1.0f);          // it is nobody's hover target now
         take_out(layer);
+    }
+
+    /*
+ * TWO LAYERS AS ONE: this one goes into the one above it (`up`) or below it. The
+ * lower one stays and holds what both showed, their strengths in the pixels, so
+ * the page looks as it did. It takes the name of the one that was gone into.
+ *
+ * Like taking a layer out it is no step to undo: the steps are pixels of one
+ * layer (PaintStep). Those on the one that stays go on taking back what nothing
+ * has gone over since.
+ *
+ * Both have to be shown, since what is hidden would come up or be lost.
+ */
+    bool MergeLayer(ETCS::RID layer_rid, bool up)
+    {
+        if (Crosses("MergeLayer", no(layer_rid), static_cast<int>(up))) return true;
+        PaintWork work;
+        const std::vector<PaintLayer*> stack = layers();
+        size_t at = 0;
+        while (at < stack.size() && stack[at]->getRID() != layer_rid) ++at;
+        if (at == stack.size() || (up ? at + 1 == stack.size() : at == 0))
+        {
+            ETCS_LOG("PaintDocument", "merge RID:" << layer_rid << ": there is no layer " << (up ? "above" : "below") << " it.");
+            return false;
+        }
+        PaintLayer* const under = stack[up ? at : at - 1];
+        PaintLayer* const over  = stack[up ? at + 1 : at];
+        if (!under->visible() || !over->visible())
+        {
+            ETCS_LOG("PaintDocument", "merge: '" << (under->visible() ? over : under)->name() << "' is hidden -- show it first.");
+            return false;
+        }
+        const uint32_t w = std::max(under->width(), over->width()), h = std::max(under->height(), over->height());
+        std::string why;
+        if (!paint_heap_can_take(static_cast<size_t>(w) * h * 8, why))
+        { ETCS_LOG("PaintDocument", "merge refused -- " << why << "."); return false; }
+
+        each_hand([&](PaintHand& one) { if (one.sel.lifted() && (one.active == over || one.active == under)) drop(one); });
+        std::vector<uint8_t> px(static_cast<size_t>(w) * h * 4, 0);
+        for (const PaintLayer* l : { under, over })
+            paint_composite_over(px.data(), w, h, l->PixelData(), l->width(), l->height(), 0, 0, l->opacity());
+        if (w != under->width() || h != under->height()) under->Rebase(w, h, 0, 0);
+        under->RestoreBytes(px);
+        under->SetOpacity(1.0f);
+        const std::string gone = (up ? under : over)->name(), into = (up ? over : under)->name();
+        under->SetName(into);
+        each_hand([&](PaintHand& one) { if (one.active == over) one.active = under; });
+        over->SetDim(1.0f);          // it is nobody's hover target now
+        take_out(over);
+        Touch();
+        ETCS_LOG("PaintDocument", "merged '" << gone << "' into '" << into << "'.");
+        return true;
     }
 
     /*
@@ -2144,6 +2849,7 @@ public:
  */
     void IsolateLayer(ETCS::RID layer_rid, float dim)
     {
+        PaintWork work;
         PaintLayer* subject = nullptr;
         if (layer_rid != 0)
         {
@@ -2166,6 +2872,7 @@ public:
  */
     void Report() const
     {
+        const auto still = Still();
         std::vector<PaintLayer*> stack;
         OrderedLayers(stack);
         ETCS_LOG("PaintDocument", "'" << m_name << "' " << stack.size() << " layer(s), bottom first:");
@@ -2177,23 +2884,23 @@ public:
                      << " opacity=" << l->opacity()
                      << " dim=" << l->dim()
                      << " inked=" << l->InkedPixels()
-                     << (l == m_active_layer ? "  <- active" : ""));
+                     << (l == hand().active ? "  <- active" : ""));
         // The text boxes are content too, and the only way to read one back --
         // they are the one thing here whose state is a string rather than pixels.
         if (!m_text.empty())
             ETCS_LOG("PaintDocument", "  " << m_text.size() << " text box(es)"
                      << (m_text_show ? ", outlines shown" : "")
-                     << (m_text_sel ? ", editing " + std::to_string(m_text_sel) : ""));
+                     << (hand().text_sel ? ", editing " + std::to_string(hand().text_sel) : ""));
         for (const PaintTextBox& b : m_text)
             ETCS_LOG("PaintDocument", "  text " << b.id << " at " << b.x << "," << b.y
-                     << " " << b.w << "x" << b.h << " = \"" << b.text << "\"");
+                     << " " << b.w << "x" << b.h << " size " << b.size << " = \"" << b.text << "\"");
         // The selection by extent and count -- the count is what a test asserts
         // on, since a wand and a rectangle over the same box differ only there.
-        if (!m_sel.empty())
-            ETCS_LOG("PaintDocument", "  selection " << m_sel.x0 << "," << m_sel.y0
-                     << " .. " << m_sel.x1 << "," << m_sel.y1 << " = " << m_sel.count << " px"
-                     << (m_sel.lifted() ? "  lifted, at +" + std::to_string(m_sel.dx)
-                                          + "," + std::to_string(m_sel.dy) : std::string()));
+        if (!hand().sel.empty())
+            ETCS_LOG("PaintDocument", "  selection " << hand().sel.x0 << "," << hand().sel.y0
+                     << " .. " << hand().sel.x1 << "," << hand().sel.y1 << " = " << hand().sel.count << " px"
+                     << (hand().sel.lifted() ? "  lifted, at +" + std::to_string(hand().sel.dx)
+                                          + "," + std::to_string(hand().sel.dy) : std::string()));
     }
 
     /*
@@ -2213,18 +2920,20 @@ public:
  */
     void SetActiveLayer(ETCS::RID layer_rid)
     {
+        if (Crosses("SetActiveLayer", no(layer_rid))) return;
         PaintWork work;
         ETCS::Entity* raw = paint_resolve_tag("PaintLayer", layer_rid);
         if (!raw) return;
         PaintLayer* next = static_cast<PaintLayer*>(raw->getTrueType());
-        if (next == m_active_layer) return;
-        if (m_sel.lifted()) DropSelection();
-        m_active_layer = next;
+        if (next == hand().active) return;
+        if (hand().sel.lifted()) DropSelection();
+        hand().active = next;
         Touch();
     }
 
     void ClearLayer(ETCS::RID layer_rid, float r, float g, float b, float a)
     {
+        if (Crosses("ClearLayer", no(layer_rid), r, g, b, a)) return;
         ETCS::Entity* raw = paint_resolve_tag("PaintLayer", layer_rid);
         if (!raw) return;
         auto* layer = static_cast<PaintLayer*>(raw->getTrueType());
@@ -2243,18 +2952,21 @@ public:
  */
     uint32_t AddTextBox(int32_t x, int32_t y, int32_t w, int32_t h)
     {
+        if (Crosses("AddTextBox", x, y, w, h)) return 0;
         return AddTextBoxColoured(x, y, w, h, 0.08f, 0.08f, 0.10f, 1.0f);
     }
 
     uint32_t AddTextBoxColoured(int32_t x, int32_t y, int32_t w, int32_t h,
-                                float r, float g, float bl, float a)
+                                float r, float g, float bl, float a, uint32_t size = 16)
     {
+        PaintWork work;
         Touch();
         PaintTextBox b;
         b.rgba[0] = r; b.rgba[1] = g; b.rgba[2] = bl; b.rgba[3] = a;
         b.x = x; b.y = y;
         b.w = (w < 1) ? 1 : w;
         b.h = (h < 1) ? 1 : h;
+        b.size = PaintTextBox::SizeOf(size);
         b.id = ++m_text_seq;
         m_text.push_back(b);
         ETCS_LOG("PaintDocument", "text box " << b.id << " at " << b.x << "," << b.y
@@ -2270,6 +2982,8 @@ public:
 
     bool SetTextBoxText(uint32_t id, const std::string& text)
     {
+        if (Crosses("SetTextBoxText", id, text)) return true;
+        PaintWork work;
         Touch();
         PaintTextBox* b = FindTextBox(id);
         if (!b) return false;
@@ -2279,10 +2993,48 @@ public:
 
     bool RemoveTextBox(uint32_t id)
     {
+        if (Crosses("RemoveTextBox", id)) return true;
+        PaintWork work;
         Touch();
+        id = or_selected(id);
         for (auto it = m_text.begin(); it != m_text.end(); ++it)
             if (it->id == id) { m_text.erase(it); return true; }
         return false;
+    }
+
+    // How it looks. 0 is the box that is being typed into.
+    bool SetTextBoxSize(uint32_t id, uint32_t size)
+    {
+        if (Crosses("SetTextBoxSize", id, size)) return true;
+        PaintTextBox* b = FindTextBox(or_selected(id));
+        if (!b) return false;
+        PaintWork work;
+        Touch();
+        b->size = PaintTextBox::SizeOf(size);
+        return true;
+    }
+    bool StepTextBoxSize(uint32_t id, int32_t by)
+    {
+        if (Crosses("StepTextBoxSize", id, by)) return true;
+        const PaintTextBox* b = FindTextBox(or_selected(id));
+        return b && SetTextBoxSize(b->id, PaintTextBox::StepOf(b->size, by));
+    }
+    bool SetTextBoxColor(uint32_t id, float r, float g, float bl)
+    {
+        if (Crosses("SetTextBoxColor", id, r, g, bl)) return true;
+        PaintTextBox* b = FindTextBox(or_selected(id));
+        if (!b) return false;
+        PaintWork work;
+        Touch();
+        b->rgba[0] = r; b->rgba[1] = g; b->rgba[2] = bl;
+        return true;
+    }
+
+    // The box this runtime's own person types into, while boxes are shown.
+    const PaintTextBox* typing() const
+    {
+        if (m_text_show) for (const PaintTextBox& b : m_text) if (b.id == m_mine->text_sel) return &b;
+        return nullptr;
     }
 
     // Topmost box containing a document-space point, or 0. Reverse order, so the
@@ -2296,7 +3048,8 @@ public:
         return 0;
     }
 
-    size_t textBoxCount() const { return m_text.size(); }
+    // All of them, for a page that is put away (PaintPages).
+    const std::vector<PaintTextBox>& textBoxes() const { return m_text; }
 
     /*
  * EDITING AFFORDANCES ARE A VIEW STATE, so they are set from outside rather than
@@ -2304,9 +3057,14 @@ public:
  * input machine turns this on while the text tool is held (PaintInput), which is
  * what makes every existing box visible and therefore selectable.
  */
-    void ShowTextBoxes(bool on)   { m_text_show = on; }
-    void SelectTextBox(uint32_t id) { m_text_sel = id; }
-    uint32_t selectedTextBox() const { return m_text_sel; }
+    void ShowTextBoxes(bool on) { m_text_show = on; Shown(); }
+    void SelectTextBox(uint32_t id)
+    {
+        if (Crosses("SelectTextBox", id)) return;
+        hand().text_sel = id;
+        Shown();
+    }
+    uint32_t selectedTextBox() const { return hand().text_sel; }
 
     /*
  * ── the selection ────────────────────────────────────────────────────────
@@ -2316,15 +3074,16 @@ public:
  * onto one document show one selection, and it survives the tool being put
  * down. Held as a mask whatever drew it -- see PaintSelection.
  *
- * Four ways in and one representation out. Each Select* replaces the whole
- * selection rather than adding to it, because that is what one gesture means;
- * a mode that adds or subtracts would be a modifier the event does not carry
- * yet (PaintInput::KeyDown says why).
+ * Four ways in and one representation out. Each Select* takes the place of what
+ * was selected, unless a gesture that adds or takes away is open
+ * (BeginSelectionGesture): then what it drew is combined with the selection the
+ * gesture began on.
  *
  * All in DOCUMENT coordinates, like every other verb here that names a place.
  */
     bool SelectRect(int32_t ax, int32_t ay, int32_t bx, int32_t by)
     {
+        if (Crosses("SelectRect", ax, ay, bx, by)) return true;
         PaintWork work;
         if (!fresh_selection()) return false;
         // Walked over the page only: a drag can run far off it (the pannable
@@ -2336,8 +3095,8 @@ public:
         const int32_t by2 = std::min(std::max(ay, by), static_cast<int32_t>(m_height) - 1);
         for (int32_t y = ty; y <= by2; ++y)
             for (int32_t x = lx; x <= rx; ++x)
-                m_sel.Set(x, y);
-        return !m_sel.empty();
+                hand().sel.Set(x, y);
+        return combine_selection();
     }
 
     // Inscribed in the drag, as the ellipse tool is (PaintLayer::
@@ -2346,6 +3105,7 @@ public:
     // an ellipse of zero area.
     bool SelectEllipse(int32_t ax, int32_t ay, int32_t bx, int32_t by)
     {
+        if (Crosses("SelectEllipse", ax, ay, bx, by)) return true;
         PaintWork work;
         if (!fresh_selection()) return false;
         const int32_t lx = std::min(ax, bx), rx = std::max(ax, bx);
@@ -2360,9 +3120,9 @@ public:
             for (int32_t x = wx0; x <= wx1; ++x)
             {
                 const double u = (x + 0.5 - cx) / rw, v = (y + 0.5 - cy) / rh;
-                if (u * u + v * v <= 1.0) m_sel.Set(x, y);
+                if (u * u + v * v <= 1.0) hand().sel.Set(x, y);
             }
-        return !m_sel.empty();
+        return combine_selection();
     }
 
     // The wand: the run of colour under the point, on the ACTIVE layer, since
@@ -2370,17 +3130,18 @@ public:
     // the question. Tolerance is the tool's, shared with the fill.
     bool SelectColor(int32_t x, int32_t y, uint32_t tolerance)
     {
+        if (Crosses("SelectColor", x, y, tolerance)) return true;
         PaintWork work;
-        if (!m_active_layer)
+        if (!hand().active)
         {
             ETCS_LOG("PaintDocument", "wand at " << x << "," << y
                      << " with no active layer -- nothing to read the colour from.");
             return false;
         }
         if (!fresh_selection()) return false;
-        const size_t n = m_active_layer->FloodMask(x, y, tolerance, m_sel);
+        const size_t n = hand().active->FloodMask(x, y, tolerance, hand().sel);
         ETCS_LOG("PaintDocument", "wand at " << x << "," << y << " -> " << n << " px");
-        return n != 0;
+        return combine_selection();
     }
 
     /*
@@ -2393,9 +3154,16 @@ public:
  */
     bool SelectPath(const std::vector<PaintStrokePoint>& path)
     {
+        const auto still = Still();
+        if (shared())
+        {
+            std::ostringstream points;
+            for (const PaintStrokePoint& at : path) points << at.x << " " << at.y << " ";
+            if (Crosses("SelectPath", points.str())) return true;
+        }
         PaintWork work;
-        if (path.size() < 3) return false;
         if (!fresh_selection()) return false;
+        if (path.size() < 3) return combine_selection();
         int32_t ty = path.front().y, by = ty;
         for (const auto& p : path) { ty = std::min(ty, p.y); by = std::max(by, p.y); }
         ty = std::max(ty, 0);
@@ -2419,27 +3187,29 @@ public:
             {
                 const int32_t x0 = static_cast<int32_t>(std::ceil(xs[k] - 0.5));
                 const int32_t x1 = static_cast<int32_t>(std::floor(xs[k + 1] - 0.5));
-                for (int32_t x = x0; x <= x1; ++x) m_sel.Set(x, y);
+                for (int32_t x = x0; x <= x1; ++x) hand().sel.Set(x, y);
             }
         }
-        return !m_sel.empty();
+        return combine_selection();
     }
 
     // Nothing selected. A lift in flight lands where it is first -- clearing
     // must never lose pixels, only the outline round them.
     void ClearSelection()
     {
+        if (Crosses("ClearSelection")) return;
         PaintWork work;
-        if (m_sel.lifted()) DropSelection();
-        m_sel.Reset(m_width, m_height);
+        if (hand().sel.lifted()) DropSelection();
+        hand().sel.Reset(m_width, m_height);
+        Shown();
     }
 
     // Inside the region as it currently sits -- which, mid-carry, is where the
     // lift hovers rather than where it was cut from.
     bool SelectionContains(int32_t x, int32_t y) const
     {
-        if (m_sel.empty()) return false;
-        return m_sel.lifted() ? m_sel.at(x - m_sel.dx, y - m_sel.dy) : m_sel.at(x, y);
+        if (hand().sel.empty()) return false;
+        return hand().sel.lifted() ? hand().sel.at(x - hand().sel.dx, y - hand().sel.dy) : hand().sel.at(x, y);
     }
 
     /*
@@ -2460,53 +3230,76 @@ public:
     bool LiftSelection()
     {
         PaintWork work;
-        if (m_sel.empty() || m_sel.lifted()) return false;
-        if (!m_active_layer)
+        if (hand().sel.empty() || hand().sel.lifted()) return false;
+        if (!hand().active)
         {
             ETCS_LOG("PaintDocument", "nothing to lift the selection from -- no active layer.");
             return false;
         }
-        m_active_layer->LiftPixels(m_sel, m_sel.lift);
-        m_sel.dx = m_sel.dy = 0;
-        m_sel.Changed();
+        hand().active->LiftPixels(hand().sel, hand().sel.lift);
+        hand().sel.dx = hand().sel.dy = 0;
+        hand().sel.Changed();
+        Shown();
         return true;
     }
 
     void SetSelectionOffset(int32_t dx, int32_t dy)
     {
-        if (!m_sel.lifted()) return;
-        m_sel.dx = dx; m_sel.dy = dy;
+        if (!hand().sel.lifted()) return;
+        hand().sel.dx = dx; hand().sel.dy = dy;
+        Shown();
     }
 
-    bool DropSelection()
-    {
-        PaintWork work;
-        if (!m_sel.lifted()) return false;
-        if (m_active_layer)
-            m_active_layer->DropPixels(m_sel.lift.data(), m_sel.width(), m_sel.height(),
-                                       m_sel.x0 + m_sel.dx, m_sel.y0 + m_sel.dy);
-        else
-            ETCS_LOG("PaintDocument", "no active layer to drop the selection onto -- "
-                     "the lifted pixels are lost.");
-        // The outline follows the pixels, so the same region can be carried
-        // again without re-selecting it.
-        m_sel.Shift(m_sel.dx, m_sel.dy);
-        m_sel.lift.clear();
-        m_sel.dx = m_sel.dy = 0;
-        return true;
-    }
+    bool DropSelection() { return drop(hand()); }
+    // Everybody's, for a page that is about to be put away.
+    void DropSelections() { each_hand([this](PaintHand& one) { drop(one); }); }
 
     // The scripted carry: what a drag does, in one call.
     bool MoveSelection(int32_t dx, int32_t dy)
     {
+        if (Crosses("MoveSelection", dx, dy)) return true;
         PaintWork work;
         if (!LiftSelection()) return false;
         SetSelectionOffset(dx, dy);
         return DropSelection();
     }
 
-    const PaintSelection& selection() const { return m_sel; }
-    bool hasSelection() const { return !m_sel.empty(); }
+    const PaintSelection& selection() const { return hand().sel; }
+    bool hasSelection() const { return !hand().sel.empty(); }
+
+    /*
+ * One gesture's Select* calls, from its press to its release, and what they do
+ * to the selection the press found. That one is kept whole for as long, because
+ * a drag states its region again on every sample and each is combined with the
+ * same selection. Pixels in the air land first: a region is of the page.
+ */
+    void BeginSelectionGesture(PaintSelectOp op)
+    {
+        PaintWork work;
+        EndSelectionGesture();
+        if (op == PaintSelectOp::Replace) return;
+        if (hand().sel.lifted()) DropSelection();
+        if (hand().sel.empty()) hand().sel.Reset(m_width, m_height);
+        hand().sel_op   = op;
+        hand().sel_base = hand().sel;
+    }
+
+    PaintSelectOp selectionOp() const { return hand().sel_op; }
+
+    // The selection as the gesture found it.
+    void ResetSelectionGesture()
+    {
+        PaintWork work;
+        hand().sel = hand().sel_base;
+        hand().sel.Changed();
+        Shown();
+    }
+
+    void EndSelectionGesture()
+    {
+        hand().sel_op   = PaintSelectOp::Replace;
+        hand().sel_base = PaintSelection();
+    }
 
     /*
  * ── the clipboard ────────────────────────────────────────────────────────
@@ -2522,8 +3315,8 @@ public:
  * release, so no fourth state is needed. It cannot land at once: landing on
  * its own source is source-over onto identical bytes, which changes nothing,
  * and the next carry then takes the original along with it -- a paste that
- * duplicates nothing. Floating, the original stays where it is, the next drag
- * inside carries only the copy, and everything that already lands a carry in
+ * duplicates nothing. Floating, the original stays where it is, the move tool
+ * inside it carries only the copy, and everything that already lands a carry in
  * flight (a new selection, Escape, a tool change) lands the paste the same way.
  *
  * AFTER A RESIZE the bytes are still the bytes; the mask is re-stated against
@@ -2533,43 +3326,46 @@ public:
  */
     bool CopySelection()
     {
-        if (m_sel.empty() || !m_active_layer) return false;
-        m_clip.mask = m_sel.mask;
-        m_clip.w = m_sel.w; m_clip.h = m_sel.h;
-        m_clip.x0 = m_sel.x0; m_clip.y0 = m_sel.y0; m_clip.x1 = m_sel.x1; m_clip.y1 = m_sel.y1;
-        m_clip.count = m_sel.count;
+        if (Crosses("CopySelection")) return true;
+        if (hand().sel.empty() || !hand().active) return false;
+        hand().clip.mask = hand().sel.mask;
+        hand().clip.w = hand().sel.w; hand().clip.h = hand().sel.h;
+        hand().clip.x0 = hand().sel.x0; hand().clip.y0 = hand().sel.y0; hand().clip.x1 = hand().sel.x1; hand().clip.y1 = hand().sel.y1;
+        hand().clip.count = hand().sel.count;
         // A lifted region's bytes are in its own buffer, not the layer.
-        if (m_sel.lifted()) m_clip.lift = m_sel.lift;
-        else                m_active_layer->CopyPixels(m_sel, m_clip.lift);
-        m_clip.dx = m_clip.dy = 0;
-        return !m_clip.lift.empty();
+        if (hand().sel.lifted()) hand().clip.lift = hand().sel.lift;
+        else                hand().active->CopyPixels(hand().sel, hand().clip.lift);
+        hand().clip.dx = hand().clip.dy = 0;
+        return !hand().clip.lift.empty();
     }
 
     bool PasteSelection()
     {
+        if (Crosses("PasteSelection")) return true;
         PaintWork work;
-        if (m_clip.lift.empty() || !m_active_layer) return false;
-        Remember();
-        if (m_sel.lifted()) DropSelection();      // a carry in flight lands first
+        if (hand().clip.lift.empty() || !hand().active) return false;
+        if (hand().sel.lifted()) DropSelection();      // a carry in flight lands first
+        Remember(true);
         // The clip's mask, restated in the current document's space.
-        m_sel.Reset(width(), height());
-        for (int32_t y = m_clip.y0; y <= m_clip.y1; ++y)
-            for (int32_t x = m_clip.x0; x <= m_clip.x1; ++x)
-                if (m_clip.at(x, y)) m_sel.Set(x, y);
-        if (m_sel.empty()) return false;
+        hand().sel.Reset(width(), height());
+        for (int32_t y = hand().clip.y0; y <= hand().clip.y1; ++y)
+            for (int32_t x = hand().clip.x0; x <= hand().clip.x1; ++x)
+                if (hand().clip.at(x, y)) hand().sel.Set(x, y);
+        if (hand().sel.empty()) return false;
         // The lift IS the clip's bytes, cut to the bbox the restated mask has --
         // identical to the clip's unless the document shrank.
-        m_sel.lift.assign(static_cast<size_t>(m_sel.width()) * m_sel.height() * 4, 0);
-        const uint32_t cw = m_clip.width();
-        for (int32_t y = m_sel.y0; y <= m_sel.y1; ++y)
-            for (int32_t x = m_sel.x0; x <= m_sel.x1; ++x)
+        hand().sel.lift.assign(static_cast<size_t>(hand().sel.width()) * hand().sel.height() * 4, 0);
+        const uint32_t cw = hand().clip.width();
+        for (int32_t y = hand().sel.y0; y <= hand().sel.y1; ++y)
+            for (int32_t x = hand().sel.x0; x <= hand().sel.x1; ++x)
             {
-                if (!m_sel.at(x, y)) continue;
-                const size_t si = (static_cast<size_t>(y - m_clip.y0) * cw + (x - m_clip.x0)) * 4;
-                const size_t di = (static_cast<size_t>(y - m_sel.y0) * m_sel.width() + (x - m_sel.x0)) * 4;
-                if (si + 4 <= m_clip.lift.size()) ::std::memcpy(&m_sel.lift[di], &m_clip.lift[si], 4);
+                if (!hand().sel.at(x, y)) continue;
+                const size_t si = (static_cast<size_t>(y - hand().clip.y0) * cw + (x - hand().clip.x0)) * 4;
+                const size_t di = (static_cast<size_t>(y - hand().sel.y0) * hand().sel.width() + (x - hand().sel.x0)) * 4;
+                if (si + 4 <= hand().clip.lift.size()) ::std::memcpy(&hand().sel.lift[di], &hand().clip.lift[si], 4);
             }
-        m_sel.dx = m_sel.dy = 0;
+        hand().sel.dx = hand().sel.dy = 0;
+        Shown();
         return true;     // floating: see above
     }
 
@@ -2577,27 +3373,30 @@ public:
     // can be filled or pasted into next. Cut without the copy.
     bool DeleteSelection()
     {
+        if (Crosses("DeleteSelection")) return true;
         PaintWork work;
-        if (m_sel.empty() || !m_active_layer) return false;
-        Remember();
-        if (m_sel.lifted()) { m_sel.lift.clear(); m_sel.dx = m_sel.dy = 0; return true; }
+        if (hand().sel.empty() || !hand().active) return false;
+        Remember(hand().sel.lifted());
+        if (hand().sel.lifted()) { hand().sel.lift.clear(); hand().sel.dx = hand().sel.dy = 0; Shown(); return true; }
         if (!LiftSelection()) return false;
-        m_sel.lift.clear();
+        hand().sel.lift.clear();
         return true;
     }
 
     // Copy, then take the pixels: the lift clears them and the buffer is let go.
     bool CutSelection()
     {
+        if (Crosses("CutSelection")) return true;
         PaintWork work;
         if (!CopySelection()) return false;
+        if (hand().sel.lifted()) DropSelection();
         Remember();
         if (!LiftSelection()) return false;
-        m_sel.lift.clear();
+        hand().sel.lift.clear();
         return true;
     }
 
-    bool hasClip() const { return !m_clip.lift.empty(); }
+    bool hasClip() const { return !hand().clip.lift.empty(); }
 
     /*
  * ── history, three deep ──────────────────────────────────────────────────
@@ -2605,39 +3404,42 @@ public:
  * A PLACEHOLDER, AND SHAPED AS ONE. The real history comes from the
  * persistence tag: the input event stream is itself the record of what
  * happened, and undo will be a replay of it -- unbounded, and kept across
- * sessions once saving is in. Until then this remembers the last few
- * changes as whole-layer snapshots, which is the simplest correct thing at
- * this depth and exactly what the real store will replace.
+ * sessions once saving is in. Until then a hand remembers its last few changes
+ * by the pixels they wrote (PaintStep).
  *
- * ONE SEAM. Every committed change calls Remember() before it lands, and
- * that call is the one place the replacement plugs in: swap what Remember
- * records and what Undo/Redo restore, and no call site moves. So the depth
- * cap is a named constant and the store is a private type, and nothing
- * outside this block knows either exists.
- *
- * WHAT IT COSTS: one copy of the active layer's bytes per change, three deep
- * each way. 3 MB a snapshot at 1024x768, 18 MB in the worst case. Acceptable
- * for three; the reason the real store is not snapshots.
+ * ONE SEAM. Every committed change calls Remember() before it lands, and what
+ * the hand writes from there on is that step's, until the next one.
  */
-    static constexpr size_t HISTORY_DEPTH = 3;
-
-    void Remember()
+    //
+    // `moves_selection`: the step takes the selection along with the pixels, or
+    // puts another in its place, so taking it back takes that back too.
+    void Remember(bool moves_selection = false)
     {
         Touch();
-        if (!m_active_layer) return;
-        HistoryEntry e;
-        e.layer = m_active_layer->getRID();
-        if (!m_active_layer->SnapshotBytes(e.bytes)) return;
-        if (m_undo.size() >= HISTORY_DEPTH) m_undo.erase(m_undo.begin());
-        m_undo.push_back(std::move(e));
-        m_redo.clear();          // a new change is a new future
+        PaintHand&  h = hand();
+        PaintLayer* on = h.active;
+        if (!on) return;
+        PaintStep s;
+        s.layer = on->getRID(); s.w = on->width(); s.h = on->height();
+        if (moves_selection) { s.moved = true; s.sel = h.sel; }
+        if (h.undo.size() >= PaintHand::DEPTH) h.undo.erase(h.undo.begin());
+        h.undo.push_back(std::move(s));
+        h.redo.clear();          // a new change is a new future
+        h.open = true;
     }
 
-    bool Undo() { return step(m_undo, m_redo, "undo"); }
-    bool Redo() { return step(m_redo, m_undo, "redo"); }
+    // The step a write to `layer` is part of, by the hand at work.
+    PaintStep* StepOn(ETCS::RID layer)
+    {
+        PaintHand& h = hand();
+        return h.open && !h.undo.empty() && h.undo.back().layer == layer ? &h.undo.back() : nullptr;
+    }
 
-    size_t undoDepth() const { return m_undo.size(); }
-    size_t redoDepth() const { return m_redo.size(); }
+    bool Undo() { return !Crosses("Undo") && step(hand().undo, hand().redo, true); }
+    bool Redo() { return !Crosses("Redo") && step(hand().redo, hand().undo, false); }
+
+    size_t undoDepth() const { return hand().undo.size(); }
+    size_t redoDepth() const { return hand().redo.size(); }
 
     // This document as what `target` shows, its origin at (x, y).
     void RenderToSurface(ETCS::RID target, int32_t x, int32_t y, float zoom = 1.0f)
@@ -2650,14 +3452,20 @@ public:
 
     void Show(PaintPicture& on, int32_t x, int32_t y, float zoom)
     {
+        const auto still = Still();
         const float z = (zoom <= 0.0f) ? 1.0f : zoom;
         const ETCS::RID me = this->getRID();
-        if (m_sel_stated != m_sel.edition)
-        {
-            m_sel_stated = m_sel.edition;
-            paint_desk().Mark(PaintImageId{ me, PaintPart::Lift });
-            paint_desk().Mark(PaintImageId{ me, PaintPart::Mask });
-        }
+        // Whose hands there are, each with the names its two images go by.
+        struct At { PaintHand* hand; PaintImageId lift, mask; };
+        std::vector<At> at{ { &m_own, { me, PaintPart::Lift }, { me, PaintPart::Mask } } };
+        for (PaintSeat* s : seats())
+            at.push_back({ &s->hand, { s->getRID(), PaintPart::SeatLift }, { s->getRID(), PaintPart::SeatMask } });
+        for (At& one : at)
+            if (std::exchange(one.hand->stated, one.hand->sel.edition) != one.hand->sel.edition)
+            {
+                paint_desk().Mark(one.lift);
+                paint_desk().Mark(one.mask);
+            }
 
         std::vector<PaintLayer*> stack;
         OrderedLayers(stack);
@@ -2665,14 +3473,18 @@ public:
         {
             if (!layer->visible()) continue;
             layer->Show(on, x, y, z);
-            // The lifted pixels are the active layer's, so they are shown at
+            // Lifted pixels are their hand's active layer's, so they are shown at
             // its depth -- over it, under whatever is stacked above it -- which
             // is where they will be once dropped, and at its strength.
-            if (layer == m_active_layer && m_sel.lifted())
-                on.Image(PaintImageId{ me, PaintPart::Lift },
-                         x + static_cast<int32_t>(std::lround((m_sel.x0 + m_sel.dx) * z)),
-                         y + static_cast<int32_t>(std::lround((m_sel.y0 + m_sel.dy) * z)),
+            for (const At& one : at)
+            {
+                const PaintSelection& sel = one.hand->sel;
+                if (!sel.lifted() || layer != one.hand->active) continue;
+                on.Image(one.lift,
+                         x + static_cast<int32_t>(std::lround((sel.x0 + sel.dx) * z)),
+                         y + static_cast<int32_t>(std::lround((sel.y0 + sel.dy) * z)),
                          z, layer->opacity() * layer->dim());
+            }
         }
 
         // Over the layers, because a text box is not in any of them -- it is
@@ -2681,33 +3493,16 @@ public:
         // And over everything, because an outline is chrome: it says where the
         // region is and must not be hidden by a layer above the one it is on.
         // Shifted while lifted, since the region is wherever its pixels hover.
-        if (!m_sel.empty())
-            on.Outline(PaintImageId{ me, PaintPart::Mask }, x, y, z,
-                       m_sel.x0 + (m_sel.lifted() ? m_sel.dx : 0),
-                       m_sel.y0 + (m_sel.lifted() ? m_sel.dy : 0));
+        // One's own: what somebody else has selected is theirs to see.
+        const PaintSelection& sel = m_mine->sel;
+        if (sel.empty()) return;
+        for (const At& one : at)
+            if (one.hand == m_mine)
+                on.Outline(one.mask, x, y, z, sel.x0 + (sel.lifted() ? sel.dx : 0), sel.y0 + (sel.lifted() ? sel.dy : 0));
     }
 
-    // The pixels in the air, as an image of their own box (PaintDesk).
-    bool LiftImage(PaintImageBytes& out) const
-    {
-        if (!m_sel.lifted()) return false;
-        out.w = m_sel.width(); out.h = m_sel.height(); out.channels = 4;
-        out.px = m_sel.lift.data();
-        return m_sel.lift.size() == static_cast<size_t>(out.w) * out.h * 4;
-    }
-
-    // The selection's mask, cut to its box.
-    bool MaskImage(PaintImageBytes& out) const
-    {
-        if (m_sel.empty()) return false;
-        out.w = m_sel.width(); out.h = m_sel.height(); out.channels = 1;
-        out.made.resize(static_cast<size_t>(out.w) * out.h);
-        for (uint32_t y = 0; y < out.h; ++y)
-            ::std::memcpy(out.made.data() + static_cast<size_t>(y) * out.w,
-                          m_sel.mask.data() + static_cast<size_t>(m_sel.y0 + y) * m_sel.w + m_sel.x0, out.w);
-        out.px = out.made.data();
-        return true;
-    }
+    bool LiftImage(PaintImageBytes& out) const { return m_own.LiftImage(out); }
+    bool MaskImage(PaintImageBytes& out) const { return m_own.MaskImage(out); }
 
     /*
  * ── raw images in and out ────────────────────────────────────────────────
@@ -2724,9 +3519,10 @@ public:
  * module's type (PaintLayerPanel's note); its own it spawns exactly this way,
  * as Shell and ChessNode do.
  *
- * SIZED TO THE IMAGE, not the page: a layer's raster is its own (PaintLayer::
- * Create), the blit clips at the page edge, and resampling on the way in would
- * throw away pixels the user may yet pan into view. On top and active, because
+ * AS BIG AS THE PAGE, OR AS THE IMAGE WHERE THAT IS BIGGER: a layer keeps
+ * nothing past its own edges, so one the size of a small picture would cut it
+ * as soon as it was moved, and one the size of the page would cut a big one on
+ * the way in. On top and active, because
  * what was just brought in is what is about to be worked on.
  *
  * NOT REMEMBERED. The history is whole-layer snapshots of the active layer
@@ -2735,6 +3531,8 @@ public:
  */
     bool ImportImage(const std::string& path)
     {
+        const auto still = Still();
+        if (shared()) return import_shared(path, false);
         PaintImage img;
         std::string why;
         if (!paint_image_read(path, img, why))
@@ -2756,6 +3554,8 @@ public:
  */
     bool ImportCanvas(const std::string& path)
     {
+        const auto still = Still();
+        if (shared()) return import_shared(path, true);
         PaintImage img;
         std::string why;
         if (!paint_image_read(path, img, why))
@@ -2767,9 +3567,38 @@ public:
         return import_layer(img, path);
     }
 
+    // The same two, of a picture whose bytes are here already. `size` is the
+    // picture's.
+    bool ImportBytes(const std::vector<char>& bytes, const std::string& name, bool as_canvas, WindowSize& size)
+    {
+        const auto still = Still();
+        if (shared())
+            return crosses(std::string("import ") + (as_canvas ? "1 " : "0 ") + paint_path_stem(name), ETCS::Content(bytes));
+        PaintImage img;
+        std::string why;
+        if (!paint_image_parse(reinterpret_cast<const uint8_t*>(bytes.data()), bytes.size(), img, why))
+        {
+            ETCS_LOG("PaintDocument", "import " << name << ": " << why);
+            return false;
+        }
+        size = WindowSize{ img.w, img.h };
+        return (!as_canvas || New(img.w, img.h)) && import_layer(img, name);
+    }
+
 private:
+    bool import_shared(const std::string& path, bool as_canvas)
+    {
+        std::vector<char> bytes;
+        std::string why;
+        WindowSize size{ 0, 0 };
+        if (paint_file_read(path, bytes, why)) return ImportBytes(bytes, path, as_canvas, size);
+        ETCS_LOG("PaintDocument", "import " << path << ": " << why);
+        return false;
+    }
+
     bool import_layer(const PaintImage& img, const std::string& path)
     {
+        PaintWork work;
         Touch();
         PaintLayer* layer = this->addTag<PaintLayer>(true);
         if (!layer)
@@ -2778,8 +3607,13 @@ private:
                      << m_name << "'.");
             return false;
         }
-        layer->Create(img.w, img.h);
-        layer->RestoreBytes(img.rgba);
+        const uint32_t w = std::max(img.w, m_width), h = std::max(img.h, m_height);
+        std::vector<uint8_t> px(static_cast<size_t>(w) * h * 4, 0);
+        for (uint32_t y = 0; y < img.h; ++y)
+            std::memcpy(&px[static_cast<size_t>(y) * w * 4], &img.rgba[static_cast<size_t>(y) * img.w * 4],
+                        static_cast<size_t>(img.w) * 4);
+        layer->Create(w, h);
+        layer->RestoreBytes(px);
         layer->SetName(paint_path_stem(path));
 
         // One past the highest key, which is the top: MoveLayerTo keeps the
@@ -2790,11 +3624,12 @@ private:
         for (auto* l : stack)
             if (l != layer) top = std::max(top, l->order() + 1);
         layer->SetOrder(top);
+        layer->Number(++m_layer_seq);
 
         // A carry in flight belongs to the layer that was active; it lands there
         // before the active layer changes under it (fresh_selection says why).
-        if (m_sel.lifted()) DropSelection();
-        m_active_layer = layer;
+        if (hand().sel.lifted()) DropSelection();
+        hand().active = layer;
 
         ETCS_LOG("PaintDocument", "imported " << path << " " << img.w << "x" << img.h
                  << " -> layer '" << layer->name() << "' RID:" << layer->getRID()
@@ -2818,6 +3653,7 @@ public:
  */
     bool CompositeVisible(std::vector<uint8_t>& out, size_t* shown = nullptr) const
     {
+        const auto still = Still();
         if (m_width == 0 || m_height == 0) return false;
         out.assign(static_cast<size_t>(m_width) * m_height * 4, 0);
         std::vector<PaintLayer*> stack;
@@ -2829,10 +3665,13 @@ public:
             ++n;
             paint_composite_over(out.data(), m_width, m_height,
                                  layer->PixelData(), layer->width(), layer->height(), 0, 0, layer->opacity());
-            if (layer == m_active_layer && m_sel.lifted())
-                paint_composite_over(out.data(), m_width, m_height,
-                                     m_sel.lift.data(), m_sel.width(), m_sel.height(),
-                                     m_sel.x0 + m_sel.dx, m_sel.y0 + m_sel.dy, layer->opacity());
+            each_hand([&](const PaintHand& one)
+            {
+                if (layer == one.active && one.sel.lifted())
+                    paint_composite_over(out.data(), m_width, m_height,
+                                         one.sel.lift.data(), one.sel.width(), one.sel.height(),
+                                         one.sel.x0 + one.sel.dx, one.sel.y0 + one.sel.dy, layer->opacity());
+            });
         }
         if (shown) *shown = n;
         return true;
@@ -2847,6 +3686,7 @@ public:
  */
     bool SampleAt(int32_t x, int32_t y, float rgba[4]) const
     {
+        const auto still = Still();
         if (x < 0 || y < 0 || static_cast<uint32_t>(x) >= m_width
             || static_cast<uint32_t>(y) >= m_height) return false;
         float dr = 0, dg = 0, db = 0, da = 0;
@@ -2902,27 +3742,28 @@ public:
     // SnapshotBytes already hands the history.
     bool ExportLayer(const std::string& path)
     {
-        if (!m_active_layer)
+        const auto still = Still();
+        if (!hand().active)
         {
             ETCS_LOG("PaintDocument", "export layer " << path << ": no active layer.");
             return false;
         }
         std::vector<uint8_t> px;
-        if (!m_active_layer->SnapshotBytes(px))
+        if (!hand().active->SnapshotBytes(px))
         {
-            ETCS_LOG("PaintDocument", "export layer " << path << ": '" << m_active_layer->name()
+            ETCS_LOG("PaintDocument", "export layer " << path << ": '" << hand().active->name()
                      << "' has no pixels -- Create it first.");
             return false;
         }
         std::string why;
-        if (!paint_image_write(path, px.data(), m_active_layer->width(), m_active_layer->height(), why))
+        if (!paint_image_write(path, px.data(), hand().active->width(), hand().active->height(), why))
         {
             ETCS_LOG("PaintDocument", "export layer " << path << ": " << why);
             return false;
         }
-        ETCS_LOG("PaintDocument", "exported layer '" << m_active_layer->name() << "' RID:"
-                 << m_active_layer->getRID() << " " << m_active_layer->width() << "x"
-                 << m_active_layer->height() << " -> " << path);
+        ETCS_LOG("PaintDocument", "exported layer '" << hand().active->name() << "' RID:"
+                 << hand().active->getRID() << " " << hand().active->width() << "x"
+                 << hand().active->height() << " -> " << path);
         return true;
     }
 
@@ -2962,10 +3803,11 @@ public:
  */
     bool Resize(uint32_t w, uint32_t h, int anchor)
     {
+        if (Crosses("Resize", w, h, anchor)) return true;
         PaintWork work;
         Touch();
         if (!extent_ok(w, h, "resize")) return false;
-        if (m_sel.lifted()) DropSelection();
+        each_hand([this](PaintHand& one) { if (one.sel.lifted()) drop(one); });
 
         const int32_t dx = anchor_shift(anchor % 3, m_width, w);
         const int32_t dy = anchor_shift(anchor / 3, m_height, h);
@@ -2975,22 +3817,22 @@ public:
         PaintLayer* paper = ground_layer(stack);
         for (auto* l : stack) l->Rebase(w, h, dx, dy, (l == paper) ? PAPER_CLEAR : nullptr);
 
-        // The mask re-stated in the new page's space, pixel for pixel with the
-        // layers it selects on.
-        if (!m_sel.empty())
+        // The masks re-stated in the new page's space, pixel for pixel with the
+        // layers they select on.
+        each_hand([&](PaintHand& one)
         {
             PaintSelection moved;
             moved.Reset(w, h);
-            for (int32_t y = m_sel.y0; y <= m_sel.y1; ++y)
-                for (int32_t x = m_sel.x0; x <= m_sel.x1; ++x)
-                    if (m_sel.at(x, y)) moved.Set(x + dx, y + dy);
-            m_sel = std::move(moved);
-        }
-        else m_sel.Reset(w, h);
+            for (int32_t y = one.sel.y0; y <= one.sel.y1; ++y)
+                for (int32_t x = one.sel.x0; x <= one.sel.x1; ++x)
+                    if (one.sel.at(x, y)) moved.Set(x + dx, y + dy);
+            const uint32_t typing = one.text_sel;
+            one.LetGo(w, h);
+            one.sel      = std::move(moved);
+            one.text_sel = typing;
+        });
         for (PaintTextBox& b : m_text) { b.x += dx; b.y += dy; }
 
-        m_undo.clear();
-        m_redo.clear();
         ETCS_LOG("PaintDocument", "'" << m_name << "' " << m_width << "x" << m_height
                  << " -> " << w << "x" << h << " anchored at " << anchor
                  << " (pixels moved by " << dx << "," << dy << "), " << stack.size()
@@ -3011,6 +3853,7 @@ public:
  */
     bool New(uint32_t w, uint32_t h)
     {
+        if (Crosses("New", w, h)) return true;
         PaintWork work;
         Touch();
         if (!extent_ok(w, h, "new")) return false;
@@ -3023,11 +3866,8 @@ public:
             if (l == paper) l->Clear(PAPER_CLEAR[0], PAPER_CLEAR[1], PAPER_CLEAR[2], PAPER_CLEAR[3]);
             else            l->Clear(0.0f, 0.0f, 0.0f, 0.0f);
         }
-        m_sel.Reset(w, h);               // the lift goes with it: there is nothing to land on
+        each_hand([&](PaintHand& one) { one.LetGo(w, h); });   // a lift goes too: there is nothing to land on
         m_text.clear();
-        m_text_sel = 0;
-        m_undo.clear();
-        m_redo.clear();
         m_width = w;
         m_height = h;
         ETCS_LOG("PaintDocument", "'" << m_name << "' new " << w << "x" << h << ", "
@@ -3066,7 +3906,8 @@ public:
  *
  * `keep` of them stay, from the bottom, for what is put on them next
  * (FillLayer). Swapping one picture for another with as many layers then makes
- * and destroys nothing.
+ * and destroys nothing, so the tree is the one the start script made and a
+ * Record of it still fits (ontology/Record.h).
  *
  * A LAYER A SCRIPT MADE IS ONLY DETACHED. The script may still name it, and one
  * whose name no longer resolves winds up everything it detached. They are the
@@ -3075,12 +3916,12 @@ public:
     void DestroyLayers(size_t keep = 0)
     {
         PaintWork work;
-        m_sel.Reset(m_width, m_height);              // the carry's layer is about to go, lift and all
-        m_active_layer = nullptr;
-        m_undo.clear();
-        m_redo.clear();
+        each_hand([this](PaintHand& one)             // a carry's layer is about to go, lift and all
+        {
+            one.LetGo(m_width, m_height);
+            one.active = nullptr;
+        });
         m_text.clear();
-        m_text_sel = 0;
 
         std::vector<PaintLayer*> stack;
         OrderedLayers(stack);
@@ -3118,6 +3959,8 @@ public:
  */
     ETCS::RID NewLayer()
     {
+        if (Crosses("NewLayer")) return 0;
+        PaintWork work;
         PaintLayer* layer = this->addTag<PaintLayer>(true);
         if (!layer)
         {
@@ -3126,6 +3969,7 @@ public:
         }
         layer->Create(m_width, m_height);
         layer->Clear(0.0f, 0.0f, 0.0f, 0.0f);
+        layer->Number(++m_layer_seq);
 
         std::vector<PaintLayer*> stack;
         OrderedLayers(stack);
@@ -3143,12 +3987,12 @@ public:
         // MoveLayerTo does; on top when nothing is active.
         int32_t depth = static_cast<int32_t>(stack.size()) - 1;
         for (size_t i = 0; i < stack.size(); ++i)
-            if (stack[i] == m_active_layer) depth = static_cast<int32_t>(i) + 1;
+            if (stack[i] == hand().active) depth = static_cast<int32_t>(i) + 1;
         layer->SetOrder(static_cast<int32_t>(stack.size()));
         MoveLayerTo(layer->getRID(), depth);
 
-        if (m_sel.lifted()) DropSelection();
-        m_active_layer = layer;
+        if (hand().sel.lifted()) DropSelection();
+        hand().active = layer;
         Touch();
         ETCS_LOG("PaintDocument", "layer '" << name << "' RID:" << layer->getRID()
                  << " added at depth " << depth << ", active");
@@ -3164,6 +4008,7 @@ public:
             ETCS_LOG("PaintDocument", "could not spawn layer '" << name << "' under '" << m_name << "'.");
             return nullptr;
         }
+        layer->Number(++m_layer_seq);
         FillLayer(layer, img, name, order, visible, opacity, active);
         return layer;
     }
@@ -3179,8 +4024,42 @@ public:
         layer->SetVisible(visible);
         layer->SetOpacity(opacity);
         layer->SetDim(1.0f);
-        if (active) m_active_layer = layer;
+        if (active) hand().active = layer;
         Touch();
+    }
+
+    // `page` onto this document's layers, as many of them as it needs; how many
+    // it got.
+    size_t ShowPage(PaintPage& page)
+    {
+        const auto still = Still();
+        if (shared()) return crosses("page", page.Pack()) ? page.layers.size() : 0;
+        PaintWork work;
+        DestroyLayers(page.layers.size());
+        const std::vector<PaintLayer*> stay = layers();
+        Create(page.w, page.h, page.name);
+        size_t shown = 0;
+        for (size_t i = 0; i < page.layers.size(); ++i)
+        {
+            const PaintPage::Layer& l = page.layers[i];
+            const int32_t order = static_cast<int32_t>(i);
+            if (i < stay.size())
+                FillLayer(stay[i], l.image, l.name, order, l.visible, l.opacity, l.active);
+            else if (!SpawnLayer(l.image, l.name, order, l.visible, l.opacity, l.active))
+                continue;
+            ++shown;
+        }
+        // The top is what is about to be worked on when the page did not say
+        // -- the same choice an import makes.
+        if (!hand().active)
+        {
+            const std::vector<PaintLayer*> stack = layers();
+            if (!stack.empty()) SetActiveLayer(stack.back()->getRID());
+        }
+        each_hand([this](PaintHand& one) { one.active = hand().active; });
+        m_text = page.text;
+        for (const PaintTextBox& b : m_text) m_text_seq = std::max(m_text_seq, b.id);   // somebody else's page counts for itself
+        return shown;
     }
 
     /*
@@ -3216,7 +4095,7 @@ public:
              * fully opaque, the rest are dimmer, so "which box has the keyboard"
              * is answerable at a glance.
              */
-                const bool sel = (b.id == m_text_sel);
+                const bool sel = (b.id == m_mine->text_sel);
                 const float r0 = sel ? 0.15f : 0.35f;
                 const float g0 = sel ? 0.50f : 0.45f;
                 const float b0 = sel ? 0.95f : 0.60f;
@@ -3227,37 +4106,28 @@ public:
                 on.DrawRect(vx + vw - 1, vy, 1u, static_cast<uint32_t>(vh), r0, g0, b0, a);
             }
 
-            if (b.text.empty()) continue;
+            const auto put = [&](int32_t dx, int32_t dy)
+            { return Point2D{ vx + static_cast<int32_t>(std::lround(dx * z)), vy + static_cast<int32_t>(std::lround(dy * z)) }; };
+            const std::vector<std::string> lines = b.Lines();
+            for (size_t i = 0; i < lines.size(); ++i)
+            {
+                const int32_t top = PaintTextBox::PAD + static_cast<int32_t>(i) * b.Pitch();
+                if (i != 0 && top + static_cast<int32_t>(b.size) > b.h) break;
+                const Point2D to = put(PaintTextBox::PAD, top);
+                if (!lines[i].empty()) on.Text(lines[i], b.size, to.x, to.y, b.rgba[0], b.rgba[1], b.rgba[2], b.rgba[3], z);
+            }
+            if (!m_text_show || b.id != m_mine->text_sel) continue;
 
-            TextExtent e{ 0, 0, 0 };
-            const uint32_t px = fit_text_px(b.text, vw, vh, e);
-            const int32_t tx = vx + (vw - static_cast<int32_t>(e.width))  / 2;
-            const int32_t ty = vy + (vh - static_cast<int32_t>(e.height)) / 2;
-            on.Text(b.text, px, tx, ty, b.rgba[0], b.rgba[1], b.rgba[2], b.rgba[3]);
+            // Where the next letter goes, and the corner that sizes the box.
+            const uint32_t gap = paint_measure_text("mm", b.size).width - paint_measure_text("m", b.size).width;
+            const Point2D  caret = put(PaintTextBox::PAD + static_cast<int32_t>(gap * lines.back().size()),
+                                       PaintTextBox::PAD + static_cast<int32_t>(lines.size() - 1) * b.Pitch());
+            if (caret.y + static_cast<int32_t>(b.size * z) <= vy + vh + 1 || lines.size() == 1)
+                on.DrawRect(caret.x, caret.y, std::max(1u, static_cast<uint32_t>(b.size / 8 * z)), std::max(1u, static_cast<uint32_t>(b.size * z)),
+                            0.15f, 0.50f, 0.95f, 1.0f);
+            const uint32_t corner = std::max(1u, static_cast<uint32_t>(b.Corner() * z));
+            on.DrawRect(vx + vw - static_cast<int32_t>(corner), vy + vh - static_cast<int32_t>(corner), corner, corner, 0.15f, 0.50f, 0.95f, 1.0f);
         }
-    }
-
-    /*
- * The largest size whose run fits the box, which is what "the glyph that fits
- * inside of it" means. The font is cell-based, so the sizes are discrete and a
- * linear walk up finds the boundary in a few steps; once a size does not fit,
- * no larger one will.
- */
-    static uint32_t fit_text_px(const std::string& text,
-                                int32_t box_w, int32_t box_h, TextExtent& out)
-    {
-        uint32_t best = 1;
-        out = paint_measure_text(text.c_str(), 1);
-        const uint32_t max_px = static_cast<uint32_t>(std::max(1, box_h));
-        for (uint32_t px = 1; px <= max_px; ++px)
-        {
-            const TextExtent e = paint_measure_text(text.c_str(), px);
-            if (static_cast<int32_t>(e.width) <= box_w
-             && static_cast<int32_t>(e.height) <= box_h)
-            { best = px; out = e; }
-            else if (px > 1) break;
-        }
-        return best;
     }
 
     /*
@@ -3271,15 +4141,29 @@ public:
     bool fresh_selection()
     {
         if (m_width == 0 || m_height == 0) return false;
-        if (m_sel.lifted()) DropSelection();
-        m_sel.Reset(m_width, m_height);
+        if (hand().sel.lifted()) DropSelection();
+        hand().sel.Reset(m_width, m_height);
+        Shown();
         return true;
+    }
+
+    // What the gesture has just drawn, combined with what it began on.
+    bool combine_selection()
+    {
+        PaintHand& h = hand();
+        if (h.sel_op != PaintSelectOp::Replace && h.sel_base.w == h.sel.w && h.sel_base.h == h.sel.h)
+        {
+            const PaintSelection drawn = std::exchange(h.sel, h.sel_base);
+            if (h.sel_op == PaintSelectOp::Add) h.sel.Union(drawn);
+            else                                h.sel.Subtract(drawn);
+        }
+        return !h.sel.empty();
     }
 
     // Apply one brush sample to the active layer (document-side commit).
     void ApplyBrush(int32_t x, int32_t y, const PaintBrushState& brush)
     {
-        if (m_active_layer) m_active_layer->DrawBrush(x, y, brush);
+        if (hand().active) hand().active->DrawBrush(x, y, brush);
     }
 
     uint32_t width() const { return m_width; }
@@ -3294,28 +4178,61 @@ public:
         OrderedLayers(out);
         return out;
     }
-    PaintLayer* activeLayer() const { return m_active_layer; }
+    PaintLayer* activeLayer() const { return hand().active; }
 
 private:
     uint32_t m_width = 0;
     uint32_t m_height = 0;
     std::string m_name = "Untitled";
-    PaintRef<PaintLayer> m_active_layer;
-    // The text boxes, their id counter, and the two view states the input machine
-    // sets while the text tool is held. See PaintTextBox.
+    uint32_t or_selected(uint32_t id) const { return id ? id : hand().text_sel; }
+
+    // The text boxes and their id counter. See PaintTextBox.
     std::vector<PaintTextBox> m_text;
     uint32_t  m_text_seq  = 0;
-    uint32_t  m_text_sel  = 0;
-    bool      m_text_show = false;
-    // The one selection, and the pixels it is carrying if any. See PaintSelection.
-    uint64_t m_revision = 0;     // climbs on every change -- see Touch
-    uint64_t m_sel_stated = 0;   // the edition of m_sel last shown -- see Show
-    PaintSelection m_sel;
-    PaintSelection m_clip;     // the clipboard: a selection's shape and bytes, kept
+    bool      m_text_show = false;   // of this view, and nobody else's: the outlines
+    uint32_t  m_layer_seq = 0;   // layers numbered so far -- see PaintLayer::number
+    uint64_t  m_revision  = 0;   // climbs on every change -- see Touch
 
-    struct HistoryEntry { ETCS::RID layer = 0; std::vector<uint8_t> bytes; };
-    std::vector<HistoryEntry> m_undo;
-    std::vector<HistoryEntry> m_redo;
+    PaintHand   m_own;               // the hand of a document alone
+    PaintHand*  m_mine = &m_own;     // this runtime's own person's
+    PaintHand*  m_hand = &m_own;     // whose verbs these are now -- see hand
+    bool        m_acting = false;    // an input of a shared page is being done
+    PaintShare* m_share = nullptr;
+
+    bool crosses(const std::string& words, const ETCS::Content& what = ETCS::Content());
+
+    static void say_one(std::ostringstream& to, const LayerNo& l) { to << " #" << l.n; }
+    template <typename T>
+    static void say_one(std::ostringstream& to, const T& v) { to << " " << v; }
+
+    template <typename F>
+    void each_hand(F&& f) { f(m_own); for (PaintSeat* s : seats()) f(s->hand); }
+    template <typename F>
+    void each_hand(F&& f) const { f(m_own); for (const PaintSeat* s : seats()) f(s->hand); }
+
+    // The lifted pixels of a hand land where they hover, in that hand's step.
+    bool drop(PaintHand& h)
+    {
+        PaintWork work;
+        if (!h.sel.lifted()) return false;
+        if (h.active)
+        {
+            PaintHand* const was = std::exchange(m_hand, &h);
+            h.active->DropPixels(h.sel.lift.data(), h.sel.width(), h.sel.height(),
+                                 h.sel.x0 + h.sel.dx, h.sel.y0 + h.sel.dy);
+            m_hand = was;
+        }
+        else
+            ETCS_LOG("PaintDocument", "no active layer to drop the selection onto -- "
+                     "the lifted pixels are lost.");
+        // The outline follows the pixels, so the same region can be carried
+        // again without re-selecting it.
+        h.sel.Shift(h.sel.dx, h.sel.dy);
+        h.sel.lift.clear();
+        h.sel.dx = h.sel.dy = 0;
+        Touch();                 // a page kept while they were in the air was without them
+        return true;
+    }
 
     // What the paper is cleared to -- the page's convention, stated once here
     // for the two verbs that have to make new paper (Resize, New) rather than
@@ -3370,34 +4287,28 @@ private:
         return stack.front();
     }
 
-    // Move one entry from `from` to `to`, exchanging it with the layer's
-    // current bytes so the step is its own inverse.
-    bool step(std::vector<HistoryEntry>& from, std::vector<HistoryEntry>& to, const char* what)
+    // One step gone through, back or forward, and moved to the other list. Only
+    // where the layer still is as the step left it (PaintStep).
+    bool step(std::vector<PaintStep>& from, std::vector<PaintStep>& to, bool back)
     {
         PaintWork work;
+        const char* const what = back ? "undo" : "redo";
         if (from.empty()) { ETCS_LOG("PaintDocument", "nothing to " << what); return false; }
-        HistoryEntry e = std::move(from.back());
+        DropSelection();         // what hovers is part of the step that lifted it
+        hand().open = false;
+        PaintStep s = std::move(from.back());
         from.pop_back();
         // By RID, resolved now: the layer may have been reordered, renamed or
-        // deleted since the snapshot, and only the last of those is a problem.
+        // deleted since, and only the last of those is a problem.
         PaintLayer* layer = nullptr;
-        std::vector<PaintLayer*> layers;
-        OrderedLayers(layers);
-        for (PaintLayer* l : layers)
-            if (l->getRID() == e.layer) { layer = l; break; }
-        if (!layer)
+        for (PaintLayer* l : layers()) if (l->getRID() == s.layer) { layer = l; break; }
+        if (!layer || !layer->Swap(s, back))
         {
-            ETCS_LOG("PaintDocument", what << ": that layer is gone -- entry dropped.");
+            ETCS_LOG("PaintDocument", what << ": that layer is gone or another size -- entry dropped.");
             return false;
         }
-        if (m_sel.lifted()) DropSelection();
-        HistoryEntry now; now.layer = e.layer;
-        if (!layer->SnapshotBytes(now.bytes) || !layer->RestoreBytes(e.bytes))
-        {
-            ETCS_LOG("PaintDocument", what << ": layer size changed since -- entry dropped.");
-            return false;
-        }
-        to.push_back(std::move(now));
+        if (s.moved) { std::swap(hand().sel, s.sel); hand().sel.Changed(); }
+        to.push_back(std::move(s));
         Touch();
         return true;
     }
@@ -3407,22 +4318,55 @@ private:
 // after PaintLayer -- see the note on the declaration.
 inline void PaintLayer::touch_document()
 {
+    if (PaintDocument* d = document()) d->Touch();
+}
+
+// By TAG, not by dynamic_cast: getTrueType() hands back void* (the leaf is
+// reached through the wire, not through C++ inheritance), and a layer may sit
+// under something that is not a document in a test.
+inline PaintDocument* PaintLayer::document() const
+{
     ETCS::Entity* parent = this->getParent();
-    // By TAG, not by dynamic_cast: getTrueType() hands back void* (the leaf is
-    // reached through the wire, not through C++ inheritance), and a layer may
-    // sit under something that is not a document in a test.
-    if (!parent || !parent->hasTag(ETCS::Buffer("PaintDocument"))) return;
-    static_cast<PaintDocument*>(parent->getTrueType())->Touch();
+    static const ETCS::Buffer tag("PaintDocument");
+    return parent && parent->hasTag(tag) ? static_cast<PaintDocument*>(parent->getTrueType()) : nullptr;
+}
+
+inline PaintStep* PaintLayer::step() const
+{
+    PaintDocument* d = document();
+    return d ? d->StepOn(this->getRID()) : nullptr;
+}
+
+template <typename... A>
+inline bool PaintLayer::Crosses(const char* verb, const A&... args)
+{
+    PaintDocument* d = m_number ? document() : nullptr;
+    return d && d->CrossesFor(m_number, "PaintLayer", verb, args...);
+}
+
+// Shown, and no change to the page: see the note on the declaration.
+inline void PaintLayer::SetDim(float dim)
+{
+    dim = std::clamp(dim, 0.0f, 1.0f);
+    if (dim == m_dim) return;
+    m_dim = dim;
+    ETCS::Entity* parent = this->getParent();
+    if (parent && parent->hasTag(ETCS::Buffer("PaintDocument")))
+        static_cast<PaintDocument*>(parent->getTrueType())->Shown();
 }
 
 
-class PaintSurface : public LifecycleBase<PaintSurface>
+class PaintSurface : public LifecycleBase<PaintSurface>, public ObservableBase<PaintSurface>, public RecordBase<PaintSurface>
 {
 public:
     WIRE_TYPE_IDENTITY(PaintSurface);
 
     PaintSurface() = default;
     bool DeleteConcrete() override { return ETCS::DestroyEvent{ "PaintProvider:PaintSurface", this }(); }
+
+    // Where one looks from. What it shows is drawn again from the document
+    // (ontology/Record.h).
+    void ValuesConcrete(ETCS::Values& v) { v("pan_x", m_pan_x)("pan_y", m_pan_y)("zoom", m_zoom); }
 
     bool Create(ETCS::RID target)
     {
@@ -3434,7 +4378,20 @@ public:
     {
         ETCS::Entity* raw = paint_resolve_tag("PaintDocument", document);
         if (!raw) return;
+        if (m_document) m_document->Unobserve(this->getRID());
         m_document = static_cast<PaintDocument*>(raw->getTrueType());
+        m_document->Observe(this->getRID());
+        paint_desk().Follow({ PaintFollows::Surface, this->getRID() });
+    }
+
+    // The document changed since this was last stated: state it again. Asked at
+    // the end of each step (PaintDesk::Close).
+    void Pull()
+    {
+        if (!m_document) return;
+        const auto still = m_document->Still();
+        if (m_document->TakeObserved(this->getRID())) state();
+        else FollowSize();
     }
 
     void SetTarget(ETCS::RID target) { m_target = target; }
@@ -3577,33 +4534,22 @@ public:
     int32_t zoomPercent() const { return static_cast<int32_t>(std::lround(m_zoom * 100.0f)); }
 
     // State what the view shows: the document through the pan and zoom, with the
-    // ruler round it. `over` adds what a gesture shows on top of that, which is
-    // gone at the next Render.
+    // ruler round it. `over` adds what a gesture shows on top of that, which
+    // stays there until the next Render, whatever the document does meanwhile.
     void Render(const std::function<void(PaintPicture&)>& over = {})
     {
-        if (!m_document || m_target == 0) return;
-        PaintWork work;
-        m_drawn = WindowSize{ 0, 0 };
-        paint_node_size(m_target, m_drawn);
-
-        // Cleared first: a projection does not cover the view.
-        PaintPicture view, margin;
-        view.Clear(m_bg[0], m_bg[1], m_bg[2], m_bg[3]);
-        m_document->Show(view, m_pan_x, m_pan_y, m_zoom);
-        // The pane's own edge, marked out, in the margin OUTSIDE the pane when a
-        // frame is bound for it.
-        show_edge_ruler(view, margin);
-        if (over) over(view);
-
-        paint_desk().State(m_target, std::move(view));
-        if (m_ruler_frame != m_target) paint_desk().State(m_ruler_frame, std::move(margin));
+        m_over = PaintPicture();
+        if (over) over(m_over);
+        state();
     }
 
     // The view is another size than the picture was stated for: state it again.
     void FollowSize()
     {
         WindowSize now{ 0, 0 };
-        if (paint_node_size(m_target, now) && (now.width != m_drawn.width || now.height != m_drawn.height)) Render();
+        if (!paint_node_size(m_target, now) || (now.width == m_drawn.width && now.height == m_drawn.height)) return;
+        ClampPan();
+        state();
     }
 
     // WHAT THE SURFACE'S OWN LAYER LOOKS LIKE -- not a "background", which would
@@ -3636,6 +4582,28 @@ public:
     ETCS::RID target() const { return m_target; }
 
 private:
+    // The document as it is now, and over it what the last Render was given.
+    void state()
+    {
+        if (!m_document || m_target == 0) return;
+        PaintWork work;
+        (void)m_document->TakeObserved(this->getRID());      // this is the answer to it
+        m_drawn = WindowSize{ 0, 0 };
+        paint_node_size(m_target, m_drawn);
+
+        // Cleared first: a projection does not cover the view.
+        PaintPicture view, margin;
+        view.Clear(m_bg[0], m_bg[1], m_bg[2], m_bg[3]);
+        m_document->Show(view, m_pan_x, m_pan_y, m_zoom);
+        // The pane's own edge, marked out, in the margin OUTSIDE the pane when a
+        // frame is bound for it.
+        show_edge_ruler(view, margin);
+        view.Append(m_over);
+
+        paint_desk().State(m_target, std::move(view));
+        if (m_ruler_frame != m_target) paint_desk().State(m_ruler_frame, std::move(margin));
+    }
+
     /*
  * ── THE DRAWABLE PANE'S EDGE, MARKED EVERY 100 PIXELS ────────────────────
  *
@@ -3998,7 +4966,8 @@ private:
 
     PaintRef<PaintDocument> m_document;
     ETCS::RID m_target = 0;
-    WindowSize m_drawn{ 0, 0 };   // the view's size at the last Render
+    WindowSize m_drawn{ 0, 0 };   // the view's size when it was last stated
+    PaintPicture m_over;          // what a gesture shows on top (Render)
     ETCS::RID m_zoom_label = 0;
     int32_t   m_zoom_label_pushed = -1;   // -1 is "never pushed", not a zoom
     // The projection -- see the block above for why it lives here and not on
@@ -4031,23 +5000,25 @@ private:
  * current until something has been saved or loaded, which is what
  * m_current == 0 means.
  *
- * NOT A STORE. This type names no database: the pages last as long as the run
- * they were made in.
+ * NOT A STORE. A page is a picture some inputs made, so what is kept of it is
+ * those inputs (ontology/Environmental.h), by whatever keeps the tree it is
+ * in; going through them again makes the same pages. This type names no
+ * database, and a run that is not kept has pages for as long as it lasts.
+ * They are its values, so a Record of the tree holds them too.
  *
- * QUICK SWITCH IS SAVE-THEN-LOAD, and the save is conditional on the document
- * having changed since it was loaded (PaintDocument::revision): switching away
- * from a page you only looked at has nothing to write, and switching away
- * from one you painted on must not lose the paint. The neighbour is the next
+ * LOADING IS SAVE-THEN-LOAD, by whichever way a page is reached, and the save is
+ * conditional on the document having changed since it was loaded (PaintDocument::
+ * revision): switching away from a page you only looked at has nothing to
+ * write, and switching away from one you painted on must not lose the paint. The neighbour is the next
  * or previous id -- by id and not by recency, because a page that moved to the
  * front every time it was saved would reorder the strip under the keys that
  * walk it.
  *
- * WHAT A PAGE DOES NOT CARRY, and says so when it matters: the text boxes.
- * They are strings, not pixels, and the export has the same gap for the same
- * reason (ExportImage); Save counts them so a page that lost its captions says
- * so in the log.
+ * THE TEXT BOXES ARE PART OF A PAGE, as the strings they are, so a page that
+ * comes back can still be typed into. The undo history is not: it is the
+ * editing of what is on screen, and starts again with each page.
  */
-class PaintPages : public LifecycleBase<PaintPages>
+class PaintPages : public LifecycleBase<PaintPages>, public ObservableBase<PaintPages>, public RecordBase<PaintPages>
 {
 public:
     WIRE_TYPE_IDENTITY(PaintPages);
@@ -4075,6 +5046,18 @@ public:
         return true;
     }
 
+    // ontology/Record.h
+    void ValuesConcrete(ETCS::Values& v)
+    {
+        v("current", m_current)("loaded_rev", m_loaded_rev);
+        v.each("page", m_pages, [](ETCS::Values& p, PaintPage& page) { page.ValuesOf(p); });
+        if (m_document) v.reaches(m_document->getRID());
+    }
+
+    // Held for as long as somebody else's page may not come in between (PaintDocument::Still).
+    std::unique_lock<std::recursive_mutex> Still() const
+    { return m_document ? m_document->Still() : std::unique_lock<std::recursive_mutex>(); }
+
     int64_t current() const { return m_current; }
     bool dirty() const { return m_document && m_document->revision() != m_loaded_rev; }
 
@@ -4082,26 +5065,31 @@ public:
     bool Save()
     {
         if (!m_document) return false;
+        const auto still = m_document->Still();
+        PaintWork work;
+        // What is in the hand is the page's too. On a shared one letting go is
+        // everybody's to see, so it is done where the page goes (PaintShare).
+        if (!m_document->shared()) m_document->DropSelections();
         if (m_current == 0)
         {
-            Page fresh;
+            PaintPage fresh;
             fresh.id = m_pages.empty() ? 1 : m_pages.back().id + 1;
             m_pages.push_back(std::move(fresh));
             m_current = m_pages.back().id;
             // A page made with no name is named after its slot, the one thing
             // that is certainly unique and reads back as itself in List.
-            if (m_document->name().empty()) m_document->SetName("Page " + std::to_string(m_current));
+            if (m_document->name().empty() && !m_document->shared()) m_document->SetName("Page " + std::to_string(m_current));
         }
-        Page* page = find(m_current);
+        PaintPage* page = find(m_current);
         if (!page) return false;
-        page->name = m_document->name();
+        page->name = m_document->name().empty() ? "Page " + std::to_string(m_current) : m_document->name();
         page->w = m_document->width();
         page->h = m_document->height();
         page->layers.clear();
         size_t bytes = 0;
         for (PaintLayer* l : m_document->layers())
         {
-            Layer one;
+            PaintPage::Layer one;
             one.name    = l->name();
             one.visible = l->visible();
             one.opacity = l->opacity();
@@ -4112,33 +5100,109 @@ public:
             bytes += one.image.rgba.size();
             page->layers.push_back(std::move(one));
         }
+        page->text = m_document->textBoxes();
+        paint_desk().Mark(Small(this->getRID(), page->id));
         m_loaded_rev = m_document->revision();
+        changed();
         ETCS_LOG("PaintPages", "saved page " << m_current << " '" << page->name << "' "
                  << page->w << "x" << page->h << ", " << page->layers.size()
-                 << " layer(s), " << bytes << " bytes of pixels"
-                 << (m_document->textBoxCount() ? "; " + std::to_string(m_document->textBoxCount())
-                                                  + " text box(es) are not in it" : std::string()));
+                 << " layer(s), " << bytes << " bytes of pixels, " << page->text.size() << " text box(es)");
         return true;
     }
 
-    // A page onto the document, replacing what is there.
+    // Another name for a page; the one on screen goes by it at once. A shared page's
+    // name is the host's.
+    bool Rename(int64_t id, const std::string& name)
+    {
+        if (!m_document || name.empty()) return false;
+        const auto still = m_document->Still();
+        PaintPage* const page = find(id);
+        if (!page || (id == m_current && m_document->shared())) return false;
+        PaintWork work;
+        page->name = name;
+        if (id == m_current) m_document->SetName(name);
+        changed();
+        return true;
+    }
+
+    // A page as it was last put away, small: its layers over each other. The words
+    // on it are too small to read there and are left out.
+    static PaintImageId Small(ETCS::RID pages, int64_t id)
+    { return PaintImageId{ pages, static_cast<PaintPart>(static_cast<int64_t>(PaintPart::Page) + id) }; }
+    bool SmallImage(PaintPart part, PaintImageBytes& out) const
+    {
+        const PaintPage* const page = find(static_cast<int64_t>(part) - static_cast<int64_t>(PaintPart::Page));
+        if (!page || !page->w || !page->h) return false;
+        const float cell = std::max({ 1.0f, page->w / 64.0f, page->h / 48.0f });
+        out.channels = 4;
+        out.w = std::max(1u, static_cast<uint32_t>(page->w / cell));
+        out.h = std::max(1u, static_cast<uint32_t>(page->h / cell));
+        out.made.assign(static_cast<size_t>(out.w) * out.h * 4, 0);
+        constexpr int TAPS = 4;         // each way, in a cell
+        for (uint32_t y = 0; y < out.h; ++y)
+            for (uint32_t x = 0; x < out.w; ++x)
+            {
+                float sum[4] = { 0, 0, 0, 0 };     // colour times its alpha, and the alpha
+                for (int tap = 0; tap < TAPS * TAPS; ++tap)
+                {
+                    const uint32_t px = std::min(page->w - 1, static_cast<uint32_t>((x + (tap % TAPS + 0.5f) / TAPS) * cell));
+                    const uint32_t py = std::min(page->h - 1, static_cast<uint32_t>((y + (tap / TAPS + 0.5f) / TAPS) * cell));
+                    float at[4] = { 0, 0, 0, 0 };
+                    for (const PaintPage::Layer& l : page->layers)
+                    {
+                        if (!l.visible || px >= l.image.w || py >= l.image.h) continue;
+                        const uint8_t* const s = l.image.rgba.data() + (static_cast<size_t>(py) * l.image.w + px) * 4;
+                        const float a = s[3] / 255.0f * l.opacity;
+                        for (int c = 0; c < 3; ++c) at[c] = s[c] / 255.0f * a + at[c] * (1.0f - a);
+                        at[3] = a + at[3] * (1.0f - a);
+                    }
+                    for (int c = 0; c < 4; ++c) sum[c] += at[c];
+                }
+                uint8_t* const d = out.made.data() + (static_cast<size_t>(y) * out.w + x) * 4;
+                for (int c = 0; c < 3; ++c) d[c] = paint_to_byte(sum[3] > 0.0f ? sum[c] / sum[3] : 0.0f);
+                d[3] = paint_to_byte(sum[3] / (TAPS * TAPS));
+            }
+        out.px = out.made.data();
+        return true;
+    }
+
+    // A page onto the document, replacing what is there, which is kept first. The
+    // one that is there already stays, with its history.
     bool Load(int64_t id)
     {
         if (!m_document) return false;
-        const Page* page = find(id);
+        const auto still = m_document->Still();
+        if (id && id == m_current) { ETCS_LOG("PaintPages", "Load: page " << id << " is the one on screen."); return false; }
+        if (!m_document->shared()) Keep();       // a shared page is kept as it goes (PaintShare)
+        PaintPage* const page = find(id);
         if (!page)
         {
             ETCS_LOG("PaintPages", "Load: no page " << id << " -- List says which exist.");
             return false;
         }
-        const size_t shown = show(*page);
-        m_current = id;
-        m_loaded_rev = m_document->revision();
+        m_wanted = id;
+        const size_t shown = m_document->ShowPage(*page);
+        if (!m_document->shared()) Shown(true);
         ETCS_LOG("PaintPages", "loaded page " << id << " '" << page->name << "' " << page->w << "x" << page->h << ", "
                  << shown << " of " << page->layers.size() << " layer(s).");
-        repaint();
         return true;
     }
+
+    // Another page is on the document: the one asked for here, or somebody
+    // else's, which is in no slot of these.
+    void Shown(bool mine)
+    {
+        m_current    = mine ? m_wanted : 0;
+        m_wanted     = 0;
+        m_loaded_rev = m_document ? m_document->revision() : 0;
+        changed();
+    }
+
+    // Keep the present if leaving it would lose something: a page that changed
+    // since it was loaded -- or, for a present that was never given a slot,
+    // since this was bound to it. Not "has layers": every boot page has layers,
+    // and a slot for each untouched boot would be a page nobody asked for.
+    void Keep() { if (dirty()) Save(); }
 
     // What there is, for anything that wants to SHOW the pages rather than
     // step through them -- the gear menu's list (PaintCanvasMenu).
@@ -4147,7 +5211,7 @@ public:
     bool Pages(std::vector<PageInfo>& out)
     {
         out.clear();
-        for (const Page& p : m_pages)
+        for (const PaintPage& p : m_pages)
             out.push_back(PageInfo{ p.id, p.name, p.w, p.h, static_cast<int64_t>(p.layers.size()) });
         return true;
     }
@@ -4173,43 +5237,37 @@ public:
     bool NewAt(uint32_t want_w, uint32_t want_h)
     {
         if (!m_document) return false;
-        flush();
-        Page page;                              // no name: Save names it after its slot
+        const auto still = m_document->Still();
+        Keep();
+        PaintPage page;                         // no name: Save names it after its slot
         page.w = want_w ? want_w : (m_document->width() ? m_document->width() : 1024);
         page.h = want_h ? want_h : (m_document->height() ? m_document->height() : 768);
         page.layers.resize(2);
         const size_t bytes = static_cast<size_t>(page.w) * page.h * 4;
-        for (Layer& l : page.layers) { l.image.w = page.w; l.image.h = page.h; }
+        for (PaintPage::Layer& l : page.layers) { l.image.w = page.w; l.image.h = page.h; }
         page.layers[0].name = "Paper";
         page.layers[0].image.rgba.assign(bytes, 255);         // white paper
         page.layers[1].name = "Ink";
         page.layers[1].image.rgba.assign(bytes, 0);           // transparent ink
         page.layers[1].active = true;
-        if (show(page) != page.layers.size()) return false;
+        m_wanted = 0;
+        if (m_document->ShowPage(page) != page.layers.size()) return false;
+        if (m_document->shared()) return true;   // it is here when the host has given it its place
 
         m_current = 0;
-        const bool ok = Save();
-        repaint();
-        return ok;
+        return Save();
     }
+
+    // The present is in no slot, so it gets one of its own: after a picture that
+    // took the whole document (PaintDocument::ImportCanvas).
+    void Fresh() { m_current = 0; changed(); }
 
     bool Next() { return step(+1); }
     bool Prev() { return step(-1); }
 
-    // The surface to repaint when the document under it is swapped. The
-    // document does not know who shows it; a load that leaves the old picture
-    // on screen until the next stroke is a load that looks like it failed.
-    void BindSurface(ETCS::RID surface) { m_surface = surface; }
-    void repaint()
-    {
-        if (m_surface == 0) return;
-        ETCS::Entity* raw = paint_resolve_tag("PaintSurface", m_surface);
-        if (raw) static_cast<PaintSurface*>(raw->getTrueType())->Render();
-    }
-
     void List()
     {
-        for (const Page& p : m_pages)
+        for (const PaintPage& p : m_pages)
             ETCS_LOG("PaintPages", "  page " << p.id << " '" << p.name << "' " << p.w << "x" << p.h << ", "
                      << p.layers.size() << " layer(s)"
                      << (p.id == m_current ? (dirty() ? "  <- current, changed" : "  <- current") : ""));
@@ -4223,71 +5281,33 @@ public:
     // typed into Delete cost the work in front of you.
     bool Delete(int64_t id)
     {
-        const Page* page = find(id);
+        const PaintPage* page = find(id);
         if (!page) return false;
+        PaintWork work;
         m_pages.erase(m_pages.begin() + (page - m_pages.data()));
         if (id == m_current) m_current = 0;
+        changed();
         ETCS_LOG("PaintPages", "deleted page " << id
                  << (m_current == 0 ? "; the present is no longer in a slot" : ""));
         return true;
     }
 
 private:
-    struct Layer { std::string name; bool visible = true; float opacity = 1.0f; bool active = false; PaintImage image; };
-    struct Page  { int64_t id = 0; std::string name; uint32_t w = 0, h = 0; std::vector<Layer> layers; };   // bottom first
-
     PaintRef<PaintDocument>    m_document;
-    ETCS::RID         m_surface = 0;      // repainted after a load -- see BindSurface
-    std::vector<Page> m_pages;            // by id
+    std::vector<PaintPage> m_pages;       // by id
     int64_t           m_current = 0;      // the slot the present came from or went to; 0 is none
+    int64_t           m_wanted  = 0;      // the slot whose page is on its way -- see Shown
     uint64_t          m_loaded_rev = 0;   // the document's revision at that moment -- see dirty()
 
-    Page* find(int64_t id)
+    // Which pages there are, or which one this is: PaintCanvasMenu::Pull.
+    void changed() { PaintWork step; etcs_mark_observed(this); }
+
+    const PaintPage* find(int64_t id) const
     {
-        for (Page& p : m_pages) if (p.id == id) return &p;
+        for (const PaintPage& p : m_pages) if (p.id == id) return &p;
         return nullptr;
     }
-
-    // `page` onto the document's layers, as many of them as it needs; how many
-    // it got.
-    size_t show(const Page& page)
-    {
-        PaintWork work;
-        m_document->DestroyLayers(page.layers.size());
-        const std::vector<PaintLayer*> stay = m_document->layers();
-        m_document->Create(page.w, page.h, page.name);
-        size_t shown = 0;
-        bool any_active = false;
-        for (size_t i = 0; i < page.layers.size(); ++i)
-        {
-            const Layer& l = page.layers[i];
-            const int32_t order = static_cast<int32_t>(i);
-            if (i < stay.size())
-                m_document->FillLayer(stay[i], l.image, l.name, order, l.visible, l.opacity, l.active);
-            else if (!m_document->SpawnLayer(l.image, l.name, order, l.visible, l.opacity, l.active))
-                continue;
-            ++shown;
-            any_active = any_active || l.active;
-        }
-        // The top is what is about to be worked on when the page did not say
-        // -- the same choice an import makes.
-        if (!any_active)
-        {
-            std::vector<PaintLayer*> stack = m_document->layers();
-            if (!stack.empty()) m_document->SetActiveLayer(stack.back()->getRID());
-        }
-        return shown;
-    }
-
-    // Keep the present if leaving it would lose something: a page that changed
-    // since it was loaded -- or, for a present that was never given a slot,
-    // since this was bound to it. Not "has layers": every boot page has layers,
-    // and a slot for each untouched boot would be a page nobody asked for.
-    void flush()
-    {
-        if (!m_document) return;
-        if (dirty()) Save();
-    }
+    PaintPage* find(int64_t id) { return const_cast<PaintPage*>(std::as_const(*this).find(id)); }
 
     /*
  * THE PAGES AS A STRIP, NOT A RING. Forward from the last page is a NEW page,
@@ -4301,7 +5321,8 @@ private:
     bool step(int dir)
     {
         if (!m_document) return false;
-        flush();
+        const auto still = m_document->Still();
+        Keep();
         size_t at = m_pages.size();
         for (size_t i = 0; i < m_pages.size(); ++i) if (m_pages[i].id == m_current) { at = i; break; }
         int64_t target = 0;
@@ -4426,8 +5447,8 @@ public:
     }
 
     /*
- * AN ARROW THAT STEPS A TOOL'S MODE -- the select tool's, which is the one
- * kind that has one (PaintSelectMode).
+ * AN ARROW THAT STEPS A TOOL'S MODE -- the select tool's (PaintSelectMode), the
+ * shape tool's (PaintShapeMode) or the brush's tip (PaintTip).
  *
  * The same shape as the wheel arrow, for the same reason: a control that
  * BELONGS to a slice names its slice at layout time, so what it changes cannot
@@ -4659,13 +5680,14 @@ public:
         else if (e.kind == Kind::Size)
         {
             m_tool->SetRadius(e.radius);
+            show_radius();
             ETCS_LOG("PaintPalette", "radius -> " << e.radius);
         }
         else if (e.kind == Kind::RadiusDelta)
         {
             const float next = std::max(1.0f, m_tool->brush().size_px + e.radius);
             m_tool->SetRadius(next);
-            set_node_text(m_radius_readout, std::to_string(static_cast<int>(next + 0.5f)));
+            show_radius();
             ETCS_LOG("PaintPalette", "radius delta " << e.radius << " -> " << next);
         }
         else if (e.kind == Kind::WheelArrow)
@@ -4689,15 +5711,14 @@ public:
             /*
              * LEAVING THE SELECT TOOL DROPS THE SELECTION. A region left standing
              * under the brush is a trap: it looks like it should mask the stroke
-             * and it does not, and the next select-tool press inside it would
-             * carry it. A carry in flight lands where it hovers (ClearSelection).
-             * Switching TO select keeps whatever is there.
+             * and it does not. A carry in flight lands where it hovers
+             * (ClearSelection). The move tool keeps it, to carry it, and so does
+             * switching back to select.
              */
-            if (e.tool != PaintToolKind::Select && m_surface && m_surface->document()
+            if (e.tool != PaintToolKind::Select && e.tool != PaintToolKind::Move && m_surface && m_surface->document()
                 && m_surface->document()->hasSelection())
             {
                 m_surface->document()->ClearSelection();
-                m_surface->Render();
                 ETCS_LOG("PaintPalette", "selection cleared -- tool changed");
             }
         }
@@ -4726,19 +5747,17 @@ public:
  *
  * A stepper pressed and held steps again, and again, and there is no clock to
  * step it on: while the button is held still no input arrives. The tick that
- * does exist is the FRAME. PaintRepeat takes the surface's frame ticks off a
- * stream and asks this palette to Tick() once per frame while something is
- * held.
+ * does exist is the FRAME. PaintRepeat is told each frame's milliseconds by the
+ * surface and asks this palette to Tick() once for each 16 ms of them while
+ * something is held.
  *
- * COUNTED IN FRAMES, NOT MILLISECONDS, for the same reason HeldCharge counts
- * accesses: the frame is the only clock, and a rate stated in its own units
- * cannot drift from it. The hold itself is a HeldCharge with a LARGE capacity,
- * spent one per frame: a real release ends it, a stated release (the mask)
+ * COUNTED IN BEATS OF 16 MS, so the rate is the same on any screen. The hold
+ * itself is a HeldCharge with a LARGE capacity, spent one per beat: a real release ends it, a stated release (the mask)
  * ends it, and a pointer that left the page and never came back ends it after
  * the capacity -- which is the "much higher threshold" a mode wants, against
  * the four a stroke gets.
  */
-    static constexpr uint32_t REPEAT_DELAY_FRAMES = 22;   // ~360ms before the first repeat
+    static constexpr uint32_t REPEAT_DELAY_FRAMES = 22;   // beats: ~360ms before the first repeat
     static constexpr uint32_t REPEAT_EVERY_FRAMES = 3;    // then ~20 a second
 
     // Called after Apply() accepted a press: a delta entry becomes the held one.
@@ -4755,7 +5774,7 @@ public:
     void ReleaseHeld() { m_held = 0; m_hold.Release(); }
     bool holding() const { return m_held != 0; }
 
-    // One frame of holding. The ACCESS that spends the charge -- see HeldCharge.
+    // One beat of holding. The ACCESS that spends the charge -- see HeldCharge.
     void Tick()
     {
         if (m_held == 0) return;
@@ -4765,7 +5784,7 @@ public:
         if ((m_held_frames - REPEAT_DELAY_FRAMES) % REPEAT_EVERY_FRAMES == 0) Apply(m_held);
     }
 
-    // Frames of unconfirmed holding a stepper survives. See HeldCharge.
+    // Beats of unconfirmed holding a stepper survives. See HeldCharge.
     void SetHoldCapacity(uint16_t n) { m_hold.SetCapacity(n); }
 
     /*
@@ -4801,6 +5820,7 @@ public:
                 if (it != m_entries.end()) { target = e->getRID(); break; }
             }
         }
+        if (target == 0 && m_hints.count(node)) target = node;      // not one of these, and it has a sentence
         if (target == m_hovering) return;
 
         /*
@@ -4814,9 +5834,10 @@ public:
             if (owns_look(e)) set_node_fill(rid, e.idle[0], e.idle[1], e.idle[2], e.idle[3]);
         m_hovering = target;
         // The caption of whatever was hovered goes away with the hover; the new
-        // target's, if it has one, appears. See AddHoverLabel.
+        // target's, if it has one, appears. See AddHoverLabel and AddHint.
         show_hover_label(target);
-        if (target == 0) return;
+        show_hint(target);
+        if (it == m_entries.end()) return;
 
         node = target;
         const Entry& ref = it->second;
@@ -4833,7 +5854,7 @@ public:
         }
     }
 
-    void SetRadiusReadout(ETCS::RID label) { m_radius_readout = label; }
+    void SetRadiusReadout(ETCS::RID label) { m_radius_readout = label; show_radius(); }
     void SetAlphaReadout(ETCS::RID label) { m_alpha_readout = label; }
 
     /*
@@ -4861,6 +5882,22 @@ public:
         m_shape_readout = label;
         if (m_tool) set_node_text(label, paint_shape_mode_name(m_tool->shape()));
     }
+
+    // The brush slice's, for its tip.
+    void SetTipReadout(ETCS::RID label)
+    {
+        m_tip_readout = label;
+        if (m_tool) set_node_text(label, paint_tip_name(m_tool->tip()));
+    }
+
+    /*
+ * A HINT: a sentence on what a control does, over it while the pointer is on it.
+ * One label for all of them (BindHint), placed in its own parent and kept inside
+ * it: above the control, or below one that has no room above. A sentence is an
+ * entry's, and its group's like a caption (AddHoverLabel), or any node's.
+ */
+    void BindHint(ETCS::RID label) { m_hint_label = label; set_node_hidden(label, true); }
+    void AddHint(ETCS::RID node, const std::string& text) { if (node != 0 && !text.empty()) m_hints[node] = text; }
 
 void Report() const
     {
@@ -4926,6 +5963,41 @@ void Report() const
             etcs_mark_observed(n);
     }
 
+    static void set_node_rid(ETCS::RID node, const char* verb, ETCS::RID other)
+    {
+        PaintNode n(node);
+        if (!n) return;
+        ETCS::Buffer action((n->get()->getSourceTag().toString() + verb).c_str());
+        ETCS::Buffer payload;
+        payload << other;
+        try { n->get()->call(action, payload); } catch (...) {}
+    }
+
+    static void set_node_position(ETCS::RID node, int32_t x, int32_t y) { set_node_pair(node, ".SetPosition", x, y); }
+    static void set_node_size(ETCS::RID node, uint32_t w, uint32_t h)
+    { set_node_pair(node, ".ResizeTo", static_cast<int32_t>(w), static_cast<int32_t>(h)); }
+    // A window that floats in another node, moved to where all of it is in there.
+    // One that is larger than the room it has keeps its top left corner.
+    static void keep_inside(ETCS::RID node)
+    {
+        PaintNode n(node);
+        Rect2D in{ 0, 0, 0, 0 };
+        if (!n || !paint_node_rect(n->get()->getParent(), in)) return;
+        const Rect2D at = n->Bounds();
+        const int32_t x = std::max(0, std::min(at.x, static_cast<int32_t>(in.w) - static_cast<int32_t>(at.w)));
+        const int32_t y = std::max(0, std::min(at.y, static_cast<int32_t>(in.h) - static_cast<int32_t>(at.h)));
+        if (x != at.x || y != at.y) set_node_position(node, x, y);
+    }
+
+    static void set_node_pair(ETCS::RID node, const char* verb, int32_t a, int32_t b)
+    {
+        PaintNode n(node);
+        if (!n) return;
+        ETCS::Buffer action((n->get()->getSourceTag().toString() + verb).c_str());
+        ETCS::Buffer payload((std::to_string(a) + " " + std::to_string(b)).c_str());
+        try { n->get()->call(action, payload); } catch (...) {}
+    }
+
     static void set_node_text(ETCS::RID node, const std::string& text)
     {
         if (node == 0) return;
@@ -4989,7 +6061,10 @@ private:
     static Entry entry_of(Kind k, float radius) { Entry e; e.kind = k; e.radius = radius; return e; }
 
     // Whether Hover may restyle this entry -- see the note in Hover.
-    static bool owns_look(const Entry& e) { return e.kind != Kind::Call && e.kind != Kind::Popup; }
+    // An arrow is drawn over a slice and keeps the script's colour, which shows
+    // on that slice.
+    static bool owns_look(const Entry& e)
+    { return e.kind != Kind::Call && e.kind != Kind::Popup && e.kind != Kind::WheelArrow && e.kind != Kind::ModeArrow; }
 
     static bool same_hover_group(const Entry& a, const Entry& b)
     {
@@ -4999,6 +6074,7 @@ private:
             return std::fabs(a.radius) == std::fabs(b.radius);
         if (a.kind == Kind::Size || a.kind == Kind::Zoom)
             return a.radius == b.radius;
+        if (a.kind == Kind::Call) return a.target == b.target && a.action == b.action && a.args == b.args;
         return false;
     }
 
@@ -5039,7 +6115,8 @@ private:
     }
 
     /*
- * Step the select tool's mode, for the slice `slot` names.
+ * Step a tool's mode, for the slice `slot` names: the select tool's boundary, the
+ * shape tool's outline, the brush's tip.
  *
  * TAKES THE TOOL UP AS WELL. A wheel pick ends with the picked colour in hand,
  * so the swatch's arrow effectively selects that swatch; an arrow that changed
@@ -5053,22 +6130,30 @@ private:
                                && sit->second.tool == PaintToolKind::Select;
         const bool is_shape  = sit != m_entries.end() && sit->second.kind == Kind::Tool
                                && sit->second.tool == PaintToolKind::Shape;
-        if (!is_select && !is_shape)
+        const bool is_brush  = sit != m_entries.end() && sit->second.kind == Kind::Tool
+                               && sit->second.tool == PaintToolKind::Brush;
+        if (!is_select && !is_shape && !is_brush)
         {
             ETCS_LOG("PaintPalette", "mode arrow on RID:" << arrow << " names RID:" << slot
-                     << ", which is neither the select nor the shape slice.");
+                     << ", which is not the select, the shape or the brush slice.");
             return;
         }
         // Stepping the mode also takes the tool: an arrow pressed is a choice of
         // what to draw next, and asking for a second press to draw it is a
         // choice nobody meant to make.
-        const PaintToolKind want = is_select ? PaintToolKind::Select : PaintToolKind::Shape;
+        const PaintToolKind want = is_select ? PaintToolKind::Select : is_shape ? PaintToolKind::Shape : PaintToolKind::Brush;
         if (m_tool->kind() != want) m_tool->SetKind(paint_tool_kind_name(want));
         if (is_select)
         {
             m_tool->CycleMode();
             set_node_text(m_mode_readout, paint_select_mode_label(m_tool->mode()));
             ETCS_LOG("PaintPalette", "select mode -> " << paint_select_mode_name(m_tool->mode()));
+        }
+        else if (is_brush)
+        {
+            m_tool->CycleTip();
+            set_node_text(m_tip_readout, paint_tip_name(m_tool->tip()));
+            ETCS_LOG("PaintPalette", "tip -> " << paint_tip_name(m_tool->tip()));
         }
         else
         {
@@ -5102,10 +6187,8 @@ private:
     /*
  * Open and close are the wheel's (PaintColorWheel::Open / Close): the pane
  * joins the router and is drawn, or leaves it and is hidden, as one change.
- * Closing re-renders the surface for the reason the wheel's BindSurface gives
- * -- the sheet is retained, and nothing but PaintSurface::Render puts back what
- * the pane was covering. The wheel is closed on the way in, because two popups
- * would each have to know about the other to dismiss it.
+ * The wheel is closed on the way in, because two popups would each have to know
+ * about the other to dismiss it.
  */
     void open_popup(ETCS::RID pane, ETCS::RID input)
     {
@@ -5129,6 +6212,7 @@ private:
             ETCS::Buffer arg; arg.write((std::to_string(pane) + " " + std::to_string(input)).c_str());
             try { r->call(act, arg); } catch (...) {}
         }
+        keep_inside(pane);
         set_node_hidden(pane, false);
         m_popup_open = pane;
         ETCS_LOG("PaintPalette", "popup pane RID:" << pane << " opened.");
@@ -5146,25 +6230,61 @@ private:
         set_node_hidden(m_popup_open, true);
         ETCS_LOG("PaintPalette", "popup pane RID:" << m_popup_open << " closed.");
         m_popup_open = 0;
-        if (m_surface) m_surface->Render();
     }
 
-    // The label for a hovered target: its own, or the one bound to any entry in
-    // the same group (a group shares one caption). 0 hides whatever is showing.
-    void show_hover_label(ETCS::RID target)
+    // What `all` has for a hovered target: its own, or what is bound to any entry
+    // in the same group, with whose it is. Null for none.
+    template <typename T>
+    const std::pair<const ETCS::RID, T>* of_group(const std::unordered_map<ETCS::RID, T>& all, ETCS::RID target) const
     {
-        ETCS::RID want = 0;
-        if (target != 0)
+        const auto own = all.find(target);
+        if (own != all.end()) return &*own;
+        const auto tit = m_entries.find(target);
+        if (tit == m_entries.end()) return nullptr;
+        for (const auto& one : all)
         {
-            auto tit = m_entries.find(target);
-            for (const auto& [entry, label] : m_hover_labels)
+            const auto eit = m_entries.find(one.first);
+            if (eit != m_entries.end() && same_hover_group(tit->second, eit->second)) return &one;
+        }
+        return nullptr;
+    }
+
+    void show_hint(ETCS::RID target)
+    {
+        if (m_hint_label == 0) return;
+        const auto* const hint = of_group(m_hints, target);
+        Rect2D at{ 0, 0, 0, 0 }, own{ 0, 0, 0, 0 }, room{ 0, 0, 0, 0 };
+        ETCS::RID in = 0;
+        if (hint)
+        {
+            set_node_text(m_hint_label, hint->second);      // it is as big as what it says
+            PaintNode control(hint->first), label(m_hint_label);
+            if (control) at = control->Bounds();
+            if (label)
             {
-                if (entry == target) { want = label; break; }
-                auto eit = m_entries.find(entry);
-                if (tit != m_entries.end() && eit != m_entries.end()
-                    && same_hover_group(tit->second, eit->second)) { want = label; break; }
+                own = label->Bounds();
+                if (paint_node_rect(label->get()->getParent(), room)) in = label->get()->getParent()->getRID();
             }
         }
+        if (in)
+        {
+            constexpr int32_t GAP = 2;
+            const Point2D from = paint_root_origin(hint->first), to = paint_root_origin(in);
+            const int32_t most = std::max(0, static_cast<int32_t>(room.w) - static_cast<int32_t>(own.w));
+            const int32_t above = from.y - to.y - static_cast<int32_t>(own.h) - GAP;
+            set_node_position(m_hint_label, std::clamp(from.x - to.x, 0, most),
+                              above >= 0 ? above : from.y - to.y + static_cast<int32_t>(at.h) + GAP);
+        }
+        set_node_hidden(m_hint_label, in == 0);
+    }
+
+    void show_radius()
+    { if (m_tool) set_node_text(m_radius_readout, std::to_string(static_cast<int>(m_tool->brush().size_px + 0.5f))); }
+
+    void show_hover_label(ETCS::RID target)
+    {
+        const auto* const label = of_group(m_hover_labels, target);
+        const ETCS::RID want = label ? label->second : 0;
         if (want == m_hover_label_shown) return;
         if (m_hover_label_shown != 0) set_node_hidden(m_hover_label_shown, true);
         if (want != 0) set_node_hidden(want, false);
@@ -5174,6 +6294,8 @@ private:
     std::unordered_map<ETCS::RID, Entry> m_entries;
     std::unordered_map<ETCS::RID, ETCS::RID> m_hover_labels;   // entry -> caption
     ETCS::RID m_hover_label_shown = 0;
+    std::unordered_map<ETCS::RID, std::string> m_hints;        // entry -> sentence
+    ETCS::RID m_hint_label = 0;
     // The held stepper, if any -- see Hold/Tick. 600 frames is ten seconds at
     // sixty: a hold whose release was lost to the page ends on its own then.
     ETCS::RID  m_held = 0;
@@ -5186,6 +6308,7 @@ private:
     ETCS::RID m_alpha_readout = 0;
     ETCS::RID m_mode_readout = 0;
     ETCS::RID m_shape_readout = 0;
+    ETCS::RID m_tip_readout = 0;
     ETCS::RID m_wheel = 0;
     // The popup that is open, if one is, and the router it is open IN. See
     // AddPopup: one at a time, and open means routed.
@@ -5223,11 +6346,11 @@ private:
  * scope's free list, so same-size reuse is the existing behaviour rather than
  * something this type implements (core/MemoryArena.h).
  *
- * A ROW IS FOUR NODES, because a row is four questions. Background is "select
- * this layer", eye is "show or hide it", label is "what is it called" and
- * doubles as the rename target, delete is "take it out of the document". Any
- * of the four may be 0 in a script that does not want that affordance, and the
- * row still works for the ones it declared.
+ * A ROW'S NODES ARE ITS QUESTIONS. Background is "select this layer", eye is
+ * "show or hide it", label is "what is it called" and doubles as the rename
+ * target, delete is "take it out of the document", and two arrows put it into
+ * the layer above or below. Any of them may be 0 in a script that does not want
+ * that affordance, and the row still works for the ones it declared.
  */
 class PaintLayerPanel : public LifecycleBase<PaintLayerPanel>
 {
@@ -5237,13 +6360,13 @@ public:
     PaintLayerPanel() = default;
     bool DeleteConcrete() override { return ETCS::DestroyEvent{ "PaintProvider:PaintLayerPanel", this }(); }
 
-    enum class Region : uint8_t { Body, Eye, Label, Delete, Title, Add };
+    enum class Region : uint8_t { Body, Eye, Label, Delete, Up, Down, Title, Add, Fold };
 
     bool Create()
     {
         m_rows.clear();
         m_regions.clear();
-        this->addTag("active");
+        this->Establish();
         return true;
     }
 
@@ -5251,8 +6374,23 @@ public:
     {
         ETCS::Entity* raw = paint_resolve_tag("PaintDocument", document);
         if (!raw) return;
+        if (m_document) m_document->Unobserve(this->getRID());
         m_document = static_cast<PaintDocument*>(raw->getTrueType());
+        m_document->Observe(this->getRID());
+        paint_desk().Follow({ PaintFollows::Panel, this->getRID() });
         Refresh();
+    }
+
+    // The document changed, and with it perhaps the list: an import, a page
+    // switch, a layer another hand renamed. A stroke or a selection changes the
+    // document at every sample and the list not at all, so what the rows would
+    // say is held against what they do. Asked by PaintDesk::Close.
+    void Pull()
+    {
+        if (!m_document) return;
+        const auto still = m_document->Still();
+        if (m_document->TakeObserved(this->getRID()) && listed() != m_listed) Refresh();
+        follow_sheet();
     }
 
     /*
@@ -5280,6 +6418,24 @@ public:
         if (del)   m_regions[del]   = Hit{ idx, Region::Delete };
     }
 
+    // The rest of the last row: its two arrows, and the eye's, which
+    // paint_eye.etcs draws in it. THE IRIS
+    // AND THE PUPIL ARE THE EYE for a press or a hover: they are drawn over the
+    // white and the pick takes the topmost node. The iris is tinted with the
+    // white (Refresh); the pupil keeps the colour the script gave it.
+    void RowNode(const std::string& what, ETCS::RID node)
+    {
+        if (node == 0) return;
+        if (m_rows.empty()) { ETCS_LOG("PaintLayerPanel", "RowNode before AddRow -- ignored."); return; }
+        const size_t idx = m_rows.size() - 1;
+        if      (what == "iris")  { m_rows[idx].iris = node; m_regions[node] = Hit{ idx, Region::Eye }; }
+        else if (what == "pupil") m_regions[node] = Hit{ idx, Region::Eye };
+        else if (what == "up")    { m_rows[idx].up = node; m_regions[node] = Hit{ idx, Region::Up }; }
+        else if (what == "down")  { m_rows[idx].down = node; m_regions[node] = Hit{ idx, Region::Down }; }
+        else ETCS_LOG("PaintLayerPanel", "RowNode: '" << what << "' is not a part of a row (iris pupil up down) -- RID:"
+                      << node << " is attached to nothing.");
+    }
+
     // The + on the title bar. A control of the WINDOW rather than of a row, so
     // it is bound like the title handle is and carries no row index.
     void BindAdd(ETCS::RID node)
@@ -5287,23 +6443,39 @@ public:
         if (node) m_regions[node] = Hit{ SIZE_MAX, Region::Add };
     }
 
+    // What folds the window up to its title bar and opens it again, and the mark
+    // on it that says which.
+    void BindFold(ETCS::RID node, ETCS::RID mark)
+    {
+        for (ETCS::RID n : { node, mark }) if (n) m_regions[n] = Hit{ SIZE_MAX, Region::Fold };
+        m_fold_mark = mark;
+    }
+
+    // What a carried row looks like under the pointer (its picture and its name),
+    // and the line that says where it would land: nodes of the window.
+    void BindGhost(ETCS::RID ghost, ETCS::RID thumb, ETCS::RID label, ETCS::RID line)
+    {
+        m_ghost = ghost; m_ghost_thumb = thumb; m_ghost_label = label; m_drop_line = line;
+        SetHidden(m_ghost, true);
+        SetHidden(m_drop_line, true);
+    }
+
     /*
  * THE TITLE BAR IS THE HANDLE: a press on it and the window follows the
  * pointer until the release. Any number of nodes may be the handle (the bar
  * and the word on it), and the window they move is the pane the script laid
- * the rows out in -- moved by its own SetPosition (DragWindow says why), so the
+ * the rows out in -- moved by its own SetPosition (Drag says why), so the
  * rows, being placed in the pane's space, come along with nothing recomputed.
  *
  * There is deliberately NO close: a layer window with a cross on it is a
  * window the user will close by accident and then have no way to reopen, and
  * the layers are not optional. Rows can go (Region::Delete); the window stays.
- * (The pane moves by its SetPosition verb -- DragWindow says why not MoveTo.)
  */
     void BindTitle(ETCS::RID handle)
     {
         if (handle) m_regions[handle] = Hit{ SIZE_MAX, Region::Title };
     }
-    void BindWindow(ETCS::RID pane) { m_window = pane; }
+    void BindWindow(ETCS::RID pane) { m_window = pane; m_sheet = Rect2D{ 0, 0, 0, 0 }; follow_sheet(); }
 
     void SetHoverDim(float dim) { m_hover_dim = std::clamp(dim, 0.0f, 1.0f); }
 
@@ -5313,6 +6485,14 @@ public:
     {
         m_eye_shown[0] = vr; m_eye_shown[1] = vg; m_eye_shown[2] = vb;
         m_eye_hidden[0] = hr; m_eye_hidden[1] = hg; m_eye_hidden[2] = hb;
+    }
+
+    // The iris, open and shut. Shut it sinks into the row as the white does, so
+    // a closed eye is one dark shape rather than a bright dot on a dim one.
+    void SetIrisColors(float vr, float vg, float vb, float hr, float hg, float hb)
+    {
+        m_iris_open[0] = vr; m_iris_open[1] = vg; m_iris_open[2] = vb;
+        m_iris_shut[0] = hr; m_iris_shut[1] = hg; m_iris_shut[2] = hb;
     }
 
     void SetRowColors(float sr, float sg, float sb, float ur, float ug, float ub)
@@ -5347,10 +6527,8 @@ public:
  * BIND THE VISIBLE NEIGHBOURHOOD TO THE ROWS and push each row's appearance
  * out through the nodes' own verbs.
  *
- * Called after anything that changes what the window should say -- a scroll, a
- * reorder, a rename, a delete -- rather than on a clock, because the stack only
- * changes when something changes it and a panel that polls would be redrawing a
- * list nobody touched sixty times a second.
+ * After anything that changes what the window should say: the document's own
+ * changes by Pull, a scroll or a name being typed by whoever did it here.
  *
  * TOP ROW IS THE TOP OF THE STACK. OrderedLayers reports bottom-first (the
  * composite order), a layer window reads top-first, so the index walks back
@@ -5383,6 +6561,7 @@ public:
             }
         }
 
+        m_listed = listed();
         const size_t total = stack.size();
         for (size_t i = 0; i < m_rows.size(); ++i)
         {
@@ -5401,7 +6580,7 @@ public:
                 SetHidden(row.eye, true);
                 SetHidden(row.thumb, true);
                 paint_thumb(row.thumb, nullptr);
-                SetHidden(row.del, true);
+                for (ETCS::RID n : { row.del, row.up, row.down }) SetHidden(n, true);
                 SetFill(row.del,   0.0f, 0.0f, 0.0f, 0.0f);
                 SetText(row.label, "");
                 continue;
@@ -5416,10 +6595,7 @@ public:
             // to see what is under it is exactly what the control is for, and
             // it is the delete that the base refuses, not the eye.
             SetHidden(row.eye, false);
-            SetFill(row.eye,
-                    layer->visible() ? m_eye_shown[0] : m_eye_hidden[0],
-                    layer->visible() ? m_eye_shown[1] : m_eye_hidden[1],
-                    layer->visible() ? m_eye_shown[2] : m_eye_hidden[2], 1.0f);
+            tint_eye(row.eye, row.iris, layer->visible());
             SetHidden(row.thumb, false);
             paint_thumb(row.thumb, layer);
             // The base layer has no delete: it is the page's ground and the
@@ -5428,13 +6604,16 @@ public:
             const bool base = (from_top == total - 1);
             SetHidden(row.del, base);
             SetFill(row.del, 0.75f, 0.28f, 0.30f, base ? 0.0f : 1.0f);
+            SetHidden(row.up, from_top == 0);
+            SetHidden(row.down, base);
             // The row being typed into shows the BUFFER and a caret, not the
             // name it still has -- otherwise the keys go somewhere invisible
             // and the rename reads as the window ignoring you.
+            const size_t letters = room_for(row);
             if (m_editing && m_renaming == row.layer)
-                SetText(row.label, (m_edit + "_").c_str());
+                SetText(row.label, tail(m_edit + "_", letters).c_str());
             else
-                SetText(row.label, layer->name().c_str());
+                SetText(row.label, layer->name().substr(0, letters).c_str());
         }
     }
 
@@ -5446,10 +6625,9 @@ public:
  * the input edge needs from this type. Exactly PaintPalette::Apply's contract,
  * for exactly the same reason.
  *
- * A SECOND PRESS ON THE SAME LABEL IS A RENAME, which is what a double click is
- * once the panel is the only thing that knows a label was just pressed. No
- * timer: the rule is "pressed twice with nothing else in between", which is
- * stricter than a clock and does not need one.
+ * A CLICK ON THE NAME IS A RENAME, and so is one on the row that is active already:
+ * the name is only as wide as the word in it. A click, so it is the release that
+ * opens the field; a press that goes on to move is a drag of the row (Drop).
  */
     bool Apply(ETCS::RID node, bool is_press, Point2D at = Point2D{ 0, 0 })
     {
@@ -5458,6 +6636,8 @@ public:
         if (!is_press) return true;                // ours, but a release does nothing
 
         const Hit hit = it->second;
+        if (hit.region != Region::Label && hit.region != Region::Body) CloseEdit();
+        if (hit.region == Region::Fold) { fold(); return true; }
         if (hit.region == Region::Title)
         {
             // The window's origin at the press and the press itself, both in
@@ -5468,180 +6648,145 @@ public:
             m_moving = true;
             m_grab   = at;
             m_origin = Point2D{ b.x, b.y };
-            m_renaming = 0;
             return true;
         }
         if (!m_document) return true;
         if (hit.region == Region::Add)
         {
-            end_edit(false);
             m_document->NewLayer();
-            Refresh();
             return true;
         }
         Row& row = m_rows[hit.row];
-        if (row.layer == 0) return true;           // an empty slot is still ours
+        if (row.layer == 0) { CloseEdit(); return true; }     // an empty slot is still ours
 
         switch (hit.region)
         {
-        /*
-     * PRESS TO CHOOSE, PRESS AGAIN TO RENAME. The label itself opens the field
-     * on its own press, but a label is only as wide as the word in it -- a
-     * layer called "Ink" is a twenty-pixel target in a two-hundred-pixel row,
-     * and everywhere else along the name is the body. So the body answers the
-     * same gesture: a press on the row that is ALREADY the active one is the
-     * second half of a double click, and opens the name. Choosing a different
-     * row still just chooses it.
-     */
         case Region::Body:
-            if (!m_editing && m_document->activeLayer()
-                && m_document->activeLayer()->getRID() == row.layer)
-            {
-                begin_edit(row.layer);
-                m_dragging = 0;
-                break;
-            }
-            end_edit(false);
+        case Region::Label:
+            if (m_editing && m_renaming == row.layer) break;     // open already: keep typing
+            CloseEdit();
+            m_click_renames = hit.region == Region::Label
+                || (m_document->activeLayer() && m_document->activeLayer()->getRID() == row.layer);
             m_document->SetActiveLayer(row.layer);
-            // A press on a row body is also where a drag begins -- Drop below
-            // is what ends it. Held as a RID so a restack between the two
-            // cannot leave this pointing at a row that now means another layer.
-            m_dragging = row.layer;
+            // Held as a RID so a restack before the drop cannot leave this
+            // pointing at a row that now means another layer.
+            m_dragging  = row.layer;
+            m_drag_live = false;
+            m_grab      = at;
+            m_grab_dy   = at.y - row_box(hit.row).y;
             break;
 
         case Region::Eye:
             if (ETCS::Entity* raw = paint_resolve_tag("PaintLayer", row.layer))
                 static_cast<PaintLayer*>(raw->getTrueType())->ToggleVisible();
-            end_edit(false);
-            break;
-
-        /*
-     * SECOND PRESS ON THE SAME LABEL OPENS THE NAME FOR TYPING, which is what
-     * a double click is once the panel is the only thing that knows a label
-     * was just pressed. No timer: the rule is "pressed twice with nothing else
-     * in between", which is stricter than a clock and needs no clock.
-     *
-     * The field is this panel's, not a text box in the picture: the keys are
-     * offered here first while it is open (PaintInput::KeyDown -> KeyIn) and
-     * the row draws the buffer with a caret, so what is being typed is on the
-     * row it will name.
-     */
-        case Region::Label:
-            if (m_renaming == row.layer) break;    // already open, keep typing
-            begin_edit(row.layer);
-            m_dragging = 0;                        // typing is not a drag
             break;
 
         case Region::Delete:
-            if (m_renaming == row.layer) end_edit(false);
             m_document->RemoveLayer(row.layer);
-            if (m_dragging == row.layer) m_dragging = 0;
+            break;
+
+        case Region::Up:
+        case Region::Down:
+            m_document->MergeLayer(row.layer, hit.region == Region::Up);
             break;
 
         case Region::Title:
         case Region::Add:
-            // Both answered above, before the row lookup -- they are the
+        case Region::Fold:
+            // Answered above, before the row lookup -- they are the
             // window's controls, not a row's. Named here so the switch stays
             // total and a new region cannot be added without deciding what it
             // means.
             break;
         }
-        Refresh();
         return true;
     }
 
     /*
- * THE DROP, which is the whole of reordering: the dragged layer takes the
- * depth of the row it was released over.
- *
- * Depth counted from the BOTTOM, because that is what PaintDocument::MoveLayerTo
- * takes and what the order key means; the row index counts from the top, so it
- * is turned around here rather than in the document -- one place converts
- * between the two conventions and it is the one that knows both.
+ * WHAT A PRESS HERE HOLDS, a row or the window, has the pointer until the button
+ * comes up, wherever that is: the input asks this ahead of what the pointer is
+ * over, and the router goes on sending it (PaintRouter::Route). All in the space
+ * the pointer is in, and by position rather than by node, since the ghost lies
+ * over the rows and there are gaps between them.
  */
-    bool Drop(ETCS::RID node)
+    bool holding() const { return m_moving || m_dragging != 0; }
+
+    void Drag(Point2D at)
     {
-        if (m_dragging == 0) return false;
-        auto it = m_regions.find(node);
-        if (it == m_regions.end() || it->second.row >= m_rows.size()) { m_dragging = 0; return false; }
-        if (!m_document) { m_dragging = 0; return true; }
-
-        /*
-     * RELEASED OVER THE ROW IT STARTED ON IS NOT A DRAG, it is the second half
-     * of a click. Without this a plain selection ends in a MoveLayerTo -- which
-     * lands the layer back where it already was, so it looks harmless, and
-     * quietly renumbers the whole stack on every click. That is the kind of
-     * no-op that only becomes visible once something else depends on the
-     * numbers not moving.
-     */
-        if (m_rows[it->second.row].layer == m_dragging) { m_dragging = 0; return true; }
-
-        std::vector<PaintLayer*> stack;
-        m_document->OrderedLayers(stack);
-        const size_t total = stack.size();
-        const size_t from_top = it->second.row + static_cast<size_t>(m_scroll);
-        if (from_top < total)
+        // By SetPosition and not MoveTo, which only stages the place for the
+        // pane's own next recompose, and a pane that is only moved has none.
+        if (m_moving)
+        { PaintPalette::set_node_position(m_window, m_origin.x + (at.x - m_grab.x), m_origin.y + (at.y - m_grab.y)); return; }
+        if (m_dragging == 0) return;
+        const int32_t from = row_of(m_dragging), last = last_row();
+        if (from < 0) return;
+        if (!m_drag_live)
         {
-            const int32_t depth = static_cast<int32_t>(total - 1 - from_top);
-            m_document->MoveLayerTo(m_dragging, depth);
+            if (std::max(std::abs(at.x - m_grab.x), std::abs(at.y - m_grab.y)) < DRAG_START_PX) return;
+            m_drag_live = true;
+            if (ETCS::Entity* raw = paint_resolve_tag("PaintLayer", m_dragging))
+            {
+                const auto* layer = static_cast<const PaintLayer*>(raw->getTrueType());
+                paint_thumb(m_ghost_thumb, layer);
+                SetText(m_ghost_label, layer->name().substr(0, room_for(m_rows[static_cast<size_t>(from)])).c_str());
+            }
+            SetHidden(m_ghost, false);
         }
-        m_dragging = 0;
-        Refresh();
-        return true;
+        const Point2D home = paint_root_origin(m_window);
+        const Rect2D  first = row_box(0), bottom = row_box(static_cast<size_t>(last));
+        PaintPalette::set_node_position(m_ghost, first.x - home.x,
+                                        std::clamp(at.y - m_grab_dy, first.y, bottom.y) - home.y);
+        // The layer takes the place of the row it is let go on, so the line is
+        // on that row's far side as seen from where the layer was.
+        const int32_t to = Contains(at) ? row_at(at.y) : from;
+        SetHidden(m_drop_line, to == from);
+        if (to == from) return;
+        const Rect2D row = row_box(static_cast<size_t>(to));
+        PaintPalette::set_node_position(m_drop_line, row.x - home.x,
+                                        (to > from ? row.y + static_cast<int32_t>(row.h) : row.y - 2) - home.y);
     }
 
+    // The button is up. A row let go outside the window stays where it was, and
+    // one that never moved was clicked.
+    void LetGo(Point2D at)
+    {
+        const ETCS::RID layer = m_dragging;
+        const bool      moved = m_drag_live;
+        cancel_drag();
+        if (layer == 0 || !m_document) return;
+        if (!moved) { if (m_click_renames) begin_edit(layer); return; }
+        const int32_t from = row_of(layer), to = row_at(at.y);
+        if (from >= 0 && Contains(at)) MoveRow(static_cast<size_t>(from), static_cast<size_t>(to));
+    }
+
+    // Whether a point is on the window.
+    bool Contains(Point2D at) const { return m_window != 0 && paint_pane_contains(m_window, at.x, at.y); }
+    bool Owns(ETCS::RID node) const { return m_regions.count(node) != 0; }
+
+    // A press somewhere else: what was typed stands. Escape is what drops it.
+    void CloseEdit() { end_edit(true); }
+
     /*
- * The window under the pointer while the title bar is held. True while that
- * is so, which tells the input edge the motion was a move, not a hover and
- * not a stroke.
+ * HOVER: the layer whose EYE is under the pointer at full strength, every other
+ * one dimmed.
  *
- * BY THE SetPosition VERB, not MoveTo, and the difference is
- * visible: a compositor's MoveTo only STAGES the new origin, to be applied at
- * the top of its own next recompose,
- * and a pane whose contents did not change is not recomposed by the frame --
- * so the window answered "moved" and stayed exactly where it was. SetPosition
- * is what the colour wheel's pane moves by (PaintColorWheel::move_pane) and
- * takes effect on the next compose of the parent.
- */
-    bool DragWindow(Point2D at)
-    {
-        if (!m_moving) return false;
-        PaintNode w(m_window);
-        if (!w) { m_moving = false; return false; }
-        ETCS::Entity* e = static_cast<ETCS::Entity*>(w.get());
-        ETCS::Buffer act; act.write((e->getSourceTag().toString() + ".SetPosition").c_str());
-        ETCS::Buffer arg;
-        arg.write((std::to_string(m_origin.x + (at.x - m_grab.x)) + ", "
-                 + std::to_string(m_origin.y + (at.y - m_grab.y))).c_str());
-        try { e->call(act, arg); } catch (...) {}
-        return true;
-    }
-
-    bool EndWindowDrag()
-    {
-        if (!m_moving) return false;
-        m_moving = false;
-        return true;
-    }
-
-    /*
- * HOVER: the layer under the pointer at full strength, every other one dimmed.
+ * THE EYE AND NOT THE ROW. The eye is the control that is about visibility, so
+ * hovering it is the one moment where "show me only this layer" is what the hand
+ * is asking; on the row, the picture would fade whenever the pointer crossed the
+ * window on its way to anything.
  *
  * Stated to the document as one call over the whole stack (PaintDocument::
- * IsolateLayer) rather than as a dim per row, so leaving a row is the same call
+ * IsolateLayer) rather than as a dim per row, so leaving an eye is the same call
  * with a different subject and there is no per-row bookkeeping to get wrong when
- * the pointer skips one. A node that is not ours clears the isolation, which is
- * what "the pointer left the panel" means without needing an exit event.
+ * the pointer skips one. Any other node -- another part of the row, the title
+ * bar, the picture -- clears the isolation.
  */
     void Hover(ETCS::RID node)
     {
-        if (!m_document) return;
         auto it = m_regions.find(node);
-        const ETCS::RID subject = (it == m_regions.end() || it->second.row >= m_rows.size())
-                                ? 0 : m_rows[it->second.row].layer;
-        if (subject == m_hovering) return;          // nothing changed; do not re-walk the stack
-        m_hovering = subject;
-        m_document->IsolateLayer(subject, m_hover_dim);
+        const bool on_eye = it != m_regions.end() && it->second.region == Region::Eye
+                         && it->second.row < m_rows.size();
+        isolate(on_eye ? m_rows[it->second.row].layer : 0);
     }
 
     // The rename by verb: a caller that already has the whole name -- a script,
@@ -5695,7 +6840,7 @@ public:
         ETCS_LOG("PaintLayerPanel", m_rows.size() << " row(s), scroll " << m_scroll
                  << ", document " << (m_document ? "bound" : "UNBOUND")
                  << (m_renaming ? " [renaming]" : "")
-                 << (m_dragging ? " [dragging]" : "")
+                 << (m_dragging ? " [dragging]" : "") << (m_folded ? " [folded]" : "")
                  << (m_moving ? " [moving window]" : ""));
         for (size_t i = 0; i < m_rows.size(); ++i)
             ETCS_LOG("PaintLayerPanel", "  row " << i << " -> layer RID:" << m_rows[i].layer);
@@ -5722,7 +6867,6 @@ public:
         if (row >= m_rows.size() || m_rows[row].layer == 0 || !m_document) return false;
         m_document->SetActiveLayer(m_rows[row].layer);
         m_renaming = 0;
-        Refresh();
         return true;
     }
 
@@ -5732,7 +6876,6 @@ public:
         ETCS::Entity* raw = paint_resolve_tag("PaintLayer", m_rows[row].layer);
         if (!raw) return false;
         static_cast<PaintLayer*>(raw->getTrueType())->ToggleVisible();
-        Refresh();
         return true;
     }
 
@@ -5743,17 +6886,16 @@ public:
         m_document->RemoveLayer(layer);
         if (m_renaming == layer) m_renaming = 0;
         if (m_dragging == layer) m_dragging = 0;
-        Refresh();
         return true;
     }
 
     // MOVE, not swap: the layer at `from` takes the depth of the row at `to` and
     // the stack closes up behind it, which is what dragging a row between two
-    // others means. Same call the pointer drag ends in.
+    // others means. The pointer's drag ends in it.
     bool MoveRow(size_t from, size_t to)
     {
         if (from >= m_rows.size() || to >= m_rows.size() || !m_document) return false;
-        if (m_rows[from].layer == 0) return false;
+        if (m_rows[from].layer == 0 || from == to) return false;    // in its place, and nothing to renumber
         std::vector<PaintLayer*> stack;
         m_document->OrderedLayers(stack);
         const size_t total = stack.size();
@@ -5761,7 +6903,6 @@ public:
         if (to_from_top >= total) return false;
         m_document->MoveLayerTo(m_rows[from].layer,
                                 static_cast<int32_t>(total - 1 - to_from_top));
-        Refresh();
         return true;
     }
 
@@ -5774,17 +6915,12 @@ public:
         return true;
     }
 
-    // Hover by row, and -1 -- any out-of-range index -- for "the pointer is
+    // Hover the eye of a row, and -1 -- any out-of-range index -- for "the pointer is
     // nowhere near this window", which is the call a pane-leave makes.
     void HoverRow(int32_t row)
     {
-        if (!m_document) return;
-        const ETCS::RID subject =
-            (row >= 0 && static_cast<size_t>(row) < m_rows.size())
-                ? m_rows[static_cast<size_t>(row)].layer : 0;
-        if (subject == m_hovering) return;
-        m_hovering = subject;
-        m_document->IsolateLayer(subject, m_hover_dim);
+        isolate((row >= 0 && static_cast<size_t>(row) < m_rows.size())
+                ? m_rows[static_cast<size_t>(row)].layer : 0);
     }
 
     /*
@@ -5796,14 +6932,11 @@ public:
  * motion that told it. The router says so explicitly instead -- see
  * PaintRouter::Route -- and this is what it says.
  *
- * Drops the drag as well as the hover. A drag released outside the window is
- * a cancelled drag, not a drop at the nearest row: putting the layer somewhere
- * the user did not point at is worse than doing nothing.
+ * Not while something is held here: then it still has the pointer.
  */
     void Left()
     {
-        m_dragging = 0;
-        m_moving = false;
+        cancel_drag();
         HoverRow(-1);
     }
 
@@ -5812,8 +6945,124 @@ public:
     int32_t scroll() const { return m_scroll; }
 
 private:
-    struct Row { ETCS::RID bg, eye, thumb, label, del; ETCS::RID layer; };
+    // The sheet has another size: the window keeps its distance from the side it
+    // is nearer to, and stays inside.
+    void follow_sheet()
+    {
+        PaintNode window(m_window);
+        Rect2D sheet{ 0, 0, 0, 0 };
+        if (!window || !paint_node_rect(window->get()->getParent(), sheet)) return;
+        if (sheet.w == m_sheet.w && sheet.h == m_sheet.h) return;
+        const int32_t was = static_cast<int32_t>(m_sheet.w), now = static_cast<int32_t>(sheet.w);
+        m_sheet = sheet;
+        if (was == 0) return;
+        const Rect2D at = window->Bounds();
+        if (2 * at.x + static_cast<int32_t>(at.w) > was) PaintPalette::set_node_position(m_window, at.x + now - was, at.y);
+        PaintPalette::keep_inside(m_window);
+    }
+    struct Row { ETCS::RID bg, eye, thumb, label, del; ETCS::RID layer; ETCS::RID iris = 0, up = 0, down = 0; };
     struct Hit { size_t row; Region region; };
+
+    // What the list says of the document: the stack, and which one is active.
+    struct Listed
+    {
+        ETCS::RID layer; bool visible, active; std::string name;
+        bool operator==(const Listed& o) const
+        { return layer == o.layer && visible == o.visible && active == o.active && name == o.name; }
+    };
+    std::vector<Listed> listed() const
+    {
+        std::vector<PaintLayer*> stack;
+        m_document->OrderedLayers(stack);
+        std::vector<Listed> out;
+        for (PaintLayer* l : stack) out.push_back({ l->getRID(), l->visible(), l == m_document->activeLayer(), l->name() });
+        return out;
+    }
+
+    // ── the rows by place ──
+    static constexpr int32_t DRAG_START_PX = 4;     // a hand that clicks slips a pixel or two
+
+    Rect2D row_box(size_t i) const
+    {
+        PaintNode bg(m_rows[i].bg);
+        Rect2D b = bg ? bg->Bounds() : Rect2D{ 0, 0, 0, 0 };
+        const Point2D at = paint_root_origin(m_rows[i].bg);
+        b.x = at.x; b.y = at.y;
+        return b;
+    }
+    int32_t row_of(ETCS::RID layer) const
+    {
+        for (size_t i = 0; i < m_rows.size(); ++i) if (m_rows[i].layer == layer) return static_cast<int32_t>(i);
+        return -1;
+    }
+    int32_t last_row() const
+    {
+        int32_t last = 0;
+        for (size_t i = 0; i < m_rows.size(); ++i) if (m_rows[i].layer != 0) last = static_cast<int32_t>(i);
+        return last;
+    }
+    // The row at a height, of those with a layer: the nearest one.
+    int32_t row_at(int32_t y) const
+    {
+        const int32_t last = last_row();
+        for (int32_t i = 0; i < last; ++i) if (y < row_box(static_cast<size_t>(i) + 1).y) return i;
+        return last;
+    }
+
+    // How many letters the name has room for, up to the first thing right of it.
+    size_t room_for(const Row& row) const
+    {
+        PaintNode label(row.label);
+        if (!label) return 0;
+        const Point2D from = paint_root_origin(row.label);
+        int32_t to = INT32_MAX;
+        for (ETCS::RID n : { row.up, row.down, row.del })
+            if (PaintNode one(n); one) to = std::min(to, paint_root_origin(n).x);
+        const int32_t each = static_cast<int32_t>(paint_measure_text("mm", 8).width - paint_measure_text("m", 8).width);
+        return to == INT32_MAX ? std::string::npos : static_cast<size_t>(std::max(0, (to - from.x) / each));
+    }
+    static std::string tail(const std::string& text, size_t letters)
+    { return text.size() > letters ? text.substr(text.size() - letters) : text; }
+
+    void cancel_drag()
+    {
+        m_moving = m_drag_live = false;
+        m_dragging = 0;
+        SetHidden(m_ghost, true);
+        SetHidden(m_drop_line, true);
+    }
+
+    // As tall as its title bar, or as it was.
+    void fold()
+    {
+        Rect2D window{ 0, 0, 0, 0 };
+        int32_t bar = 0;
+        if (PaintNode w(m_window); w) window = w->Bounds();
+        for (const auto& [node, hit] : m_regions)
+            if (hit.region == Region::Title)
+                if (PaintNode n(node); n) { const Rect2D b = n->Bounds(); bar = std::max(bar, b.y + static_cast<int32_t>(b.h)); }
+        if (window.w == 0 || bar == 0) return;
+        if (m_full_h == 0) m_full_h = window.h;      // once: a size is taken on at the next compose, so it may lag
+        m_folded = !m_folded;
+        PaintPalette::set_node_size(m_window, window.w, m_folded ? static_cast<uint32_t>(bar) : m_full_h);
+        SetText(m_fold_mark, m_folded ? "v" : "^");
+    }
+
+    // The layer whose eye is under the pointer, or 0 for none.
+    void isolate(ETCS::RID subject)
+    {
+        if (!m_document || subject == m_hovering) return;
+        m_hovering = subject;
+        m_document->IsolateLayer(subject, m_hover_dim);
+    }
+
+    void tint_eye(ETCS::RID eye, ETCS::RID iris, bool open)
+    {
+        const float* o = open ? m_eye_shown : m_eye_hidden;
+        const float* i = open ? m_iris_open : m_iris_shut;
+        SetFill(eye,  o[0], o[1], o[2], 1.0f);
+        SetFill(iris, i[0], i[1], i[2], 1.0f);
+    }
 
     /*
  * DRIVING SOMEBODY ELSE'S NODE, by the verb name the type exports.
@@ -5937,11 +7186,13 @@ private:
         try { e->call(action, payload); } catch (...) {}
     }
 
+    std::vector<Listed> m_listed;         // as the rows show it
     PaintRef<PaintDocument> m_document;
     // The pane the title bar moves, and the move in flight: where the window
     // and the pointer were at the press, so each motion is a fresh offset from
     // there rather than a sum of deltas that drifts.
     ETCS::RID m_window = 0;
+    Rect2D    m_sheet{ 0, 0, 0, 0 };     // the node it floats in, as it was last (follow_sheet)
     // The name being typed, and whether anything is being typed at all --
     // m_renaming alone said "armed", which is not the same as "has the
     // keyboard" (KeyIn).
@@ -5955,12 +7206,256 @@ private:
     int32_t   m_scroll    = 0;
     ETCS::RID m_renaming  = 0;
     ETCS::RID m_dragging  = 0;
+    bool      m_drag_live = false;       // it has moved, so it is no click
+    bool      m_click_renames = false;   // what the click would be
+    int32_t   m_grab_dy   = 0;           // where in its row the pointer took hold
+    ETCS::RID m_ghost = 0, m_ghost_thumb = 0, m_ghost_label = 0, m_drop_line = 0;
+    ETCS::RID m_fold_mark = 0;
+    bool      m_folded = false;
+    uint32_t  m_full_h = 0;              // the window's height, open
     ETCS::RID m_hovering  = 0;
     float m_hover_dim = 0.25f;
     float m_eye_shown[3]  = { 0.85f, 0.85f, 0.88f };
     float m_eye_hidden[3] = { 0.30f, 0.30f, 0.34f };
+    float m_iris_open[3]  = { 0.35f, 0.55f, 0.95f };
+    float m_iris_shut[3]  = { 0.13f, 0.13f, 0.16f };
     float m_row_sel[3]    = { 0.28f, 0.30f, 0.38f };
     float m_row_idle[3]   = { 0.18f, 0.18f, 0.22f };
+};
+
+/*
+ * ── PaintPagePanel: the pages, as a list ─────────────────────────────────────
+ *
+ * The layer window's bargain, for pages: a script makes the rows, and this knows
+ * what a press on each part of one means and fills them in. Newest first, as many
+ * as there are rows, and the wheel over them goes through the others.
+ *
+ *   picture, name   that page; the one on screen is put away first. The name of the
+ *                   page that is on screen opens for typing instead: Enter or a
+ *                   press somewhere else keeps, Escape drops
+ *   x               takes the page out of the list. What is on screen stays there,
+ *                   and gets a new place when it is put away
+ *
+ * The picture is the page as it was last put away.
+ */
+class PaintPagePanel : public LifecycleBase<PaintPagePanel>
+{
+public:
+    WIRE_TYPE_IDENTITY(PaintPagePanel);
+
+    PaintPagePanel() = default;
+    bool DeleteConcrete() override { return ETCS::DestroyEvent{ "PaintProvider:PaintPagePanel", this }(); }
+
+    // `window` is the node the rows are in.
+    bool Create(ETCS::RID window) { m_window = window; this->Establish(); return true; }
+
+    void AddRow(ETCS::RID bg, ETCS::RID thumb, ETCS::RID label, ETCS::RID del)
+    {
+        const size_t row = m_rows.size();
+        m_rows.push_back(Row{ bg, thumb, label, del, 0 });
+        for (ETCS::RID node : { bg, thumb, label }) if (node) m_regions[node] = Hit{ row, false };
+        if (label) m_names.insert(label);
+        if (del) m_regions[del] = Hit{ row, true };
+    }
+
+    void BindPages(ETCS::RID pages)
+    {
+        ETCS::Entity* raw = paint_resolve_tag("PaintPages", pages);
+        if (!raw) return;
+        if (m_pages) m_pages->Unobserve(this->getRID());
+        m_pages = static_cast<PaintPages*>(raw->getTrueType());
+        m_pages->Observe(this->getRID());
+        paint_desk().Follow({ PaintFollows::Pages, this->getRID() });
+        Refresh();
+    }
+
+    // Asked by PaintDesk::Close. A list that is put away takes no more keys.
+    void Pull()
+    {
+        if (!m_pages) return;
+        const auto still = m_pages->Still();
+        if (m_editing && !shown()) CloseEdit();
+        if (m_pages->TakeObserved(this->getRID())) Refresh();
+    }
+
+    bool Owns(ETCS::RID node) const { return m_regions.count(node) != 0; }
+    bool Contains(Point2D at) const { return m_window != 0 && paint_pane_contains(m_window, at.x, at.y); }
+
+    void Scroll(int32_t by) { m_scroll += by; Refresh(); }
+
+    // A press on a part of a row. False: on none.
+    bool Apply(ETCS::RID node)
+    {
+        const auto at = m_regions.find(node);
+        if (at == m_regions.end()) { CloseEdit(); return false; }
+        const int64_t id = m_rows[at->second.row].id;
+        if (!m_pages || (m_editing && m_renaming == id && !at->second.del)) return true;    // open already: keep typing
+        CloseEdit();
+        if (id == 0) return true;                       // an empty row is ours too
+        if (at->second.del)               m_pages->Delete(id);
+        else if (id != m_pages->current()) m_pages->Load(id);
+        else if (m_names.count(node))
+        {
+            std::vector<PaintPages::PageInfo> pages;
+            m_pages->Pages(pages);
+            for (const PaintPages::PageInfo& p : pages) if (p.id == id) m_edit = p.name;
+            m_editing  = true;
+            m_renaming = id;
+            Refresh();
+        }
+        return true;
+    }
+
+    // A key while a name is open. Every one of them is the name's.
+    bool KeyIn(uint16_t key)
+    {
+        if (!m_editing) return false;
+        constexpr uint16_t KEY_ESCAPE = 256, KEY_ENTER = 257, KEY_BACKSPACE = 259;
+        const char ch = paint_key_to_char(key);
+        if (key == KEY_ENTER || key == KEY_ESCAPE) { end_edit(key == KEY_ENTER); return true; }
+        if (key == KEY_BACKSPACE) { if (!m_edit.empty()) m_edit.pop_back(); }
+        else if (ch != 0 && m_edit.size() < 48) m_edit.push_back(ch);
+        Refresh();
+        return true;
+    }
+    void CloseEdit() { end_edit(true); }
+
+    void Refresh()
+    {
+        PaintWork work;
+        std::vector<PaintPages::PageInfo> pages;
+        if (m_pages) m_pages->Pages(pages);
+        std::reverse(pages.begin(), pages.end());
+        const int64_t here = m_pages ? m_pages->current() : 0;
+        m_scroll = std::clamp(m_scroll, 0, std::max(0, static_cast<int32_t>(pages.size()) - static_cast<int32_t>(m_rows.size())));
+        for (size_t i = 0; i < m_rows.size(); ++i)
+        {
+            Row& row = m_rows[i];
+            const size_t at = i + static_cast<size_t>(m_scroll);
+            const PaintPages::PageInfo* const page = at < pages.size() ? &pages[at] : nullptr;
+            row.id = page ? page->id : 0;
+            PaintPalette::set_node_hidden(row.thumb, !page);
+            PaintPalette::set_node_hidden(row.del, !page);
+            PaintPicture picture;
+            WindowSize   size{ 0, 0 };
+            if (page && paint_node_size(row.thumb, size)) picture.Thumb(PaintPages::Small(m_pages->getRID(), page->id), size.width, size.height);
+            paint_desk().State(row.thumb, std::move(picture));
+            if (!page)
+            {
+                PaintPalette::set_node_text(row.label, "");
+                PaintPalette::set_node_fill(row.bg, 0.13f, 0.13f, 0.16f, 1.0f);
+                continue;
+            }
+            if (m_editing && m_renaming == page->id)
+                PaintPalette::set_node_text(row.label, (m_edit.size() < LETTERS ? m_edit : m_edit.substr(m_edit.size() + 1 - LETTERS)) + "_");
+            else
+            {
+                const std::string extent = " " + std::to_string(page->w) + "x" + std::to_string(page->h);
+                PaintPalette::set_node_text(row.label, page->name.substr(0, LETTERS - std::min(LETTERS, extent.size())) + extent);
+            }
+            const bool current = page->id == here && here != 0;
+            PaintPalette::set_node_fill(row.bg, current ? 0.28f : 0.16f, current ? 0.30f : 0.16f, current ? 0.38f : 0.20f, 1.0f);
+        }
+    }
+
+private:
+    static constexpr size_t LETTERS = 20;       // what a row has room for (paint_page_row.etcs)
+
+    struct Row { ETCS::RID bg = 0, thumb = 0, label = 0, del = 0; int64_t id = 0; };
+    struct Hit { size_t row = 0; bool del = false; };
+
+    bool shown() const
+    {
+        PaintNode window(m_window);
+        for (ETCS::Entity* e = window.get(); e; e = e->getParent())
+            if (Drawable_* d = paint_as_drawable(e); d && d->Hidden()) return false;
+        return static_cast<bool>(window);
+    }
+
+    void end_edit(bool keep)
+    {
+        if (!m_editing) return;
+        m_editing = false;
+        if (keep && m_pages) m_pages->Rename(m_renaming, m_edit);
+        m_edit.clear();
+        m_renaming = 0;
+        Refresh();
+    }
+
+    PaintRef<PaintPages> m_pages;
+    ETCS::RID            m_window = 0;
+    std::vector<Row>     m_rows;                // top first
+    std::map<ETCS::RID, Hit> m_regions;
+    std::set<ETCS::RID>  m_names;
+    int32_t              m_scroll   = 0;
+    bool                 m_editing  = false;
+    int64_t              m_renaming = 0;
+    std::string          m_edit;
+};
+
+/*
+ * ── THE TEXT BAR ─────────────────────────────────────────────────────────────
+ *
+ * What stands over a text box while it is typed into: its size, its colours, and
+ * the two ways out. Where it stands and the size it shows are all this knows. The
+ * look is the script's (paint_textbar.etcs), and its controls are palette calls of
+ * the document's own verbs, so on a shared page they are said like any other.
+ *
+ * Above the box, or under it where there is no room above, and inside the view.
+ */
+class PaintTextBar : public LifecycleBase<PaintTextBar>
+{
+public:
+    WIRE_TYPE_IDENTITY(PaintTextBar);
+
+    PaintTextBar() = default;
+    bool DeleteConcrete() override { return ETCS::DestroyEvent{ "PaintProvider:PaintTextBar", this }(); }
+
+    void Create(ETCS::RID document, ETCS::RID surface, ETCS::RID pane, ETCS::RID size_label)
+    {
+        ETCS::Entity* d = paint_resolve_tag("PaintDocument", document);
+        ETCS::Entity* s = paint_resolve_tag("PaintSurface", surface);
+        if (!d || !s) { ETCS_LOG("PaintTextBar", "Create needs a PaintDocument and a PaintSurface."); return; }
+        m_document = static_cast<PaintDocument*>(d->getTrueType());
+        m_surface  = static_cast<PaintSurface*>(s->getTrueType());
+        m_pane = pane;
+        m_size_label = size_label;
+        PaintPalette::set_node_hidden(m_pane, true);
+        paint_desk().Follow({ PaintFollows::TextBar, this->getRID() });
+        this->Establish();
+    }
+
+    // Asked at the end of each step (PaintDesk::Close): a pan moves the box on the
+    // screen as a drag does.
+    void Pull()
+    {
+        if (!m_document || !m_surface) return;
+        const auto still = m_document->Still();
+        const PaintTextBox* b = m_document->typing();
+        if ((b != nullptr) != m_shown) { m_shown = b != nullptr; PaintPalette::set_node_hidden(m_pane, !m_shown); }
+        if (!b) return;
+        if (b->size != m_size) { m_size = b->size; PaintPalette::set_node_text(m_size_label, std::to_string(m_size)); }
+
+        PaintNode view(m_surface->target()), pane(m_pane);
+        if (!view || !pane) return;
+        const Rect2D  room = view->Bounds(), bar = pane->Bounds();
+        const int32_t right = room.x + static_cast<int32_t>(room.w) - static_cast<int32_t>(bar.w);
+        const int32_t foot  = room.y + static_cast<int32_t>(room.h) - static_cast<int32_t>(bar.h);
+        const int32_t above = room.y + m_surface->DocToViewY(b->y) - static_cast<int32_t>(bar.h) - GAP;
+        const int32_t x = std::clamp(room.x + m_surface->DocToViewX(b->x), room.x, std::max(room.x, right));
+        const int32_t y = std::clamp(above >= room.y ? above : room.y + m_surface->DocToViewY(b->y + b->h) + GAP,
+                                     room.y, std::max(room.y, foot));
+        if (x != bar.x || y != bar.y) PaintPalette::set_node_position(m_pane, x, y);
+    }
+
+private:
+    static constexpr int32_t GAP = 6;
+
+    PaintRef<PaintDocument> m_document;
+    PaintRef<PaintSurface>  m_surface;
+    ETCS::RID m_pane = 0, m_size_label = 0;
+    bool      m_shown = false;
+    uint32_t  m_size  = 0;
 };
 
 /*
@@ -6017,7 +7512,7 @@ public:
         m_cx = cx; m_cy = cy;
         m_radius = (radius == 0) ? 1u : radius;
         m_open = false;
-        this->addTag("active");
+        this->Establish();
         return true;
     }
 
@@ -6127,21 +7622,6 @@ public:
         if (raw) m_palette = static_cast<PaintPalette*>(raw->getTrueType());
     }
 
-    /*
- * The view to repaint when this popup MOVES or CLOSES -- and it needs one.
- *
- * The sheet is retained, so nothing clears it: whatever the wheel last covered
- * keeps showing the wheel. The picture underneath is only restored by the one
- * writer that clears before drawing, which is PaintSurface::Render. Without this
- * the wheel leaves a copy of itself wherever it has been, which reads as the
- * popup not closing at all.
- */
-    void BindSurface(ETCS::RID surface)
-    {
-        ETCS::Entity* raw = paint_resolve_tag("PaintSurface", surface);
-        if (raw) m_surface = static_cast<PaintSurface*>(raw->getTrueType());
-    }
-
     // The router this wheel appears in, and the pane it appears as. Held by RID
     // because opening and closing are calls on somebody else's entity.
     void BindRouter(ETCS::RID router) { m_router = router; }
@@ -6191,7 +7671,7 @@ public:
  * and their coordinates are its own (paint_wheel.etcs says so); nothing is
  * recomputed here but the pane's position.
  *
- * Clamped to the origin so a control near the top edge opens partly over itself
+ * Kept inside the sheet, so a control near an edge opens it partly over itself
  * rather than off-screen, where it would be unreachable and look like a control
  * that does nothing.
  */
@@ -6201,13 +7681,10 @@ public:
         if (m_root != 0)
         {
             const int32_t gap = 8;
-            int32_t px = x - m_cx;
-            int32_t py = y - gap - m_cy - static_cast<int32_t>(m_radius);
-            if (px < 0) px = 0;
-            if (py < 0) py = 0;
+            const int32_t px = x - m_cx;
+            const int32_t py = y - gap - m_cy - static_cast<int32_t>(m_radius);
             move_pane(px, py);
-            // The old position is somebody else's picture again.
-            if (m_surface) m_surface->Render();
+            PaintPalette::keep_inside(m_root);
             ETCS_LOG("PaintColorWheel", "pane to " << px << "," << py
                      << " (asked above " << x << "," << y << ") for swatch RID:" << slot);
         }
@@ -6225,9 +7702,6 @@ public:
             route_remove(raw);
         m_open = false;
         set_pane_hidden(true);
-        // See BindSurface: closing a popup over a retained sheet does not by
-        // itself put back what it was covering.
-        if (m_surface) m_surface->Render();
         ETCS_LOG("PaintColorWheel", "closed.");
     }
 
@@ -6458,7 +7932,6 @@ private:
     // The swatch an arrow named when it opened this wheel -- see OpenAt. 0 means
     // nothing named one, and the last selected colour entry is the target.
     ETCS::RID m_target = 0;
-    PaintRef<PaintSurface> m_surface;
     float    m_picked[4] = { 0, 0, 0, 1 };
 };
 
@@ -6484,17 +7957,29 @@ private:
  * Steps of 64 because the page's own sizes are multiples of it and a finer step
  * is thirty presses to a common size; the range is the file reader's.
  */
-class PaintCanvasMenu : public LifecycleBase<PaintCanvasMenu>
+class PaintCanvasMenu : public LifecycleBase<PaintCanvasMenu>, public ObservableBase<PaintCanvasMenu>,
+                        public EnvironmentalBase<PaintCanvasMenu>, public RecordBase<PaintCanvasMenu>
 {
 public:
     WIRE_TYPE_IDENTITY(PaintCanvasMenu);
 
     PaintCanvasMenu() = default;
-    bool DeleteConcrete() override { return ETCS::DestroyEvent{ "PaintProvider:PaintCanvasMenu", this }(); }
 
-    // How many stored pages the menu shows at once. The store keeps every
-    // page; this is the resident set, the same bargain the layer window makes.
-    static constexpr int32_t PAGE_ROWS = 5;
+    // What a press moves, and the picture it is being asked about.
+    // ontology/Record.h.
+    void ValuesConcrete(ETCS::Values& v)
+    {
+        std::vector<char> picture = m_picture.bytes ? *m_picture.bytes : std::vector<char>();
+        v("width", m_width)("height", m_height)("anchor", m_anchor)("pending", m_pending)("picture", picture);
+        if (v.taking())
+        {
+            m_picture = picture.empty() ? ETCS::Content() : ETCS::Content(std::move(picture));
+            TreeOrder().Share(m_picture);
+        }
+        if (m_document) v.reaches(m_document->getRID());
+    }
+
+    bool DeleteConcrete() override { return ETCS::DestroyEvent{ "PaintProvider:PaintCanvasMenu", this }(); }
 
     static constexpr int32_t STEP_PX = 64;
     static constexpr int32_t MIN_PX  = 64;
@@ -6510,16 +7995,8 @@ public:
         m_width  = std::clamp(static_cast<int32_t>(m_document->width()),  MIN_PX, MAX_PX);
         m_height = std::clamp(static_cast<int32_t>(m_document->height()), MIN_PX, MAX_PX);
         m_anchor = 4;
-        this->addTag("active");
+        this->Establish();
         return true;
-    }
-
-    // The view to re-render once the document changes under it -- the same
-    // reason the palette and the wheel bind one.
-    void BindSurface(ETCS::RID surface)
-    {
-        ETCS::Entity* raw = paint_resolve_tag("PaintSurface", surface);
-        if (raw) m_surface = static_cast<PaintSurface*>(raw->getTrueType());
     }
 
     void StepWidth(int32_t delta)  { m_width  = clamp_px(m_width  + delta); push_readouts(); }
@@ -6566,9 +8043,7 @@ public:
     void ApplyResize()
     {
         if (!m_document) { ETCS_LOG("PaintCanvasMenu", "resize: no document -- Create first."); return; }
-        if (m_document->Resize(static_cast<uint32_t>(m_width), static_cast<uint32_t>(m_height), m_anchor)
-            && m_surface)
-            m_surface->Render();
+        m_document->Resize(static_cast<uint32_t>(m_width), static_cast<uint32_t>(m_height), m_anchor);
     }
 
     /*
@@ -6582,27 +8057,46 @@ public:
     void ApplyNew()
     {
         if (!m_document) { ETCS_LOG("PaintCanvasMenu", "new: no document -- Create first."); return; }
-        bool ok = false;
         if (m_pages)
-            ok = m_pages->NewAt(static_cast<uint32_t>(m_width), static_cast<uint32_t>(m_height));
+            m_pages->NewAt(static_cast<uint32_t>(m_width), static_cast<uint32_t>(m_height));
         else
-            ok = m_document->New(static_cast<uint32_t>(m_width), static_cast<uint32_t>(m_height));
-        if (!ok) return;
-        RefreshPages();
-        if (m_surface) m_surface->Render();
+            m_document->New(static_cast<uint32_t>(m_width), static_cast<uint32_t>(m_height));
     }
 
     /*
- * SAVE AND LOAD ARE THE PAGE'S, and this only says so. The file verbs take a
- * path (PaintDocument::ExportImage / ImportImage) and a path is something the
- * SUBSTRATE produces: in the browser it is the page's download and upload
- * controls that turn a path into a file the user can see, and there is no file
- * dialog on the desktop side yet. So under emscripten this raises a DOM event
- * the page listens for and answers with the same code its header buttons run;
- * natively it names the verb to type.
+ * SAVE AND LOAD, FOR A PERSON. The file verbs take a path (PaintDocument::
+ * ExportImage / ImportImage), and what turns a path into a file someone can see
+ * is the substrate's: in the browser a download and its file dialog
+ * (PageFiles.h). The desktop has no dialog here, so it names the verb to type.
  */
-    void Save() { page_event("save"); }
-    void Load() { page_event("load"); }
+    void Save()
+    {
+#if defined(__EMSCRIPTEN__)
+        const std::string path = "/exports/paint.png";
+        std::error_code ec;
+        std::filesystem::create_directories("/exports", ec);
+        if (m_document && m_document->ExportImage(path)) page_files::save(path, "paint.png");
+#else
+        ETCS_LOG("PaintCanvasMenu", "save: no file dialog on this substrate. "
+                 "From the terminal: doc.ExportImage(<path>)");
+#endif
+    }
+
+    void Load()
+    {
+#if defined(__EMSCRIPTEN__)
+        page_files::open(".png,.jpg,.jpeg,.bmp,.gif,.tga,.pam,.ppm,image/png,image/jpeg", this->getRID(),
+            [](ETCS::RID who, const char* path)
+            {
+                if (ETCS::Entity* e = paint_resolve_tag("PaintCanvasMenu", who))
+                    static_cast<PaintCanvasMenu*>(e->getTrueType())->OfferImport(path);
+                std::remove(path);
+            });
+#else
+        ETCS_LOG("PaintCanvasMenu", "load: no file dialog on this substrate. "
+                 "From the terminal: doc.ImportImage(<path>), then canvas.Render()");
+#endif
+    }
 
     /*
  * A FILE HAS ARRIVED, AND THE PAGE ASKS WHAT IT IS FOR: another layer of the
@@ -6611,76 +8105,37 @@ public:
  * PaintProvider/scripts/paint_import.etcs, opened through the palette
  * (PaintPalette::OpenPopup) so it dismisses as every popup does -- and the
  * answer is one of the three verbs below, which the prompt's buttons call
- * (PaintPalette::AddCall). Held here rather than asked by the page's JS,
- * because "a file came in" is the same event on every substrate and the choice
- * belongs with the canvas that will act on it.
+ * (PaintPalette::AddCall). Held here because "a file came in" is the same event
+ * on every substrate and the choice belongs with the canvas that will act on it.
  *
  * With no prompt bound (a native session driven from the terminal) the file
  * goes in as a layer at once: an unanswerable question is not a wait.
- */
-    /*
- * ── the pages, shown rather than stepped ─────────────────────────────────
  *
- * The store already kept every page and ctrl+PageUp/PageDown already walked
- * them (PaintPages), but a history nobody can SEE is one nobody uses: there
- * was no way to find out how many pages there were, what was on them, or to
- * go to one directly. The menu lists them, newest last, and a press on a row
- * loads that page.
- *
- * ROWS ARE THE SCRIPT'S, as everything else here is: it declares the
- * rectangles and the labels and binds them by index, and this fills them in.
- * The ids are held per row rather than baked into the call, because which page
- * is in which row changes every time one is added.
+ * THE PICTURE IS AN INPUT (ontology/Environmental.h): its name, and its bytes
+ * beside it by their hash. From there on nothing here asks for the file, which
+ * may be another one tomorrow or not be there.
  */
     void BindPages(ETCS::RID pages)
     {
         ETCS::Entity* raw = paint_resolve_tag("PaintPages", pages);
-        if (raw) m_pages = static_cast<PaintPages*>(raw->getTrueType());
-        RefreshPages();
+        if (!raw) return;
+        if (m_pages) m_pages->Unobserve(this->getRID());
+        m_pages = static_cast<PaintPages*>(raw->getTrueType());
+        m_pages->Observe(this->getRID());
+        paint_desk().Follow({ PaintFollows::Menu, this->getRID() });
+        m_page = m_pages->current();
     }
 
-    void BindPageRow(int32_t index, ETCS::RID node, ETCS::RID label)
+    // Asked by PaintDesk::Close. Another page is on screen: the steppers show how
+    // large that one is.
+    void Pull()
     {
-        if (index < 0 || index >= PAGE_ROWS) return;
-        m_page_row[index]   = node;
-        m_page_label[index] = label;
-        std::vector<PaintPages::PageInfo> pages;
-        if (m_pages) m_pages->Pages(pages);
-        show_page_row(index, pages, m_pages ? m_pages->current() : 0);
-    }
-
-    /*
- * The last PAGE_ROWS pages, newest first, so a long history shows what was
- * most recently worked on rather than what was made first. The current page
- * is marked; an empty row says nothing at all rather than "-", because a row
- * that reads as a page you could press is worse than a gap.
- */
-    void RefreshPages()
-    {
-        std::vector<PaintPages::PageInfo> pages;
-        if (m_pages) m_pages->Pages(pages);
-        const int64_t here = m_pages ? m_pages->current() : 0;
-
-        for (int32_t i = 0; i < PAGE_ROWS; ++i) show_page_row(i, pages, here);
-    }
-
-    // A press on a listed page. By ROW, because that is what the script bound;
-    // the id it means is whatever RefreshPages last put there.
-    void LoadPage(int32_t index)
-    {
-        if (index < 0 || index >= PAGE_ROWS || !m_pages) return;
-        const int64_t id = m_page_id[index];
-        if (id == 0) return;
-        if (m_pages->Load(id))
-        {
-            if (m_document)
-            {
-                m_width  = std::clamp(static_cast<int32_t>(m_document->width()),  MIN_PX, MAX_PX);
-                m_height = std::clamp(static_cast<int32_t>(m_document->height()), MIN_PX, MAX_PX);
-                push_readouts();
-            }
-            RefreshPages();
-        }
+        if (!m_pages || !m_document) return;
+        const auto still = m_pages->Still();
+        if (!m_pages->TakeObserved(this->getRID()) || m_pages->current() == std::exchange(m_page, m_pages->current())) return;
+        m_width  = std::clamp(static_cast<int32_t>(m_document->width()),  MIN_PX, MAX_PX);
+        m_height = std::clamp(static_cast<int32_t>(m_document->height()), MIN_PX, MAX_PX);
+        push_readouts();
     }
 
     /*
@@ -6704,16 +8159,34 @@ public:
 
     void OfferImport(const std::string& path)
     {
-        m_pending = path;
+        std::vector<char> bytes;
+        std::string       why;
+        if (!paint_file_read(path, bytes, why) || bytes.empty())
+        { ETCS_LOG("PaintCanvasMenu", "import " << path << ": " << (why.empty() ? "it is empty" : why)); return; }
+        const ETCS::Content picture(std::move(bytes));
+        ETCS::Buffer in;
+        in << picture.hash << path.substr(path.find_last_of("/\\") + 1).substr(0, 120);
+        Enter(in, picture);
+    }
+
+    bool TakeConcrete(const ETCS::Buffer& kept, const ETCS::Content& picture)
+    {
+        ETCS::Buffer in = kept;
+        std::string  hash, name;
+        in >> hash >> name;
+        if (hash != picture.hash || !picture.bytes) return false;
+        m_pending = name;
+        m_picture = picture;
         if (m_prompt_palette == 0 || m_prompt_pane == 0 || m_prompt_input == 0)
         {
-            ETCS_LOG("PaintCanvasMenu", "import " << path << ": no prompt bound -- as a layer.");
+            ETCS_LOG("PaintCanvasMenu", "import " << name << ": no prompt bound -- as a layer.");
             ImportAsLayer();
-            return;
+            return true;
         }
-        PaintPalette::set_node_text(m_prompt_caption, paint_path_stem(path));
+        PaintPalette::set_node_text(m_prompt_caption, paint_path_stem(name));
         if (ETCS::Entity* p = paint_resolve_tag("PaintPalette", m_prompt_palette))
             static_cast<PaintPalette*>(p->getTrueType())->OpenPopup(m_prompt_pane, m_prompt_input);
+        return true;
     }
 
     void ImportAsLayer()  { answer_import(false); }
@@ -6721,6 +8194,7 @@ public:
     void ImportCancel()
     {
         m_pending.clear();
+        m_picture = ETCS::Content();
         close_prompt();
     }
 
@@ -6753,13 +8227,17 @@ private:
     // from the page as it now is.
     void answer_import(bool as_canvas)
     {
-        const std::string path = m_pending;
-        m_pending.clear();
+        const std::string   name    = std::exchange(m_pending, std::string());
+        const ETCS::Content picture = std::exchange(m_picture, ETCS::Content());
         close_prompt();
-        if (path.empty() || !m_document) return;
-        const bool ok = as_canvas ? m_document->ImportCanvas(path) : m_document->ImportImage(path);
+        if (!picture.bytes || !m_document) return;
+        const bool pages = as_canvas && m_pages && !m_document->shared();   // on a shared one the import keeps them (PaintShare)
+        if (pages) m_pages->Keep();
+        WindowSize size{ 0, 0 };
+        const bool ok = m_document->ImportBytes(*picture.bytes, name, as_canvas, size);
         if (ok && as_canvas)
         {
+            if (pages) m_pages->Fresh();
             m_width  = std::clamp(static_cast<int32_t>(m_document->width()),  MIN_PX, MAX_PX);
             m_height = std::clamp(static_cast<int32_t>(m_document->height()), MIN_PX, MAX_PX);
             push_readouts();
@@ -6768,23 +8246,20 @@ private:
      * THE PICTURE ARRIVES SELECTED, WITH THE TOOL THAT MOVES IT. What anyone
      * does first with an imported image is put it where they want it, and that
      * took three steps nobody was told about: pick select, draw a region around
-     * the image, then drag. The import already knows the extent -- the new
-     * layer's own raster is the image -- so it states it as the selection and
-     * leaves the select tool holding it: press inside and drag, and the first
-     * press lifts it (PaintInput's carry).
+     * the image, then drag. The import already knows the extent, so it states
+     * it as the selection and leaves the move tool in hand: press inside and
+     * drag (PaintInput's carry).
      *
      * On the layer it just made, which is the active one, so the lift cuts from
      * the image and not from whatever was underneath (SetActiveLayer's note).
      */
         if (ok)
         {
-            if (PaintLayer* at = m_document->activeLayer())
-                m_document->SelectRect(0, 0,
-                    static_cast<int32_t>(at->width()) - 1,
-                    static_cast<int32_t>(at->height()) - 1);
-            if (m_tool) m_tool->SetKind("select");
+            // On a shared page the import does this where it lands.
+            if (!m_document->shared())
+                m_document->SelectRect(0, 0, static_cast<int32_t>(size.width) - 1, static_cast<int32_t>(size.height) - 1);
+            if (m_tool) m_tool->SetKind("move");
         }
-        if (ok && m_surface) m_surface->Render();
     }
 
     void close_prompt()
@@ -6834,59 +8309,7 @@ private:
         PaintPalette::set_node_text(m_arrows[i], mark);
     }
 
-    // One row of the list, as RefreshPages describes it.
-    void show_page_row(int32_t i, const std::vector<PaintPages::PageInfo>& pages, int64_t here)
-    {
-        const size_t from_end = static_cast<size_t>(i) + 1;
-        const bool has = pages.size() >= from_end;
-        const PaintPages::PageInfo* info = has ? &pages[pages.size() - from_end] : nullptr;
-        m_page_id[i] = info ? info->id : 0;
-        if (!info)
-        {
-            PaintPalette::set_node_text(m_page_label[i], "");
-            PaintPalette::set_node_fill(m_page_row[i], 0.13f, 0.13f, 0.16f, 1.0f);
-            return;
-        }
-        const std::string name = info->name.empty()
-            ? ("page " + std::to_string(info->id)) : info->name;
-        PaintPalette::set_node_text(m_page_label[i],
-            name + "  " + std::to_string(info->w) + "x" + std::to_string(info->h));
-        const bool current = (info->id == here && here != 0);
-        if (current) PaintPalette::set_node_fill(m_page_row[i], 0.28f, 0.30f, 0.38f, 1.0f);
-        else         PaintPalette::set_node_fill(m_page_row[i], 0.16f, 0.16f, 0.20f, 1.0f);
-    }
-
-    /*
- * MAIN_THREAD_EM_ASM, not EM_ASM, for the reason etcs_web_shell_write gives:
- * this runs on the router's thread, a Worker with no window. It is proxied to
- * the page and waits for it, so the listener's own synchronous verb calls
- * (ExportImage, from the download path) run on the main thread while this
- * thread is parked, not against it.
- *
- * "load" clicks a file input from a proxied call. A browser opens a file dialog
- * only on transient user activation, and whether the activation of the press
- * that reached the gear's menu -- a canvas mousedown, then a Worker, then this
- * proxy -- is still standing when the page gets here is the browser's call, not
- * this code's. Untested here. The header's upload button is the same code from
- * a real click, and remains the way that always works.
- */
-    void page_event(const char* what)
-    {
-#if defined(__EMSCRIPTEN__)
-        MAIN_THREAD_EM_ASM({
-            var what = UTF8ToString($0);
-            window.dispatchEvent(new CustomEvent('etcs-menu', { detail: what }));
-        }, what);
-        ETCS_LOG("PaintCanvasMenu", what << " -> the page (etcs-menu event).");
-#else
-        ETCS_LOG("PaintCanvasMenu", what << ": no file dialog on this substrate. From the terminal: "
-                 << (what[0] == 's' ? "doc.ExportImage(<path>)"
-                                    : "doc.ImportImage(<path>), then canvas.Render()"));
-#endif
-    }
-
     PaintRef<PaintDocument> m_document;
-    PaintRef<PaintSurface>  m_surface;
     int32_t m_width  = 1024;
     int32_t m_height = 768;
     int32_t m_anchor = 4;
@@ -6901,20 +8324,53 @@ private:
     ETCS::RID   m_prompt_caption = 0;
     PaintRef<PaintTool>  m_tool;
     PaintRef<PaintPages> m_pages;
-    ETCS::RID   m_page_row[PAGE_ROWS]   = { 0, 0, 0, 0, 0 };
-    ETCS::RID   m_page_label[PAGE_ROWS] = { 0, 0, 0, 0, 0 };
-    int64_t     m_page_id[PAGE_ROWS]    = { 0, 0, 0, 0, 0 };
-    std::string m_pending;
+    int64_t     m_page = 0;                 // the slot that was on screen when Pull last looked
+    std::string   m_pending;
+    ETCS::Content m_picture;
 };
 
 
-class PaintInput : public LifecycleBase<PaintInput>
+class PaintInput : public LifecycleBase<PaintInput>, public EnvironmentalBase<PaintInput>,
+                   public ObservableBase<PaintInput>, public RecordBase<PaintInput>
 {
 public:
     WIRE_TYPE_IDENTITY(PaintInput);
 
     PaintInput() = default;
     bool DeleteConcrete() override { return ETCS::DestroyEvent{ "PaintProvider:PaintInput", this }(); }
+
+    // The gesture in progress, and who a gesture changes. The clock at the last
+    // input is not a value: the interval goes in with each input (Take).
+    // ontology/Record.h.
+    void ValuesConcrete(ETCS::Values& v)
+    {
+        v("on_palette", m_on_palette)("win_x", m_win_x)("win_y", m_win_y)
+         ("cursor_x", m_cursor_x)("cursor_y", m_cursor_y)("last_x", m_last_x)("last_y", m_last_y)
+         ("seen", m_cursor_seen)("text_affordance", m_text_affordance)
+         ("text_drag", m_text_drag)("text_corner", m_text_corner)("text_grab_x", m_text_grab_x)("text_grab_y", m_text_grab_y)
+         ("press_op", m_press.op)("press_slip", m_press.slip)("sel_carry", m_sel_carry)("sel_grab_x", m_sel_grab_x)("sel_grab_y", m_sel_grab_y)
+         ("on_panel", m_on_panel)("panning", m_panning)("pan_button", m_pan_button)
+         ("pan_hold", m_pan_hold.Charge())("stroke_hold", m_stroke_hold.Charge())("stroke_button", m_stroke_button)
+         ("pan_from_x", m_pan_from_x)("pan_from_y", m_pan_from_y)
+         ("motion_pending", m_motion_pending)("motion_kind", m_motion_kind)
+         ("pending_x", m_pending_view_x)("pending_y", m_pending_view_y)
+         ("last_motion_ms", m_last_motion_ms)("input_ms", m_input_ms)
+         ("offering", m_offering)("offered_ms", m_offered_ms)("settings", m_settings);
+        // The keyboard is this runtime's, and a seat is on every copy of its page.
+        if (!m_placed) v("modifiers", paint_modifiers().Down());
+        for (ETCS::Entity* e : { static_cast<ETCS::Entity*>(m_document), static_cast<ETCS::Entity*>(m_tool),
+                                 static_cast<ETCS::Entity*>(m_surface), static_cast<ETCS::Entity*>(m_palette),
+                                 static_cast<ETCS::Entity*>(m_panel), static_cast<ETCS::Entity*>(m_wheel),
+                                 static_cast<ETCS::Entity*>(m_pages), static_cast<ETCS::Entity*>(m_page_list) })
+            if (e) v.reaches(e->getRID());
+    }
+
+    // The document is back; show it.
+    bool RestoredConcrete(const ETCS::EnvironmentState&)
+    {
+        repaint_view();
+        return true;
+    }
 
     void BindDocument(ETCS::RID document)
     {
@@ -6927,8 +8383,16 @@ public:
     {
         ETCS::Entity* raw = paint_resolve_tag("PaintTool", tool);
         if (!raw) return;
+        if (m_tool) m_tool->Unobserve(this->getRID());
         m_tool = static_cast<PaintTool*>(raw->getTrueType());
+        m_tool->Observe(this->getRID());
+        paint_desk().Follow({ PaintFollows::Input, this->getRID() });
+        sync_text_affordance();
     }
+
+    // The tool changed: another kind in hand, from the bar, a script or an
+    // import. Asked by PaintDesk::Close.
+    void Pull() { if (m_tool && m_tool->TakeObserved(this->getRID())) sync_text_affordance(); }
 
     void BindSurface(ETCS::RID surface)
     {
@@ -7007,6 +8471,13 @@ public:
         m_panel = static_cast<PaintLayerPanel*>(raw->getTrueType());
     }
 
+    // The list of pages that is in this pane.
+    void BindPageList(ETCS::RID list)
+    {
+        ETCS::Entity* raw = paint_resolve_tag("PaintPagePanel", list);
+        if (raw) m_page_list = static_cast<PaintPagePanel*>(raw->getTrueType());
+    }
+
     /*
  * THE POINTER IS NO LONGER OVER THIS PANE, said by the router rather than
  * inferred here.
@@ -7049,6 +8520,7 @@ public:
 
     void RouteEvent(const InputEvent& ev)
     {
+        const auto still = m_document ? m_document->Still() : std::unique_lock<std::recursive_mutex>();
         PaintWork work;
         /*
      * BEFORE THE PICK, because a scroll has no point to pick with -- its x/y
@@ -7057,7 +8529,14 @@ public:
      * is left is a view change on this pane's surface, and that is not a
      * question about which NODE was hit.
      */
-        if (ev.action == INPUT_SCROLL) { HandleEvent(ev); return; }
+        if (ev.action == INPUT_SCROLL)
+        {
+            const Point2D at{ m_win_x, m_win_y };
+            if (m_page_list && ev.y != 0 && m_page_list->Contains(at)) m_page_list->Scroll(ev.y > 0 ? -1 : 1);
+            else if (m_panel && ev.y != 0 && m_panel->Contains(at)) m_panel->Scroll(ev.y > 0 ? -1 : 1);
+            else HandleEvent(ev);
+            return;
+        }
 
         if (m_root == 0) { HandleEvent(ev); return; }   // unrouted: the old path
 
@@ -7073,6 +8552,17 @@ public:
      */
         const Point2D pane_at = paint_root_origin(m_root);
         const Point2D pane_pt{ ev.x - pane_at.x, ev.y - pane_at.y };
+        const bool is_press   = (ev.action == INPUT_DOWN || ev.action == INPUT_BUTTON_DOWN);
+        const bool is_release = (ev.action == INPUT_UP   || ev.action == INPUT_BUTTON_UP);
+
+        // What the layer window holds has the pointer, whatever that is over.
+        if (m_panel && m_panel->holding())
+        {
+            const Point2D at{ ev.x, ev.y };
+            if (is_release || input_button_state(ev, PAINT_BUTTON_LEFT) == 0) { m_panel->LetGo(at); m_on_panel = false; }
+            else if (ev.action == INPUT_MOTION) m_panel->Drag(at);
+            return;
+        }
 
         /*
      * HELD FOR THE WALK, AND ONLY THE WALK. PickAt descends somebody else's
@@ -7096,7 +8586,11 @@ public:
                 return;
             }
             const Pick2D hit = root->PickAt(pane_pt);
-            if (!hit) return;                       // outside the tree entirely
+            if (!hit)                               // outside the tree entirely
+            {
+                if (is_release) release_off_canvas(ev);
+                return;
+            }
             hit_rid   = hit.node->getRID();
             hit_local = hit.local;
         }
@@ -7106,8 +8600,8 @@ public:
      * in the palette is deliberate: what a press means is a property of where
      * it landed, and this is the only place that knows both.
      */
-        const bool is_press   = (ev.action == INPUT_DOWN || ev.action == INPUT_BUTTON_DOWN);
-        const bool is_release  = (ev.action == INPUT_UP   || ev.action == INPUT_BUTTON_UP);
+        if (is_press && m_panel && !m_panel->Owns(hit_rid)) m_panel->CloseEdit();
+        if (is_press && m_page_list && m_page_list->Apply(hit_rid)) { m_on_panel = true; return; }
 
         if (m_palette && ev.action == INPUT_MOTION)
             m_palette->Hover(hit_rid);
@@ -7118,21 +8612,15 @@ public:
             m_palette->Hold(hit_rid);           // a stepper keeps stepping until let go
             return;
         }
-        if (is_release && m_on_palette)
-        {
-            m_on_palette = false;               // the press that ended was a selection
-            m_palette->ReleaseHeld();
-            return;
-        }
+        if (is_release && m_on_palette) { release_off_canvas(ev); return; }   // the press that ended was a selection
 
         /*
      * THE LAYER PANEL, consulted exactly where the palette is and for the same
      * reason -- what a press means is a property of where it landed, and this is
      * the only place that knows both.
      *
-     * Three edges rather than the palette's two, because a panel row is
-     * draggable: a press selects or toggles, a release over a row is a DROP that
-     * restacks, and motion is a hover. The hover goes through unconditionally so
+     * What a press took hold of there is answered above. Motion is a hover, and
+     * goes through unconditionally so
      * that moving OFF the panel clears the isolation -- PaintLayerPanel::Hover
      * reads a node it does not own as "nobody", which is what leaving means
      * without an exit event to carry it.
@@ -7178,31 +8666,8 @@ public:
 
         if (m_panel)
         {
-            // The list follows the document, not the other way round: an import,
-            // a page switch or a resize changes the stack with no press on a
-            // row, so the next event that reaches here re-reads it. A revision
-            // compare rather than a refresh per event -- Refresh rewrites six
-            // fills and three labels, and a pointer sends events by the hundred.
-            if (m_document && m_document->revision() != m_panel_rev)
-            {
-                m_panel_rev = m_document->revision();
-                m_panel->Refresh();
-            }
-            // A window being dragged by its title takes every motion until the
-            // release, ahead of the hover: the pointer is over whatever the
-            // window is passing, not choosing a row. Rendered per motion for
-            // the reason a popup's close renders (PaintPalette::close_popup):
-            // the sheet is retained, and only the surface's Render puts back
-            // what the window was covering a moment ago.
-            if (ev.action == INPUT_MOTION && m_panel->DragWindow(pane_pt))
-            {
-                if (m_surface) m_surface->Render();
-                return;
-            }
-            if (is_release && m_panel->EndWindowDrag()) { m_on_panel = false; return; }
             if (ev.action == INPUT_MOTION) m_panel->Hover(hit_rid);
-            if (is_release && m_panel->Drop(hit_rid)) { m_on_panel = false; return; }
-            if (is_press && m_panel->Apply(hit_rid, true, pane_pt)) { m_on_panel = true; return; }
+            if (is_press && m_panel->Apply(hit_rid, true, Point2D{ ev.x, ev.y })) { m_on_panel = true; return; }
             if (is_release && m_on_panel) { m_on_panel = false; return; }
         }
 
@@ -7215,6 +8680,9 @@ public:
         if (m_canvas != 0 && hit_rid != m_canvas)
         {
             if (ev.action == INPUT_MOTION) m_cursor_seen = false;
+            // The gesture's own release ends it wherever the pointer is by then,
+            // at the last place it had on the canvas.
+            else if (is_release) release_off_canvas(ev);
             return;
         }
 
@@ -7244,8 +8712,99 @@ public:
  * Unprojected when there is no surface bound, which is the identity and is what
  * the headless tests and paint_surface.etcs both rely on.
  */
-    int32_t to_doc_x(int32_t vx) const { return m_surface ? m_surface->ViewToDocX(vx) : vx; }
-    int32_t to_doc_y(int32_t vy) const { return m_surface ? m_surface->ViewToDocY(vy) : vy; }
+    int32_t to_doc_x(int32_t vx) const { return m_surface && !m_placed ? m_surface->ViewToDocX(vx) : vx; }
+    int32_t to_doc_y(int32_t vy) const { return m_surface && !m_placed ? m_surface->ViewToDocY(vy) : vy; }
+
+    /*
+ * ── a shared page ────────────────────────────────────────────────────────
+ *
+ * A GESTURE ON A SHARED PAGE IS SAID, NOT DONE (PaintShare). What a person's
+ * canvas makes of an event goes to the page as words, in document coordinates,
+ * and their seat's own input does it on every copy: that one is PLACED, it has
+ * the points already and no pane, keyboard or view.
+ *
+ * WHAT ONLY LOOKS STAYS HERE: panning, the wheel, the ruler, the eyedropper.
+ *
+ *   e <d|m|u> <button> <held> <x> <y> <ms since the last one>
+ *     and of a press: <select op> <slip>  what its keys and its view make of it (PaintPress)
+ *   x                                     the pan button: the stroke is taken back
+ *   k <key> <ctrl> <shift>                a key that is the page's
+ *   b <settings>                          what the marks from here on are made with
+ */
+    void Place(PaintDocument* page, PaintTool* tool)
+    {
+        m_placed = true;
+        m_document = page;
+        m_tool = tool;
+    }
+    // Whose runtime this is sees their own gesture's preview.
+    void SeenOn(PaintSurface* view) { m_surface = view; }
+
+    // One of those, at a seat. False if it is none.
+    bool Said(const std::string& words)
+    {
+        std::istringstream in(words);
+        std::string what;
+        in >> what;
+        if (what == "x") { drop_stroke(); return true; }
+        if (what == "b")
+        {
+            if (!m_tool || !m_tool->Set(in)) return false;
+            if (m_document && m_tool->kind() != PaintToolKind::Glyph) m_document->SelectTextBox(0);
+            return true;
+        }
+        if (what == "k")
+        {
+            uint16_t key = 0; int ctrl = 0, shift = 0;
+            if (!(in >> key >> ctrl >> shift)) return false;
+            PageKey(key, ctrl != 0, shift != 0);
+            return true;
+        }
+        std::string how;
+        InputEvent  ev{};
+        int         held = 0;
+        double      since = 0.0;
+        if (what != "e" || !(in >> how >> ev.key >> held >> ev.x >> ev.y >> since) || paint_is_pan_button(ev.key)) return false;
+        if (!(since >= 0.0) || held < 0 || held > 255) return false;
+        if (how == "d")
+        {
+            int op = 0;
+            PaintPress press;
+            if (!(in >> op >> press.slip) || op < 0 || op > static_cast<int>(PaintSelectOp::Subtract) || !(press.slip >= 0.0f)) return false;
+            press.op = static_cast<PaintSelectOp>(op);
+            m_press  = press;
+        }
+        ev.action  = how == "d" ? INPUT_BUTTON_DOWN : how == "u" ? INPUT_BUTTON_UP : INPUT_MOTION;
+        ev.buttons = static_cast<uint8_t>(held);
+        if (how != "d" && how != "u" && how != "m") return false;
+        m_input_ms += since;
+        HandleEvent(ev);
+        return true;
+    }
+
+    // The seat is left, in the middle of whatever it was doing.
+    void LetGo()
+    {
+        m_motion_pending = false;
+        m_motion_kind    = MotionKind::None;
+        m_text_drag      = 0;
+        m_sel_carry      = false;
+        m_stroke_hold.Release();
+        if (m_tool) m_tool->CancelStroke();
+    }
+
+    // The page starts or stops being a shared one: nothing is said of it yet,
+    // and what is on it is what the hand has that is this person's now.
+    void PageIsAnother()
+    {
+        m_offering = false;
+        m_settings.clear();
+        if (m_tool) m_tool->CancelStroke();
+        if (m_document && !m_document->shared() && !m_text_affordance) m_document->SelectTextBox(0);
+        repaint_view();
+    }
+
+    PaintPages* pages() const { return m_pages; }
 
     /*
  * ── IS THE GESTURE STILL HELD ────────────────────────────────────────────
@@ -7290,8 +8849,39 @@ public:
         // air -- is carried as it is: the lift happened, and so did the
         // snapshot that went before it.
         if (m_document->selection().lifted()) return true;
-        m_document->Remember();
+        m_document->Remember(true);
         return m_document->LiftSelection();
+    }
+
+    // Whether a press lands on what is selected. A button brings its own
+    // position; a bare press is where the pointer was last.
+    bool on_selection(const InputEvent& ev) const
+    {
+        const bool placed = ev.action == INPUT_BUTTON_DOWN;
+        return m_document && (placed || m_cursor_seen)
+            && m_document->SelectionContains(placed ? to_doc_x(ev.x) : m_cursor_x, placed ? to_doc_y(ev.y) : m_cursor_y);
+    }
+
+    // The stroke is taken back, and the preview it left.
+    void drop_stroke()
+    {
+        if (m_document) m_document->EndSelectionGesture();
+        if (!m_tool || !m_tool->active()) return;
+        m_tool->CancelStroke();
+        repaint_view();
+    }
+
+    // What the drawing button is in the middle of: a stroke or a shape, a text
+    // box or a selection being carried.
+    bool gesture_live() const { return (m_tool && m_tool->active()) || m_text_drag != 0 || m_sel_carry; }
+
+    // A release that is not on the canvas, for whatever was held: a stepper, the
+    // view, or a gesture, which ends at the last place it had on the canvas.
+    void release_off_canvas(const InputEvent& ev)
+    {
+        if (m_on_palette)                                              { m_on_palette = false; if (m_palette) m_palette->ReleaseHeld(); }
+        else if (m_panning && ev.key == m_pan_button)                  act_on(ev);
+        else if (ev.key == m_stroke_button && gesture_live())          release_lapsed(m_stroke_button);
     }
 
     // The release that should have arrived. Built from the last routed position
@@ -7322,8 +8912,76 @@ public:
     }
 
 
+    // What a stream edge delivers (Environmental): the event as it came, which
+    // kind of edge it came on, since that decides how it is read, and how long
+    // after the last one. The clock is read here and nowhere past Enter, so a
+    // replay thins a drag at the samples the first run did.
+    bool Take(const InputEvent& ev, PaintEdge edge)
+    {
+        const double t = paint_clock_ms();
+        const float since = m_last_take_ms > 0.0 ? static_cast<float>(t - m_last_take_ms) : 0.0f;
+        ETCS::Buffer b;
+        b.writeRaw(reinterpret_cast<const char*>(&ev), sizeof ev);
+        b.writeRaw(reinterpret_cast<const char*>(&edge), sizeof edge);
+        b.writeRaw(reinterpret_cast<const char*>(&since), sizeof since);
+        if (!this->Enter(b)) return false;
+        m_last_take_ms = t;
+        return true;
+    }
+
+    bool EnterConcrete(const ETCS::Buffer& input)
+    {
+        InputEvent ev{};
+        PaintEdge  edge{};
+        float      since = 0.0f;
+        if (input.written != sizeof ev + sizeof edge + sizeof since) return false;
+        std::memcpy(&ev, input.buf, sizeof ev);
+        std::memcpy(&edge, input.buf + sizeof ev, sizeof edge);
+        std::memcpy(&since, input.buf + sizeof ev + sizeof edge, sizeof since);
+        // What is not this edge's changes nothing here, the time included: a
+        // refused input is not kept, so whatever it did would be missing from
+        // a replay.
+        const bool placed = ev.action == INPUT_MOTION || ev.action == INPUT_BUTTON_DOWN || ev.action == INPUT_BUTTON_UP;
+        const bool keys   = edge == PaintEdge::Keys || edge == PaintEdge::RoutedKeys;
+        if (keys ? ev.action == INPUT_MOTION : !placed) return false;
+        m_input_ms += since;
+        switch (edge)
+        {
+        case PaintEdge::Keys:
+            HandleEvent(ev);
+            return true;
+        case PaintEdge::Pointer:
+            // Buttons share this channel and carry their own position, so an
+            // unrouted session gets click-and-drag for free.
+            HandleEvent(ev);
+            return true;
+        case PaintEdge::RoutedKeys:
+            /*
+         * A KEY EVENT CARRIES NO POSITION (PaintSeam.h: x/y are
+         * meaningful for INPUT_MOTION only), so routing one on its own
+         * coordinates would pick whatever sits at the origin. The last position
+         * the pointer channel delivered is where the press happened, which is
+         * the same assumption the unrouted path already makes and the same one
+         * absolute positions make safe.
+         */
+            ev.x = static_cast<int16_t>(RoutedCursorX());
+            ev.y = static_cast<int16_t>(RoutedCursorY());
+            RouteEvent(ev);
+            return true;
+        case PaintEdge::RoutedPointer:
+            // Buttons ride this ring too, and carry their own position -- so this
+            // edge is where a click becomes a stroke, not just where the brush
+            // follows the cursor.
+            NoteRoutedCursor(ev.x, ev.y);
+            RouteEvent(ev);
+            return true;
+        }
+        return false;
+    }
+
     void HandleEvent(const InputEvent& ev)
     {
+        const auto still = m_document ? m_document->Still() : std::unique_lock<std::recursive_mutex>();
         PaintWork work;
         /*
      * ── lapsed holds first ────────────────────────────────────────────────
@@ -7337,11 +8995,10 @@ public:
         if (m_panning && !(own_button_edge && ev.key == m_pan_button)
             && !still_held(m_pan_hold, m_pan_button, ev))
             release_lapsed(m_pan_button);
-        const bool primary_live = (m_tool && m_tool->active()) || m_text_drag != 0 || m_sel_carry;
-        if (primary_live && !(own_button_edge && ev.key == m_stroke_button)
+        if (gesture_live() && !(own_button_edge && ev.key == m_stroke_button)
             && !still_held(m_stroke_hold, m_stroke_button, ev))
             release_lapsed(m_stroke_button);
-        act_on(ev);
+        if (!offered(ev)) act_on(ev);
     }
 
     // The event on the gestures as they stand. A release that lapsed comes
@@ -7362,12 +9019,9 @@ public:
      * the ordinary paths with a right button held is how a pan ends up drawing
      * a line across the picture.
      */
-        // Pan: right (GLFW 1) or middle (GLFW 2). Middle is the natural pan
-        // button in the browser -- right opens the context menu there.
-        if ((ev.action == INPUT_BUTTON_DOWN || ev.action == INPUT_BUTTON_UP)
-            && paint_is_pan_button(ev.key))
+        if (pans(ev))
         {
-            if (ev.action == INPUT_BUTTON_DOWN)
+            if (ev.action == INPUT_DOWN || ev.action == INPUT_BUTTON_DOWN)
             {
                 m_panning  = true;
                 m_pan_button = ev.key;
@@ -7375,8 +9029,7 @@ public:
                 m_pan_from_x = ev.x;
                 m_pan_from_y = ev.y;
                 m_last_motion_ms = 0;    // allow an immediate first pan sample
-                if (m_tool && m_tool->active()) m_tool->CancelStroke();
-                repaint_view();          // drop any preview the cancelled gesture left
+                drop_stroke();
             }
             else if (ev.key == m_pan_button || m_pan_button == 0)
             {
@@ -7427,12 +9080,6 @@ public:
             return;
         }
 
-        // The document draws box outlines only while the text tool is held, and
-        // nothing tells it when the tool changes -- the palette sets the kind
-        // straight on the tool. So it is reconciled here, where every event
-        // passes, rather than by a notification that does not exist.
-        sync_text_affordance();
-
         if (ev.action == INPUT_MOTION && m_text_drag != 0 && m_document)
         {
             // Carrying a box. Not a stroke, not a preview, and deliberately not
@@ -7440,11 +9087,16 @@ public:
             // what every other tool's sample already costs.
             PaintTextBox* b = m_document->FindTextBox(m_text_drag);
             if (!b) { m_text_drag = 0; return; }
-            b->x = to_doc_x(ev.x) - m_text_grab_x;
-            b->y = to_doc_y(ev.y) - m_text_grab_y;
+            const int32_t x = to_doc_x(ev.x) - m_text_grab_x, y = to_doc_y(ev.y) - m_text_grab_y;
+            if (m_text_corner)
+            {
+                b->w = std::max(PaintTextBox::LEAST_SIDE, x - b->x);
+                b->h = std::max(PaintTextBox::LEAST_SIDE, y - b->y);
+            }
+            else { b->x = x; b->y = y; }
+            m_document->Touch();
             m_cursor_x = to_doc_x(ev.x);
             m_cursor_y = to_doc_y(ev.y);
-            repaint_view();
             return;
         }
 
@@ -7510,6 +9162,7 @@ public:
                 m_stroke_button = ev.key;
                 m_stroke_hold.Press();
             }
+            if (!m_placed) m_press = press_now();
             /*
          * A PRESS INSIDE AN EXISTING TEXT BOX SELECTS IT, and starts no gesture.
          *
@@ -7525,6 +9178,7 @@ public:
                 const uint32_t hit_box = m_document->TextBoxAt(m_cursor_x, m_cursor_y);
                 if (hit_box != 0)
                 {
+                    const bool open = m_document->selectedTextBox() == hit_box;
                     m_document->SelectTextBox(hit_box);
                     /*
                  * AND IT BECOMES DRAGGABLE FROM HERE. A press inside a box is
@@ -7534,15 +9188,17 @@ public:
                  * OFFSET is what makes it follow rather than jump -- moving the
                  * box's corner to the pointer would teleport it by however far
                  * in you happened to press.
+                 *
+                 * The corner of the one that is open sizes it instead.
                  */
                     if (const PaintTextBox* b = m_document->FindTextBox(hit_box))
                     {
                         m_text_drag   = hit_box;
-                        m_text_grab_x = m_cursor_x - b->x;
-                        m_text_grab_y = m_cursor_y - b->y;
+                        m_text_corner = open && b->OnCorner(m_cursor_x, m_cursor_y);
+                        m_text_grab_x = m_cursor_x - b->x - (m_text_corner ? b->w : 0);
+                        m_text_grab_y = m_cursor_y - b->y - (m_text_corner ? b->h : 0);
                     }
                     ETCS_LOG("PaintInput", "text box " << hit_box << " selected for typing");
-                    repaint_view();
                     return;
                 }
             }
@@ -7558,28 +9214,19 @@ public:
             }
 
             /*
-         * A PRESS INSIDE THE SELECTION PICKS IT UP, and starts no gesture --
-         * the same shape as the press inside a text box above, and for the
-         * same reason: what a press means depends on what is under it, and a
-         * region you can see is a thing you expect to be able to take hold
-         * of. The pixels leave the layer NOW (PaintDocument::LiftSelection),
-         * so the hole is visible from the first sample of the drag rather
-         * than appearing at the release. The grab offset is what makes the
-         * region follow the hand instead of snapping its corner to it.
-         *
-         * A press OUTSIDE it falls through and begins a new region, which
-         * replaces the old one at the first sample.
+         * THE MOVE TOOL REACHES HERE ONLY INSIDE THE SELECTION, and picks it
+         * up: anywhere else its press was a pan's, above. The pixels leave the
+         * layer at the first sample that moves it (flush_coalesced_motion), so
+         * the hole is there while it is dragged, and a press that moves nothing
+         * is no step to undo. The grab offset is what makes the region follow
+         * the hand instead of snapping its corner to it.
          */
-            if (m_tool && m_cursor_seen && m_document
-             && m_tool->kind() == PaintToolKind::Select
-             && m_document->SelectionContains(m_cursor_x, m_cursor_y)
-             && lift_for_carry())
+            if (m_tool && m_tool->kind() == PaintToolKind::Move)
             {
+                if (!on_selection(ev)) return;   // it was there when a shared page was asked
                 m_sel_carry  = true;
                 m_sel_grab_x = m_cursor_x;
                 m_sel_grab_y = m_cursor_y;
-                ETCS_LOG("PaintInput", "selection lifted at " << m_cursor_x << "," << m_cursor_y);
-                repaint_view();
                 return;
             }
 
@@ -7596,6 +9243,10 @@ public:
                 m_last_y = m_cursor_y;
 
                 const PaintToolKind k = m_tool->kind();
+                // Said at the press for the whole drag, so a key let go halfway
+                // does not turn an addition into a new selection.
+                if (k == PaintToolKind::Select && m_document)
+                    m_document->BeginSelectionGesture(m_press.op);
                 // A PLACED tool is finished here: one point is the whole
                 // gesture, so it commits on the press and the release that
                 // follows has nothing left to do.
@@ -7605,10 +9256,7 @@ public:
                 // drag that may follow changes nothing (shape_selection).
                 else if (k == PaintToolKind::Select && m_tool->mode() == PaintSelectMode::Wand
                       && m_document)
-                {
                     m_document->SelectColor(m_cursor_x, m_cursor_y, m_tool->tolerance());
-                    repaint_view();
-                }
                 // An anchored tool marks nothing yet -- the press is only where
                 // the shape starts. Smudge likewise: it carries pixels from
                 // somewhere, and on the first sample there is no somewhere.
@@ -7623,7 +9271,7 @@ public:
             // because a carry never began a stroke and there is nothing to commit.
             if (m_text_drag != 0)
             {
-                ETCS_LOG("PaintInput", "text box " << m_text_drag << " moved");
+                ETCS_LOG("PaintInput", "text box " << m_text_drag << (m_text_corner ? " sized" : " moved"));
                 m_text_drag = 0;
                 return;
             }
@@ -7638,7 +9286,6 @@ public:
                 m_sel_carry = false;
                 if (m_document && m_document->DropSelection())
                     ETCS_LOG("PaintInput", "selection dropped");
-                repaint_view();
                 return;
             }
             /*
@@ -7668,6 +9315,7 @@ public:
                     end_selection(m_tool->anchorX(), m_tool->anchorY(),
                                   m_cursor_x, m_cursor_y);
                 m_tool->EndStroke();
+                if (m_document) m_document->EndSelectionGesture();
                 // The preview lives on the view surface, so whatever the drag
                 // drew there has to go whether or not anything was committed.
                 if (paint_kind_is_anchored(k)) repaint_view();
@@ -7711,6 +9359,7 @@ public:
         // same order: record it as the routed cursor (a press carries no
         // coordinates and routes on the last position THIS path delivered --
         // see NoteRoutedCursor) and then route it.
+        m_input_ms += PAINT_SCRIPTED_STEP_MS;
         NoteRoutedCursor(ev.x, ev.y);
         RouteEvent(ev);
     }
@@ -7757,6 +9406,7 @@ public:
  */
     bool KeyDown(uint16_t key)
     {
+        const auto still = m_document ? m_document->Still() : std::unique_lock<std::recursive_mutex>();
         PaintWork work;
         if (!m_document) return false;
         /*
@@ -7767,25 +9417,8 @@ public:
      * Escape (PaintLayerPanel::KeyIn), and only the panel knows it is open.
      */
         if (m_panel && m_panel->KeyIn(key)) return true;
-        // GLFW's codes. Named rather than compared as bare numbers, because a
-        // bare 259 in a paint program is unreadable.
-        constexpr uint16_t KEY_ESCAPE = 256, KEY_ENTER = 257, KEY_BACKSPACE = 259;
-        constexpr uint16_t KEY_DELETE = 261;
-
+        if (m_page_list && m_page_list->KeyIn(key)) return true;
         /*
-     * ── chords ───────────────────────────────────────────────────────────
-     *
-     * Read before the text box gets the key, because ctrl+z in a box means the
-     * document's undo, not a letter. GLFW's codes: the letter keys are their
-     * ASCII uppercase. Each is glue to a document verb -- a script or the
-     * terminal reaches the same thing by name.
-     *
-     *   ctrl+z          undo
-     *   ctrl+shift+z    redo     (the two redo spellings, both honoured: the
-     *   ctrl+y          redo      request named them as "the latter two")
-     *   ctrl+c / x / v  copy, cut, paste the selection
-     */
-/*
      * ── chords ───────────────────────────────────────────────────────────
      *
      * Read before the text box gets the key, because ctrl+z in a box means the
@@ -7814,19 +9447,31 @@ public:
             if (did)
             {
                 m_sel_carry = false;
-                if (m_panel) m_panel->Refresh();
-                repaint_view();
             }
             return true;
         }
 
-        if (paint_modifiers().ctrl())
+        const bool ctrl = paint_modifiers().ctrl(), shift = paint_modifiers().shift();
+        if (!m_document->shared()) return PageKey(key, ctrl, shift);
+        if (!wants(key, ctrl)) return false;
+        say("k " + std::to_string(key) + (ctrl ? " 1" : " 0") + (shift ? " 1" : " 0"));
+        return true;
+    }
+
+    // GLFW's codes. Named rather than compared as bare numbers, because a bare
+    // 259 in a paint program is unreadable.
+    static constexpr uint16_t KEY_ESCAPE = 256, KEY_ENTER = 257, KEY_BACKSPACE = 259, KEY_DELETE = 261;
+    static constexpr uint16_t KEY_C = 67, KEY_V = 86, KEY_X = 88, KEY_Y = 89, KEY_Z = 90;
+
+    // A key for the page itself.
+    bool PageKey(uint16_t key, bool ctrl, bool shift)
+    {
+        if (ctrl)
         {
-            constexpr uint16_t KEY_C = 67, KEY_V = 86, KEY_X = 88, KEY_Y = 89, KEY_Z = 90;
             bool did = false, handled = true;
             switch (key)
             {
-            case KEY_Z: did = paint_modifiers().shift() ? m_document->Redo() : m_document->Undo(); break;
+            case KEY_Z: did = shift ? m_document->Redo() : m_document->Undo(); break;
             case KEY_Y: did = m_document->Redo(); break;
             case KEY_C: did = m_document->CopySelection(); break;
             case KEY_X: did = m_document->CutSelection(); break;
@@ -7835,7 +9480,7 @@ public:
             }
             if (handled)
             {
-                if (did) { m_sel_carry = false; repaint_view(); }
+                if (did) m_sel_carry = false;
                 ETCS_LOG("PaintInput", "chord ctrl+" << static_cast<char>(key)
                          << (did ? "" : " -- nothing to do"));
                 return true;
@@ -7858,14 +9503,12 @@ public:
                 m_document->ClearSelection();
                 m_sel_carry = false;
                 ETCS_LOG("PaintInput", "selection cleared");
-                repaint_view();
                 return true;
             }
             if (key == KEY_DELETE && m_document->hasSelection())
             {
                 m_sel_carry = false;
                 ETCS_LOG("PaintInput", "selection " << (m_document->DeleteSelection() ? "deleted" : "not deleted"));
-                repaint_view();
                 return true;
             }
             return false;
@@ -7873,17 +9516,16 @@ public:
         PaintTextBox* b = m_document->FindTextBox(sel);
         if (!b) { m_document->SelectTextBox(0); return false; }
 
-        if (key == KEY_ESCAPE || key == KEY_ENTER)
+        if (key == KEY_ESCAPE)
         {
             m_document->SelectTextBox(0);
             ETCS_LOG("PaintInput", "text box " << sel << " done: \"" << b->text << "\"");
-            repaint_view();
             return true;
         }
         if (key == KEY_BACKSPACE)
         {
             if (!b->text.empty()) b->text.pop_back();
-            repaint_view();
+            m_document->Touch();
             return true;
         }
         if (key == KEY_DELETE)
@@ -7891,14 +9533,13 @@ public:
             // The box itself, since there is no caret to delete forward from.
             m_document->RemoveTextBox(sel);
             m_document->SelectTextBox(0);
-            repaint_view();
             return true;
         }
 
-        const char ch = paint_key_to_char(key);
+        const char ch = key == KEY_ENTER ? '\n' : paint_key_to_char(key);
         if (ch == 0) return true;          // consumed: a modifier or a function key
         b->text.push_back(ch);
-        repaint_view();
+        m_document->Touch();
         return true;
     }
 
@@ -7910,23 +9551,84 @@ public:
     int32_t cursorX() const { return m_cursor_x; }
     int32_t cursorY() const { return m_cursor_y; }
 
+    // The time of the router's inputs, for a pane that takes its own from one.
+    void SetInputTime(double ms) { m_input_ms = ms; }
+
 private:
+    // To the shared page, as this person.
+    bool say(const std::string& words) { return m_document && m_document->Say(words); }
+    // What the marks are made with, if it is not what was said last.
+    void say_settings()
+    {
+        if (!m_tool) return;
+        std::string now = m_tool->Settings();
+        if (now != m_settings && say("b " + now)) m_settings = std::move(now);
+    }
+    // PageKey's own question: is it one of the page's.
+    bool wants(uint16_t key, bool ctrl) const
+    {
+        if (ctrl && (key == KEY_Z || key == KEY_Y || key == KEY_C || key == KEY_X || key == KEY_V)) return true;
+        return m_document->selectedTextBox() != 0 || (m_document->hasSelection() && (key == KEY_ESCAPE || key == KEY_DELETE));
+    }
+
+    // Pan: right (GLFW 1) or middle (GLFW 2). Middle is the natural pan button in
+    // the browser -- right opens the context menu there. With the move tool in
+    // hand any button is one, which is how a finger pans; the release of the
+    // button that pans is the pan's, whatever the tool is by then. A seat's hand
+    // has no view of its own to pan.
+    bool pans(const InputEvent& ev) const
+    {
+        const bool press = ev.action == INPUT_DOWN || ev.action == INPUT_BUTTON_DOWN;
+        if (m_placed || (!press && ev.action != INPUT_UP && ev.action != INPUT_BUTTON_UP)) return false;
+        return paint_is_pan_button(ev.key) || (press ? m_tool && m_tool->kind() == PaintToolKind::Move && !on_selection(ev)
+                                                     : m_panning && ev.key == m_pan_button);
+    }
+
+    // The event as words for a shared page. False: it is to be done here, as on
+    // any other page.
+    bool offered(const InputEvent& ev)
+    {
+        if (m_placed || !m_document || !m_document->shared()) return false;
+        const bool button = ev.action == INPUT_BUTTON_DOWN || ev.action == INPUT_BUTTON_UP;
+        const bool press  = ev.action == INPUT_BUTTON_DOWN || ev.action == INPUT_DOWN;
+        if (pans(ev)) { if (press && m_offering) say("x"); return false; }
+        if (ev.action == INPUT_SCROLL || (ev.action == INPUT_MOTION && m_panning)) return false;
+
+        const PaintToolKind kind = m_tool ? m_tool->kind() : PaintToolKind::Brush;
+        if (m_tool && m_tool->active() && kind != PaintToolKind::Ruler) { m_tool->CancelStroke(); repaint_view(); }
+        if (kind != m_offered_kind) { m_offered_kind = kind; say_settings(); }
+        if (!m_offering && (kind == PaintToolKind::Ruler || kind == PaintToolKind::Eyedrop)) return false;
+
+        if (button || ev.action == INPUT_MOTION)
+        {
+            m_cursor_x = to_doc_x(ev.x);
+            m_cursor_y = to_doc_y(ev.y);
+            m_cursor_seen = true;
+        }
+        if (press ? !m_cursor_seen : !m_offering) return true;
+        if (press) { say_settings(); m_offering = true; m_stroke_button = button ? ev.key : PAINT_BUTTON_LEFT; }
+        const auto near = [](int32_t at) { return std::clamp<int32_t>(at, INT16_MIN, INT16_MAX); };
+        std::ostringstream words;
+        words.precision(9);
+        words << "e " << (press ? "d" : ev.action == INPUT_MOTION ? "m" : "u") << " " << m_stroke_button
+              << " " << (button || ev.action == INPUT_MOTION ? static_cast<int>(ev.buttons) : 0)
+              << " " << near(m_cursor_x) << " " << near(m_cursor_y) << " " << (m_input_ms - m_offered_ms);
+        if (press) { const PaintPress p = press_now(); words << " " << static_cast<int>(p.op) << " " << p.slip; }
+        say(words.str());
+        m_offered_ms = m_input_ms;
+        // A platform that says the button is up has said so to the seat as well.
+        if (!press && (ev.action != INPUT_MOTION || input_button_state(ev, m_stroke_button) == 0)) m_offering = false;
+        return true;
+    }
 
     enum class MotionKind : uint8_t { None, Pan, Stroke, Carry };
-
-    static double now_ms()
-    {
-        using clock = ::std::chrono::steady_clock;
-        return ::std::chrono::duration<double, ::std::milli>(
-            clock::now().time_since_epoch()).count();
-    }
 
     bool motion_coalesce_due()
     {
         double interval = (m_tool)
             ? m_tool->motionCoalesceMs()
             : PAINT_MOTION_COALESCE_DEFAULT_MS;
-        const double t = now_ms();
+        const double t = m_input_ms;
         if (m_last_motion_ms <= 0.0 || (t - m_last_motion_ms) >= interval)
         {
             m_last_motion_ms = t;
@@ -7965,12 +9667,9 @@ private:
         {
             // Where the lift hovers: the pointer less where it took hold, in
             // document space, since the offset is applied to document pixels.
-            if (m_document && m_sel_carry)
-            {
+            if (m_document && m_sel_carry && lift_for_carry())
                 m_document->SetSelectionOffset(to_doc_x(m_pending_view_x) - m_sel_grab_x,
                                                to_doc_y(m_pending_view_y) - m_sel_grab_y);
-                repaint_view();
-            }
             m_motion_kind = MotionKind::None;
             return;
         }
@@ -8007,14 +9706,13 @@ private:
         if (m_document) m_document->ApplyBrush(x, y, brush);
     }
 
-    // Stamp along the segment between two samples, spaced so consecutive
-    // stamps overlap by half a radius. Spacing by the BRUSH rather than by a
-    // fixed step means a wide brush costs no more stamps than it needs and a
-    // one-pixel brush still draws a continuous line.
+    // Stamp along the segment between two samples, as far apart as the nib
+    // allows (PaintStamp::step): a wide brush costs no more stamps than it needs
+    // and a one-pixel brush still draws a continuous line.
     void apply_segment(int32_t x0, int32_t y0, int32_t x1, int32_t y1)
     {
         if (!m_tool) return;
-        const float step = std::max(1.0f, m_tool->brush().size_px * 0.5f);
+        const float step = paint_stamp_of(m_tool->brush().size_px, m_tool->brush().tip).step;
         const float dx = static_cast<float>(x1 - x0);
         const float dy = static_cast<float>(y1 - y0);
         const int   n  = static_cast<int>(std::sqrt(dx * dx + dy * dy) / step);
@@ -8059,7 +9757,8 @@ private:
         const float z = m_surface->zoom();
         const int32_t vax = m_surface->DocToViewX(ax), vay = m_surface->DocToViewY(ay);
         const int32_t vbx = m_surface->DocToViewX(bx), vby = m_surface->DocToViewY(by);
-        const PaintColor& c = m_tool->brush().color;
+        // An eraser has no colour to show, so it is a pale grey one.
+        const PaintColor c = m_tool->tip() == PaintTip::Erase ? PaintColor{ 0.6f, 0.6f, 0.62f, 0.6f } : m_tool->brush().color;
         const int w = std::max(1, static_cast<int>(m_tool->brush().size_px * z));
         switch (kind)
         {
@@ -8192,7 +9891,6 @@ private:
             if (m_wheel) m_wheel->EndPick();
             else         m_tool->SetKind("brush");
         }
-        repaint_view();
     }
 
     /*
@@ -8222,8 +9920,7 @@ private:
         if (want == m_text_affordance) return;
         m_text_affordance = want;
         m_document->ShowTextBoxes(want);
-        if (!want) m_document->SelectTextBox(0);
-        repaint_view();
+        if (!want && !m_document->shared()) m_document->SelectTextBox(0);   // there its seat does (Said)
     }
 
     void place_text_box(int32_t ax, int32_t ay, int32_t bx, int32_t by)
@@ -8240,7 +9937,6 @@ private:
             m_document->SelectTextBox(hit);
             if (hit) ETCS_LOG("PaintInput", "text box " << hit << " selected for typing");
             else     ETCS_LOG("PaintInput", "text selection cleared");
-            repaint_view();
             return;
         }
 
@@ -8258,9 +9954,8 @@ private:
                                     : PaintColor{ 0.08f, 0.08f, 0.10f, 1.0f };
         m_document->Remember();
         const uint32_t id = m_document->AddTextBoxColoured(x0, y0, w, h,
-                                                           c.r, c.g, c.b, c.a);
+                                                           c.r, c.g, c.b, c.a, m_tool ? m_tool->textSize() : 16);
         m_document->SelectTextBox(id);
-        repaint_view();
     }
 
     /*
@@ -8289,7 +9984,6 @@ private:
         case PaintSelectMode::Lasso:   m_document->SelectPath(m_tool->points());  break;
         case PaintSelectMode::Wand:    return;
         }
-        repaint_view();
     }
 
     /*
@@ -8299,8 +9993,24 @@ private:
  *
  * Measured over the whole path rather than anchor-to-release, because a lasso
  * ends where it began -- that is what closing a loop means -- and would read
- * as a click every time.
+ * as a click every time. And as the hand made it, on the view: a hand that
+ * clicks slips a pixel or two, however large the page is shown.
+ *
+ * With control or alt held it says "change this selection", and a drag that went
+ * nowhere changes nothing.
  */
+    static constexpr float CLICK_SLIP_PX = 4.0f;
+
+    // What a press here is, by the keys that are down and the zoom of the view.
+    PaintPress press_now() const
+    {
+        PaintPress p;
+        p.op   = paint_modifiers().ctrl() ? PaintSelectOp::Add
+               : paint_modifiers().alt()  ? PaintSelectOp::Subtract : PaintSelectOp::Replace;
+        p.slip = CLICK_SLIP_PX / (m_surface ? m_surface->zoom() : 1.0f);
+        return p;
+    }
+
     void end_selection(int32_t ax, int32_t ay, int32_t bx, int32_t by)
     {
         if (!m_document || !m_tool) return;
@@ -8312,10 +10022,15 @@ private:
             lx = std::min(lx, p.x); rx = std::max(rx, p.x);
             ty = std::min(ty, p.y); by2 = std::max(by2, p.y);
         }
-        if (rx - lx < 2 && by2 - ty < 2)
+        if (static_cast<float>(std::max(rx - lx, by2 - ty)) < m_press.slip)
         {
-            m_document->ClearSelection();
-            ETCS_LOG("PaintInput", "selection cleared");
+            if (m_document->selectionOp() != PaintSelectOp::Replace)
+                m_document->ResetSelectionGesture();
+            else
+            {
+                m_document->ClearSelection();
+                ETCS_LOG("PaintInput", "selection cleared");
+            }
             return;
         }
         shape_selection(ax, ay, bx, by);
@@ -8335,7 +10050,6 @@ private:
         PaintLayer* layer = m_document->activeLayer();
         if (!layer) return;
         layer->SmudgeDab(x0, y0, x1, y1, m_tool->brush(), 0.6f);
-        repaint_view();
     }
 
     // Re-composite the document onto the view. What makes a preview a preview:
@@ -8453,17 +10167,19 @@ private:
     // before the first motion event would begin a stroke at the origin.
     bool    m_cursor_seen = false;
     PaintRef<PaintLayerPanel> m_panel;
-    uint64_t         m_panel_rev = 0;      // the document revision the panel last showed
+    PaintRef<PaintPagePanel>  m_page_list;
     // Whether the document is currently showing its text-box outlines, so the
     // reconcile above is a comparison rather than a call per event.
     bool m_text_affordance = false;
     // The box being carried, and where inside it the pointer took hold. 0 is
     // "nothing is being carried" -- see the press branch.
     uint32_t m_text_drag   = 0;
+    bool     m_text_corner = false;     // by its corner: it is sized, not moved
     int32_t  m_text_grab_x = 0;
     int32_t  m_text_grab_y = 0;
     // The selection being carried, and where inside it the pointer took hold
     // -- the text box's carry, for a region. See the press branch.
+    PaintPress m_press;       // the one the open gesture began with
     bool     m_sel_carry  = false;
     int32_t  m_sel_grab_x = 0;
     int32_t  m_sel_grab_y = 0;
@@ -8489,6 +10205,15 @@ private:
     int32_t    m_pending_view_x = 0;
     int32_t    m_pending_view_y = 0;
     double     m_last_motion_ms = 0.0;
+    double     m_input_ms       = 1.0;   // the inputs' own time: their intervals, summed
+    double     m_last_take_ms   = 0.0;   // the clock at the last one taken
+
+    // A shared page's: see Place and offered.
+    bool          m_placed       = false;
+    bool          m_offering     = false;   // a button is down in what was said
+    double        m_offered_ms   = 0.0;     // m_input_ms at the last event said
+    std::string   m_settings;               // said last
+    PaintToolKind m_offered_kind = PaintToolKind::Brush;
 };
 
 /*
@@ -8521,6 +10246,10 @@ private:
  * pane can make and making delivery depend on it means one pane's indifference
  * silently re-enables another's.
  *
+ * A BUTTON THAT IS DOWN KEEPS THE PANES THAT TOOK THE PRESS, until it is up: what
+ * it dragged goes on being dragged wherever the pointer is, off the window too,
+ * and its release comes to who had the press.
+ *
  * NOT ORDERABLE ITSELF. The router stands in no order; it reads one. Its panes'
  * roots are ordinary Drawable2Ds in their own trees, so a script arranges the
  * priority with the same SetOrder it already uses for a swatch.
@@ -8530,15 +10259,21 @@ private:
 /*
  * ── PaintRepeat ──────────────────────────────────────────────────────────
  *
- * A HELD STEPPER KEEPS STEPPING, ONCE A FRAME. The frames are the surface's
- * own ticks, wired to this in the script:
+ * A HELD STEPPER KEEPS STEPPING, BY THE TIME THE FRAMES TAKE. The surface says
+ * each frame's milliseconds before it draws, asked for in the script:
  *
- *     <surface>.ProduceFrames() -> <repeat>.ConsumeFrames()
+ *     <surface>.BeforeFrame(@<repeat> Frame)
  *
- * Each tick asks the palette to Tick() if it has a stepper held, and does
- * nothing otherwise.
+ * Each whole 16 ms of them asks the palette to Tick() if it has a stepper held,
+ * and nothing is done otherwise.
+ *
+ * A BEAT THAT COUNTS IS AN INPUT. How many went by while a stepper was held is
+ * the outside's doing and nothing here can work it out again, so each of those
+ * enters (ontology/Environmental.h) and the others leave no trace. It stands in
+ * the tree whose inputs the press was one of, so the two have one order.
  */
-class PaintRepeat : public LifecycleBase<PaintRepeat>
+class PaintRepeat : public LifecycleBase<PaintRepeat>, public ObservableBase<PaintRepeat>,
+                    public EnvironmentalBase<PaintRepeat>, public RecordBase<PaintRepeat>
 {
 public:
     WIRE_TYPE_IDENTITY(PaintRepeat);
@@ -8547,12 +10282,27 @@ public:
 
     void BindPalette(ETCS::RID palette) { m_palette = palette; }
 
-    // One tick of the frame clock (PaintRepeat.ConsumeFrames).
-    void Tick()
+    // What the frames took since this was last said (PaintRepeat.Frame), as
+    // whole beats; what is left over waits for the next, while still held.
+    void Frame(float ms)
+    {
+        const PaintPalette* p = palette();
+        if (!p || !p->holding() || !(ms > 0.0f)) { m_owed_us = 0; return; }
+        m_owed_us += static_cast<uint32_t>(ms * 1000.0f);
+        for (; m_owed_us >= BEAT_US && p->holding(); m_owed_us -= BEAT_US)
+            Enter(ETCS::Buffer("frame"));
+    }
+
+    bool EnterConcrete(const ETCS::Buffer& input)
     {
         PaintPalette* p = palette();
-        if (p && p->holding()) p->Tick();
+        if (!(input == ETCS::Buffer("frame")) || !p || !p->holding()) return false;
+        p->Tick();
+        return true;
     }
+
+    // Nothing of its own: the palette counts. ontology/Record.h.
+    void ValuesConcrete(ETCS::Values& v) { v.reaches(m_palette); }
 
 private:
     PaintPalette* palette()
@@ -8561,28 +10311,63 @@ private:
         ETCS::Entity* raw = paint_resolve_tag("PaintPalette", m_palette);
         return raw ? static_cast<PaintPalette*>(raw->getTrueType()) : nullptr;
     }
+    static constexpr uint32_t BEAT_US = 16000;
+    uint32_t  m_owed_us = 0;    // the frame thread's: time not yet a beat
     ETCS::RID m_palette = 0;
 };
+
+#include "PaintShare.h"
 
 // Whose image that is, and its bytes. Paint's own types, by their own lists.
 static inline bool paint_read_image(PaintImageId id, PaintImageBytes& out)
 {
-    const char* const owner = id.part == PaintPart::Layer ? "PaintLayer"
-                            : id.part == PaintPart::Disc  ? "PaintColorWheel" : "PaintDocument";
+    const char* const owner = id.part >= PaintPart::Page  ? "PaintPages"
+                            : id.part == PaintPart::Layer ? "PaintLayer"
+                            : id.part == PaintPart::Disc  ? "PaintColorWheel"
+                            : id.part == PaintPart::SeatLift || id.part == PaintPart::SeatMask ? "PaintSeat" : "PaintDocument";
     auto& lists = ETCS::EventNode::getInstance().ridMap;
     auto it = lists.find(ETCS::Buffer(owner));
     if (it == lists.end()) return false;
     out.hold = ETCS::LifetimeHold::adopt(it->second.invoke_hold(id.owner));
     if (!out.hold) return false;
     void* p = out.hold.get()->getTrueType();
+    if (id.part >= PaintPart::Page) return static_cast<const PaintPages*>(p)->SmallImage(id.part, out);
     switch (id.part)
     {
     case PaintPart::Layer: return static_cast<const PaintLayer*>(p)->LayerImage(out);
     case PaintPart::Lift:  return static_cast<const PaintDocument*>(p)->LiftImage(out);
     case PaintPart::Mask:  return static_cast<const PaintDocument*>(p)->MaskImage(out);
     case PaintPart::Disc:  return static_cast<const PaintColorWheel*>(p)->DiscImage(out);
+    case PaintPart::SeatLift: return static_cast<const PaintSeat*>(p)->hand.LiftImage(out);
+    case PaintPart::SeatMask: return static_cast<const PaintSeat*>(p)->hand.MaskImage(out);
+    case PaintPart::Page:     break;    // answered above
     }
     return false;
+}
+
+static inline bool paint_pull(const PaintFollower& f)
+{
+    const char* const type = f.first == PaintFollows::Input ? "PaintInput"
+                           : f.first == PaintFollows::Menu  ? "PaintCanvasMenu"
+                           : f.first == PaintFollows::Panel ? "PaintLayerPanel"
+                           : f.first == PaintFollows::Pages ? "PaintPagePanel"
+                           : f.first == PaintFollows::TextBar ? "PaintTextBar" : "PaintSurface";
+    auto& lists = ETCS::EventNode::getInstance().ridMap;
+    auto it = lists.find(ETCS::Buffer(type));
+    if (it == lists.end()) return false;
+    const ETCS::LifetimeHold hold = ETCS::LifetimeHold::adopt(it->second.invoke_hold(f.second));
+    if (!hold) return false;
+    void* p = hold.get()->getTrueType();
+    switch (f.first)
+    {
+    case PaintFollows::Input:   static_cast<PaintInput*>(p)->Pull();      break;
+    case PaintFollows::Menu:    static_cast<PaintCanvasMenu*>(p)->Pull(); break;
+    case PaintFollows::Panel:   static_cast<PaintLayerPanel*>(p)->Pull(); break;
+    case PaintFollows::Surface: static_cast<PaintSurface*>(p)->Pull();    break;
+    case PaintFollows::Pages:   static_cast<PaintPagePanel*>(p)->Pull();  break;
+    case PaintFollows::TextBar: static_cast<PaintTextBar*>(p)->Pull();    break;
+    }
+    return true;
 }
 
 /*
@@ -8607,7 +10392,8 @@ public:
     bool DeleteConcrete() override { return ETCS::DestroyEvent{ "PaintProvider:PaintFeed", this }(); }
 };
 
-class PaintRouter : public LifecycleBase<PaintRouter>
+class PaintRouter : public LifecycleBase<PaintRouter>, public ObservableBase<PaintRouter>,
+                    public EnvironmentalBase<PaintRouter>, public RecordBase<PaintRouter>
 {
 public:
     WIRE_TYPE_IDENTITY(PaintRouter);
@@ -8619,7 +10405,7 @@ public:
     {
         m_panes.clear();
         m_budget = (passes == 0) ? 1u : passes;
-        this->addTag("active");
+        this->Establish();
         return true;
     }
 
@@ -8634,7 +10420,7 @@ public:
         if (root == 0 || input == 0) return;
         for (const Pane& p : m_panes)
             if (p.root == root && p.input == input) return;
-        m_panes.push_back(Pane{ root, input });
+        m_panes.push_back(Pane{ root, input, false, false });
     }
 
     void RemovePane(ETCS::RID root)
@@ -8663,6 +10449,70 @@ public:
  * Held for the walk, not merely resolved -- PickAt descends somebody else's tree
  * and the answer has to stay true for the whole descent (core/Entity.h).
  */
+    // What either stream edge delivers (Environmental). The panes it goes on to
+    // take it as part of this, so it is kept here and not again there.
+    bool Take(const InputEvent& ev)
+    {
+        const double t = paint_clock_ms();
+        const float since = m_last_take_ms > 0.0 ? static_cast<float>(t - m_last_take_ms) : 0.0f;
+        ETCS::Buffer b;
+        b.writeRaw(reinterpret_cast<const char*>(&ev), sizeof ev);
+        b.writeRaw(reinterpret_cast<const char*>(&since), sizeof since);
+        if (!this->Enter(b)) return false;
+        m_last_take_ms = t;
+        return true;
+    }
+
+    /*
+ * THE WINDOW'S SIZE IS AN INPUT like the pointer, and enters where the pointer
+ * does: what a press lands on depends on it, so the two have to go back in in
+ * the order they came. `view` says how large it is and `layout` places what is
+ * in it. The view wakes this once its size has settled (WakeOnResize), and one
+ * that can't is asked by whoever calls PollResize.
+ */
+    void FollowResize(ETCS::RID view, ETCS::RID layout)
+    {
+        m_view   = view;
+        m_layout = layout;
+        PaintNode source(view);
+        if (!source) { ETCS_LOG("PaintRouter", "FollowResize: nothing lives at RID:" << view); return; }
+        PaintPalette::set_node_rid(view, ".WakeOnResize", this->getRID());
+        PollResize();
+    }
+
+    void PollResize()
+    {
+        WindowSize now{ 0, 0 };
+        if (!paint_node_size(m_view, now) || now.width == 0 || now.height == 0) return;
+        if (now.width == m_size.width && now.height == m_size.height) return;
+        ETCS::Buffer b;
+        b.writeRaw(reinterpret_cast<const char*>(&now), sizeof now);
+        this->Enter(b);
+    }
+
+    bool EnterConcrete(const ETCS::Buffer& input)
+    {
+        InputEvent ev{};
+        float since = 0.0f;
+        static_assert(sizeof(WindowSize) != sizeof ev + sizeof since, "an input is told by its length");
+        if (input.written == sizeof m_size)
+        {
+            std::memcpy(&m_size, input.buf, sizeof m_size);
+            lay_out();
+            return true;
+        }
+        if (input.written != sizeof ev + sizeof since) return false;
+        std::memcpy(&ev, input.buf, sizeof ev);
+        std::memcpy(&since, input.buf + sizeof ev, sizeof since);
+        if (ev.action > INPUT_SCROLL) return false;
+        m_input_ms += since;
+        // Keys as keys -- see PaintRouter::RouteKey for what this used to do.
+        if      (ev.action == INPUT_DOWN)    RouteKey(ev.key, true);
+        else if (ev.action == INPUT_UP)      RouteKey(ev.key, false);
+        else                                 Route(ev);
+        return true;
+    }
+
     void Route(const InputEvent& ev)
     {
         PaintWork work;
@@ -8698,6 +10548,11 @@ public:
                          [](const std::pair<int32_t, size_t>& a,
                             const std::pair<int32_t, size_t>& b) { return a.first > b.first; });
 
+        // A platform that says the button is up has let go, and so has one that
+        // says it goes down again.
+        if (m_button >= 0 && (ev.action == INPUT_MOTION ? input_button_state(ev, static_cast<uint16_t>(m_button)) == 0
+                                                        : ev.action == INPUT_BUTTON_DOWN && ev.key == m_button)) let_go();
+
         /*
      * LEAVING IS AN EDGE, AND ONLY THE ROUTER CAN SEE IT.
      *
@@ -8709,12 +10564,14 @@ public:
      * So the transition is reported from here, where both halves are known: a
      * pane that contained the LAST position and does not contain this one is
      * told once, on the motion that crossed the boundary. Motion only -- a
-     * press does not move the pointer, so it cannot cross anything.
+     * press does not move the pointer, so it cannot cross anything. A pane that
+     * is held is left once it is let go.
      */
         if (ev.action == INPUT_MOTION)
         {
             for (Pane& pane : m_panes)
             {
+                if (pane.held) continue;
                 bool inside = false;
                 {
                     PaintNode root(pane.root);
@@ -8729,11 +10586,19 @@ public:
             }
         }
 
+        // A pane may go while it is held, as a popup does at its own press.
+        const bool held = positional && m_button >= 0
+            && std::any_of(m_panes.begin(), m_panes.end(), [](const Pane& p) { return p.held; });
+        const bool takes = ev.action == INPUT_BUTTON_DOWN && m_button < 0;
+        const bool lets  = ev.action == INPUT_BUTTON_UP && m_button == ev.key;
+        if (takes) m_button = ev.key;
+
         uint32_t left = m_budget;
         for (const auto& r : ranked)
         {
-            if (left == 0) break;
-            const Pane& pane = m_panes[r.second];
+            if (left == 0 || r.second >= m_panes.size()) break;
+            Pane& pane = m_panes[r.second];
+            if (held && !pane.held) continue;
 
             // Held for the containment test only, not for the pane's handling
             // of the event -- PaintInput::RouteEvent says why a hold must not
@@ -8741,7 +10606,7 @@ public:
             {
                 PaintNode root(pane.root);
                 if (!root) continue;
-                if (!paint_pane_contains(m_panes[r.second].root, at_x, at_y)) continue;
+                if (!held && !paint_pane_contains(pane.root, at_x, at_y)) continue;
             }
 
             ETCS::Entity* raw = paint_resolve_tag("PaintInput", pane.input);
@@ -8756,9 +10621,12 @@ public:
             // Not for a scroll: its x/y are a delta, and writing that in as the
             // routed cursor would move the point the next press routes against.
             if (positional) input->NoteRoutedCursor(ev.x, ev.y);
-            input->RouteEvent(ev);
+            if (takes) pane.held = true;
+            input->SetInputTime(m_input_ms);
+            input->RouteEvent(ev);      // it may open or close a pane
             --left;
         }
+        if (lets) let_go();
     }
 
     // A pointer without a device, for the page layer and for tests: the same
@@ -8767,6 +10635,7 @@ public:
     void ScriptPointer(int32_t x, int32_t y)
     {
         m_x = x; m_y = y;
+        m_input_ms += PAINT_SCRIPTED_STEP_MS;
         InputEvent ev{};
         ev.action = INPUT_MOTION;
         ev.x = static_cast<int16_t>(x);
@@ -8849,6 +10718,17 @@ public:
         Route(ev);
     }
 
+    // Where the pointer was, and which panes there are: a popup is one while it
+    // is open. ontology/Record.h.
+    void ValuesConcrete(ETCS::Values& v)
+    {
+        v("x", m_x)("y", m_y)("input_ms", m_input_ms)("button", m_button)
+         ("width", m_size.width)("height", m_size.height);
+        v.each("pane", m_panes, [](ETCS::Values& p, Pane& at)
+        { p.who("root", at.root).who("input", at.input)("inside", at.inside)("held", at.held); });
+        for (const Pane& p : m_panes) v.reaches(p.input);
+    }
+
     size_t paneCount() const { return m_panes.size(); }
 
     // The panes in the order events will be offered to them, so a configuration
@@ -8873,12 +10753,30 @@ public:
 
 private:
     // `inside` is the last answer to "did this pane contain the pointer", kept so
-    // the crossing can be spotted. See Route.
-    struct Pane { ETCS::RID root = 0; ETCS::RID input = 0; bool inside = false; };
+    // the crossing can be spotted; `held` is whether it took the press of the
+    // button that is down. See Route.
+    struct Pane { ETCS::RID root = 0; ETCS::RID input = 0; bool inside = false; bool held = false; };
+    void let_go() { m_button = -1; for (Pane& p : m_panes) p.held = false; }
+
+    // The sheet at the window's size. A popup that is open stays where all of it
+    // can be reached.
+    void lay_out()
+    {
+        PaintWork work;
+        PaintPalette::set_node_pair(m_layout, ".ResizeTo", static_cast<int32_t>(m_size.width), static_cast<int32_t>(m_size.height));
+        for (const Pane& p : m_panes) PaintPalette::keep_inside(p.root);
+    }
+
+    ETCS::RID  m_view   = 0;
+    ETCS::RID  m_layout = 0;
+    WindowSize m_size{ 0, 0 };       // the view's, as it last entered
     std::vector<Pane> m_panes;
     uint32_t m_budget = 1;
     int32_t  m_x = 0;
     int32_t  m_y = 0;
+    int32_t  m_button = -1;          // the one that is down, or none
+    double   m_input_ms     = 1.0;   // the inputs' own time, handed on with each to its pane
+    double   m_last_take_ms = 0.0;   // the clock at the last one taken
 };
 
 
@@ -8920,6 +10818,14 @@ DEFINE_WORK_FUNC(PaintTool, SetShape)
     (void)ctx;
     std::string name; data >> name;
     self.SetShape(name);
+}
+
+// SetTip <round|stylus|erase> -- the nib every mark is made with.
+DEFINE_WORK_FUNC(PaintTool, SetTip)
+{
+    (void)ctx;
+    std::string name; data >> name;
+    self.SetTip(name);
 }
 
 DEFINE_WORK_FUNC(PaintTool, SetMode)
@@ -8995,14 +10901,14 @@ DEFINE_WORK_FUNC_TYPED(PaintLayer, Create, (uint32_t, w), (uint32_t, h))
 DEFINE_WORK_FUNC_TYPED(PaintLayer, Clear, (float, r), (float, g), (float, b), (float, a))
 {
     (void)ctx;
-    self.Clear(r, g, b, a);
+    if (!self.Crosses("Clear", r, g, b, a)) self.Clear(r, g, b, a);
 }
 
 DEFINE_WORK_FUNC_TYPED(PaintLayer, DrawPixel,
     (int32_t, x), (int32_t, y), (float, r), (float, g), (float, b), (float, a))
 {
     (void)ctx;
-    self.DrawPixel(x, y, r, g, b, a);
+    if (!self.Crosses("DrawPixel", x, y, r, g, b, a)) self.DrawPixel(x, y, r, g, b, a);
 }
 
 DEFINE_WORK_FUNC_TYPED(PaintLayer, DrawLine,
@@ -9010,7 +10916,7 @@ DEFINE_WORK_FUNC_TYPED(PaintLayer, DrawLine,
     (float, r), (float, g), (float, b), (float, a))
 {
     (void)ctx;
-    self.DrawLine(x0, y0, x1, y1, r, g, b, a);
+    if (!self.Crosses("DrawLine", x0, y0, x1, y1, r, g, b, a)) self.DrawLine(x0, y0, x1, y1, r, g, b, a);
 }
 
 /*
@@ -9021,7 +10927,7 @@ DEFINE_WORK_FUNC_TYPED(PaintLayer, DrawLine,
 DEFINE_WORK_FUNC_TYPED(PaintLayer, SetOrder, (int32_t, order))
 {
     (void)ctx;
-    self.SetOrder(order);
+    if (!self.Crosses("SetOrder", order)) self.SetOrder(order);
 }
 
 // SetName <text...> -- the rest of the line, so a layer may be called "Line art"
@@ -9029,13 +10935,14 @@ DEFINE_WORK_FUNC_TYPED(PaintLayer, SetOrder, (int32_t, order))
 DEFINE_WORK_FUNC(PaintLayer, SetName)
 {
     (void)ctx;
-    self.SetName(data.restAsString());
+    const std::string name = data.restAsString();
+    if (!self.Crosses("SetName", name)) self.SetName(name);
 }
 
 DEFINE_WORK_FUNC_TYPED(PaintLayer, SetVisible, (int32_t, visible))
 {
     (void)ctx;
-    self.SetVisible(visible != 0);
+    if (!self.Crosses("SetVisible", visible)) self.SetVisible(visible != 0);
 }
 
 DEFINE_WORK_FUNC(PaintLayer, ToggleVisible)
@@ -9047,7 +10954,7 @@ DEFINE_WORK_FUNC(PaintLayer, ToggleVisible)
 DEFINE_WORK_FUNC_TYPED(PaintLayer, SetOpacity, (float, opacity))
 {
     (void)ctx;
-    self.SetOpacity(opacity);
+    if (!self.Crosses("SetOpacity", opacity)) self.SetOpacity(opacity);
 }
 
 DEFINE_WORK_FUNC(PaintLayer, Report)
@@ -9100,6 +11007,27 @@ DEFINE_WORK_FUNC(PaintDocument, SetTextBoxText)
     data >> rest;
     if (!self.SetTextBoxText(id, rest.toString()))
         ETCS_LOG("PaintDocument", "no text box " << id << " to set text on.");
+}
+
+// SetTextBoxSize <id> <px>, StepTextBoxSize <id> <+1 | -1>, SetTextBoxColor <id> <r>
+// <g> <b> -- how a box's words look. 0 is the one that is being typed into, here
+// and in RemoveTextBox.
+DEFINE_WORK_FUNC_TYPED(PaintDocument, SetTextBoxSize, (uint32_t, id), (uint32_t, size))
+{
+    (void)ctx;
+    self.SetTextBoxSize(id, size);
+}
+
+DEFINE_WORK_FUNC_TYPED(PaintDocument, StepTextBoxSize, (uint32_t, id), (int32_t, by))
+{
+    (void)ctx;
+    self.StepTextBoxSize(id, by);
+}
+
+DEFINE_WORK_FUNC_TYPED(PaintDocument, SetTextBoxColor, (uint32_t, id), (float, r), (float, g), (float, b))
+{
+    (void)ctx;
+    self.SetTextBoxColor(id, r, g, b);
 }
 
 DEFINE_WORK_FUNC_TYPED(PaintDocument, RemoveTextBox, (uint32_t, id))
@@ -9237,9 +11165,8 @@ DEFINE_WORK_FUNC_TYPED(PaintDocument, RenderToSurface,
 // ImportImage <path> / ExportImage <path> / ExportLayer <path> -- the rest of
 // the line, as SetName takes it, because a path has dots and may have spaces;
 // a quoted one is unquoted, since a script that quoted it meant the inside.
-// The same three lines from the terminal on either substrate and from the
-// page's two buttons (index.html), which write and read the browser's own
-// filesystem and call these -- see the PAM note above PaintImage.
+// The same three lines from the terminal on either substrate -- see the PAM note
+// above PaintImage.
 static inline std::string paint_path_arg(ETCS::Buffer& data)
 {
     std::string s = data.restAsString();
@@ -9336,6 +11263,13 @@ DEFINE_WORK_FUNC_TYPED(PaintDocument, RemoveLayer, (ETCS::RID, layer))
 {
     (void)ctx;
     self.RemoveLayer(layer);
+}
+
+// MergeLayer <layer_rid> <1 into the one above | 0 into the one below>
+DEFINE_WORK_FUNC_TYPED(PaintDocument, MergeLayer, (ETCS::RID, layer), (int32_t, up))
+{
+    (void)ctx;
+    self.MergeLayer(layer, up != 0);
 }
 
 /*
@@ -9595,18 +11529,11 @@ DEFINE_WORK_FUNC_TYPED(PaintRepeat, BindPalette, (ETCS::RID, palette))
     self.BindPalette(palette);
 }
 
-// <surface>.ProduceFrames -> <repeat>.ConsumeFrames, wired in the script. The
-// ticks carry nothing this reads: each one is "a frame went by".
-DEFINE_STREAM_FUNC_CONSUME(PaintRepeat, ConsumeFrames)
+// Frame <ms> -- said by the surface before each frame (<surface>.BeforeFrame).
+DEFINE_WORK_FUNC_TYPED(PaintRepeat, Frame, (float, ms))
 {
-    (void)data;
-    while (stream.isOpen())
-    {
-        if (ctx.isInterrupted() || ctx.isTerminated()) break;
-        ETCS::Buffer slot;
-        if (!stream.readRaw(slot)) break;
-        self.Tick();
-    }
+    (void)ctx;
+    self.Frame(ms);
 }
 
 DEFINE_WORK_FUNC(PaintFeed, Delete)
@@ -9621,7 +11548,7 @@ DEFINE_WORK_FUNC(PaintFeed, Delete)
 //
 // ProducePixels [once] -- with "once" in the config the edge sends everything as
 // it stands, and closes instead of idling.
-DEFINE_STREAM_FUNC_PRODUCE(PaintFeed, ProducePixels)
+DEFINE_STREAM_FUNC_PRODUCE(PaintFeed, ProducePixels, PIC1)
 {
     (void)self;
     const bool once = (data.restAsString() == "once");
@@ -9672,11 +11599,13 @@ DEFINE_WORK_FUNC_TYPED(PaintPages, Create, (ETCS::RID, document))
     self.Create(document);
 }
 
-// BindSurface <rid> -- the surface repainted when a page is loaded.
-DEFINE_WORK_FUNC_TYPED(PaintPages, BindSurface, (ETCS::RID, surface))
+// Rename <id> <name>
+DEFINE_WORK_FUNC(PaintPages, Rename)
 {
     (void)ctx;
-    self.BindSurface(surface);
+    int64_t id = 0;
+    data >> id;
+    self.Rename(id, data.restAsString());
 }
 
 DEFINE_WORK_FUNC(PaintPages, Save)
@@ -9769,6 +11698,26 @@ DEFINE_WORK_FUNC_TYPED(PaintPalette, SetShapeReadout, (ETCS::RID, label))
 {
     (void)ctx;
     self.SetShapeReadout(label);
+}
+
+DEFINE_WORK_FUNC_TYPED(PaintPalette, SetTipReadout, (ETCS::RID, label))
+{
+    (void)ctx;
+    self.SetTipReadout(label);
+}
+
+// BindHint <label> -- where hints show; AddHint <node> <sentence...>.
+DEFINE_WORK_FUNC_TYPED(PaintPalette, BindHint, (ETCS::RID, label))
+{
+    (void)ctx;
+    self.BindHint(label);
+}
+DEFINE_WORK_FUNC(PaintPalette, AddHint)
+{
+    (void)ctx;
+    ETCS::RID entry = 0;
+    data >> entry;
+    self.AddHint(entry, data.restAsString());
 }
 
 DEFINE_WORK_FUNC_TYPED(PaintPalette, SetModeReadout, (ETCS::RID, label))
@@ -9927,6 +11876,29 @@ DEFINE_WORK_FUNC_TYPED(PaintLayerPanel, AddRow,
     self.AddRow(bg, eye, thumb, label, del);
 }
 
+// BindFold <node> <mark> -- pressing either folds the window to its title bar.
+DEFINE_WORK_FUNC_TYPED(PaintLayerPanel, BindFold, (ETCS::RID, node), (ETCS::RID, mark))
+{
+    (void)ctx;
+    self.BindFold(node, mark);
+}
+
+// BindGhost <ghost> <thumb> <label> <line> -- what a carried row looks like, and
+// the line where it would land.
+DEFINE_WORK_FUNC_TYPED(PaintLayerPanel, BindGhost, (ETCS::RID, ghost), (ETCS::RID, thumb), (ETCS::RID, label), (ETCS::RID, line))
+{
+    (void)ctx;
+    self.BindGhost(ghost, thumb, label, line);
+}
+
+// RowNode <iris|pupil|up|down> <node> -- the rest of the last row: its eye's
+// (paint_eye.etcs), and the arrows that merge it.
+DEFINE_WORK_FUNC_TYPED(PaintLayerPanel, RowNode, (std::string, what), (ETCS::RID, node))
+{
+    (void)ctx;
+    self.RowNode(what, node);
+}
+
 // BindAdd <node> -- pressing it adds a layer above the active one
 // (PaintDocument::NewLayer).
 DEFINE_WORK_FUNC_TYPED(PaintLayerPanel, BindAdd, (ETCS::RID, node))
@@ -9960,6 +11932,13 @@ DEFINE_WORK_FUNC_TYPED(PaintLayerPanel, SetEyeColors,
 {
     (void)ctx;
     self.SetEyeColors(vr, vg, vb, hr, hg, hb);
+}
+
+DEFINE_WORK_FUNC_TYPED(PaintLayerPanel, SetIrisColors,
+    (float, vr), (float, vg), (float, vb), (float, hr), (float, hg), (float, hb))
+{
+    (void)ctx;
+    self.SetIrisColors(vr, vg, vb, hr, hg, hb);
 }
 
 DEFINE_WORK_FUNC_TYPED(PaintLayerPanel, SetRowColors,
@@ -10050,6 +12029,56 @@ DEFINE_WORK_FUNC(PaintLayerPanel, Delete)
     self.Delete();
 }
 
+// ── PaintPagePanel ───────────────────────────────────────────────────────
+
+// Create <the node the rows are in>
+DEFINE_WORK_FUNC_TYPED(PaintPagePanel, Create, (ETCS::RID, window))
+{
+    (void)ctx;
+    self.Create(window);
+}
+
+// AddRow <background> <picture> <name> <x>, from the top down.
+DEFINE_WORK_FUNC_TYPED(PaintPagePanel, AddRow, (ETCS::RID, bg), (ETCS::RID, thumb), (ETCS::RID, label), (ETCS::RID, del))
+{
+    (void)ctx;
+    self.AddRow(bg, thumb, label, del);
+}
+
+DEFINE_WORK_FUNC_TYPED(PaintPagePanel, BindPages, (ETCS::RID, pages))
+{
+    (void)ctx;
+    self.BindPages(pages);
+}
+
+// Scroll <n> -- rows, towards older pages.
+DEFINE_WORK_FUNC_TYPED(PaintPagePanel, Scroll, (int32_t, by))
+{
+    (void)ctx;
+    self.Scroll(by);
+}
+
+DEFINE_WORK_FUNC(PaintPagePanel, Delete)
+{
+    (void)ctx; (void)data;
+    self.Delete();
+}
+
+// ── PaintTextBar ─────────────────────────────────────────────────────────
+
+// Create <document> <surface> <pane> <the label that says the size>
+DEFINE_WORK_FUNC_TYPED(PaintTextBar, Create, (ETCS::RID, document), (ETCS::RID, surface), (ETCS::RID, pane), (ETCS::RID, size_label))
+{
+    (void)ctx;
+    self.Create(document, surface, pane, size_label);
+}
+
+DEFINE_WORK_FUNC(PaintTextBar, Delete)
+{
+    (void)ctx; (void)data;
+    self.Delete();
+}
+
 // ── PaintColorWheel ──────────────────────────────────────────────────────
 //
 // Geometry and bindings are the script's; the pick and the replacement are this
@@ -10111,12 +12140,6 @@ DEFINE_WORK_FUNC_TYPED(PaintColorWheel, OpenAt,
     self.OpenAt(x, y, slot);
 }
 
-DEFINE_WORK_FUNC_TYPED(PaintColorWheel, BindSurface, (ETCS::RID, surface))
-{
-    (void)ctx;
-    self.BindSurface(surface);
-}
-
 DEFINE_WORK_FUNC_TYPED(PaintColorWheel, SetTargetSlot, (ETCS::RID, slot))
 {
     (void)ctx;
@@ -10170,12 +12193,6 @@ DEFINE_WORK_FUNC_TYPED(PaintCanvasMenu, Create, (ETCS::RID, document))
 {
     (void)ctx;
     self.Create(document);
-}
-
-DEFINE_WORK_FUNC_TYPED(PaintCanvasMenu, BindSurface, (ETCS::RID, surface))
-{
-    (void)ctx;
-    self.BindSurface(surface);
 }
 
 // StepWidth <delta> / StepHeight <delta> -- in pixels, clamped to 64..8192.
@@ -10245,9 +12262,7 @@ DEFINE_WORK_FUNC(PaintCanvasMenu, Load)
 // BindImportPrompt <palette> <pane> <input> <caption> -- the popup that asks
 // what an arriving file is for; OfferImport <path> asks it. See
 // PaintCanvasMenu::OfferImport.
-// BindPages <pages> -- the pages the menu lists and `new` adds to; BindPageRow
-// <index> <node> <label> -- one listed page; LoadPage <index> -- go to it.
-// See PaintCanvasMenu's pages note.
+// BindPages <pages> -- the pages `new` adds to.
 // BindAnchorArrow <index> <label> -- the arrow drawn on that cell, pointing
 // away from whichever cell is chosen (PaintCanvasMenu::BindAnchorArrow).
 DEFINE_WORK_FUNC_TYPED(PaintCanvasMenu, BindAnchorArrow,
@@ -10261,25 +12276,6 @@ DEFINE_WORK_FUNC_TYPED(PaintCanvasMenu, BindPages, (ETCS::RID, pages))
 {
     (void)ctx;
     self.BindPages(pages);
-}
-
-DEFINE_WORK_FUNC_TYPED(PaintCanvasMenu, BindPageRow,
-    (int32_t, index), (ETCS::RID, node), (ETCS::RID, label))
-{
-    (void)ctx;
-    self.BindPageRow(index, node, label);
-}
-
-DEFINE_WORK_FUNC_TYPED(PaintCanvasMenu, LoadPage, (int32_t, index))
-{
-    (void)ctx;
-    self.LoadPage(index);
-}
-
-DEFINE_WORK_FUNC(PaintCanvasMenu, RefreshPages)
-{
-    (void)ctx; (void)data;
-    self.RefreshPages();
 }
 
 // BindTool <tool> -- what an import leaves selected (PaintCanvasMenu::BindTool).
@@ -10375,6 +12371,13 @@ DEFINE_WORK_FUNC_TYPED(PaintRouter, Key, (int32_t, key))
     self.RouteKey(static_cast<uint16_t>(key), true);
 }
 
+// ReleaseKey <key> -- it is up again. Only the modifiers have a use for it.
+DEFINE_WORK_FUNC_TYPED(PaintRouter, ReleaseKey, (int32_t, key))
+{
+    (void)ctx;
+    self.RouteKey(static_cast<uint16_t>(key), false);
+}
+
 DEFINE_WORK_FUNC_TYPED(PaintRouter, Pointer, (int32_t, x), (int32_t, y))
 {
     (void)ctx;
@@ -10408,6 +12411,21 @@ DEFINE_WORK_FUNC_TYPED(PaintRouter, ReleaseButton, (uint32_t, button))
     self.ScriptReleaseButton(static_cast<uint16_t>(button));
 }
 
+// FollowResize <view> <layout> -- the view's size is laid out from now on: what it
+// is now, and each time it has settled on another.
+DEFINE_WORK_FUNC_TYPED(PaintRouter, FollowResize, (ETCS::RID, view), (ETCS::RID, layout))
+{
+    (void)ctx;
+    self.FollowResize(view, layout);
+}
+
+// PollResize -- what the view calls when its size has settled.
+DEFINE_WORK_FUNC(PaintRouter, PollResize)
+{
+    (void)ctx; (void)data;
+    self.PollResize();
+}
+
 DEFINE_WORK_FUNC(PaintRouter, Report)
 {
     (void)ctx; (void)data;
@@ -10429,7 +12447,7 @@ DEFINE_WORK_FUNC(PaintRouter, Delete)
  * before it interprets, so a session grows a second pane by adding a pane here
  * rather than by binding a second consumer to the same producer and hoping.
  */
-DEFINE_STREAM_FUNC_CONSUME(PaintRouter, ConsumePointer)
+DEFINE_STREAM_FUNC_CONSUME(PaintRouter, ConsumePointer, InputEvent)
 {
     (void)data;
 
@@ -10445,9 +12463,7 @@ DEFINE_STREAM_FUNC_CONSUME(PaintRouter, ConsumePointer)
 
         InputEvent ev{};
         slot.readRaw(&ev, sizeof(InputEvent));
-        if (ev.action != INPUT_MOTION && ev.action != INPUT_SCROLL
-            && ev.action != INPUT_BUTTON_DOWN && ev.action != INPUT_BUTTON_UP) continue;
-        self.Route(ev);
+        self.Take(ev);
     }
 
     ETCS_LOG("PaintRouter::ConsumePointer", "routed pointer edge closed.");
@@ -10458,7 +12474,7 @@ DEFINE_STREAM_FUNC_CONSUME(PaintRouter, ConsumePointer)
  * of its own (PaintSeam.h), so the walk uses the last routed position
  * -- the same rule PaintInput::ScriptPress follows, for the same reason.
  */
-DEFINE_STREAM_FUNC_CONSUME(PaintRouter, ConsumeInput)
+DEFINE_STREAM_FUNC_CONSUME(PaintRouter, ConsumeInput, InputEvent)
 {
     (void)data;
 
@@ -10473,9 +12489,7 @@ DEFINE_STREAM_FUNC_CONSUME(PaintRouter, ConsumeInput)
 
         InputEvent ev{};
         slot.readRaw(&ev, sizeof(InputEvent));
-        // Keys as keys -- see PaintRouter::RouteKey for what this used to do.
-        if (ev.action == INPUT_DOWN)      self.RouteKey(ev.key, true);
-        else if (ev.action == INPUT_UP)   self.RouteKey(ev.key, false);
+        self.Take(ev);
     }
 
     ETCS_LOG("PaintRouter::ConsumeInput", "routed key edge closed.");
@@ -10534,6 +12548,12 @@ DEFINE_WORK_FUNC_TYPED(PaintInput, SetWheelPane, (int32_t, is_wheel))
     self.SetWheelPane(is_wheel != 0);
 }
 
+DEFINE_WORK_FUNC_TYPED(PaintInput, BindPageList, (ETCS::RID, list))
+{
+    (void)ctx;
+    self.BindPageList(list);
+}
+
 DEFINE_WORK_FUNC(PaintInput, BindPanel)
 {
     (void)ctx;
@@ -10550,7 +12570,7 @@ DEFINE_WORK_FUNC(PaintInput, BindPalette)
     self.BindPalette(palette);
 }
 
-DEFINE_STREAM_FUNC_CONSUME(PaintInput, ConsumeRouted)
+DEFINE_STREAM_FUNC_CONSUME(PaintInput, ConsumeRouted, InputEvent)
 {
     (void)data;
 
@@ -10566,24 +12586,13 @@ DEFINE_STREAM_FUNC_CONSUME(PaintInput, ConsumeRouted)
 
         InputEvent ev{};
         slot.readRaw(&ev, sizeof(InputEvent));
-        if (ev.action == INPUT_MOTION) continue;
-        /*
-     * A KEY EVENT CARRIES NO POSITION (PaintSeam.h: x/y are
-     * meaningful for INPUT_MOTION only), so routing one on its own
-     * coordinates would pick whatever sits at the origin. The last position
-     * the pointer channel delivered is where the press happened, which is
-     * the same assumption the unrouted path already makes and the same one
-     * absolute positions make safe.
-     */
-        ev.x = static_cast<int16_t>(self.RoutedCursorX());
-        ev.y = static_cast<int16_t>(self.RoutedCursorY());
-        self.RouteEvent(ev);
+        self.Take(ev, PaintEdge::RoutedKeys);
     }
 
     ETCS_LOG("PaintInput::ConsumeRouted", "press edge closed.");
 }
 
-DEFINE_STREAM_FUNC_CONSUME(PaintInput, ConsumeRoutedPointer)
+DEFINE_STREAM_FUNC_CONSUME(PaintInput, ConsumeRoutedPointer, InputEvent)
 {
     (void)data;
 
@@ -10599,19 +12608,13 @@ DEFINE_STREAM_FUNC_CONSUME(PaintInput, ConsumeRoutedPointer)
 
         InputEvent ev{};
         slot.readRaw(&ev, sizeof(InputEvent));
-        // Buttons ride this ring too, and carry their own position -- so this
-        // edge is where a click becomes a stroke, not just where the brush
-        // follows the cursor.
-        if (ev.action != INPUT_MOTION
-            && ev.action != INPUT_BUTTON_DOWN && ev.action != INPUT_BUTTON_UP) continue;
-        self.NoteRoutedCursor(ev.x, ev.y);
-        self.RouteEvent(ev);
+        self.Take(ev, PaintEdge::RoutedPointer);
     }
 
     ETCS_LOG("PaintInput::ConsumeRoutedPointer", "pointer edge closed.");
 }
 
-DEFINE_STREAM_FUNC_CONSUME(PaintInput, ConsumeInput)
+DEFINE_STREAM_FUNC_CONSUME(PaintInput, ConsumeInput, InputEvent)
 {
     (void)data;
 
@@ -10626,8 +12629,7 @@ DEFINE_STREAM_FUNC_CONSUME(PaintInput, ConsumeInput)
 
         InputEvent ev{};
         slot.readRaw(&ev, sizeof(InputEvent));
-        if (ev.action == INPUT_MOTION) continue;
-        self.HandleEvent(ev);
+        self.Take(ev, PaintEdge::Keys);
     }
 
     ETCS_LOG("PaintInput::ConsumeInput", "key edge closed.");
@@ -10644,7 +12646,7 @@ DEFINE_STREAM_FUNC_CONSUME(PaintInput, ConsumeInput)
  * at pointer rates is invisible; what it buys is that a keystroke never queues
  * behind a burst of motion.
  */
-DEFINE_STREAM_FUNC_CONSUME(PaintInput, ConsumePointer)
+DEFINE_STREAM_FUNC_CONSUME(PaintInput, ConsumePointer, InputEvent)
 {
     (void)data;
 
@@ -10659,11 +12661,7 @@ DEFINE_STREAM_FUNC_CONSUME(PaintInput, ConsumePointer)
 
         InputEvent ev{};
         slot.readRaw(&ev, sizeof(InputEvent));
-        // Buttons share this channel and carry their own position, so an
-        // unrouted session gets click-and-drag for free.
-        if (ev.action != INPUT_MOTION
-            && ev.action != INPUT_BUTTON_DOWN && ev.action != INPUT_BUTTON_UP) continue;
-        self.HandleEvent(ev);
+        self.Take(ev, PaintEdge::Pointer);
     }
 
     ETCS_LOG("PaintInput::ConsumePointer", "pointer edge closed.");
@@ -10721,5 +12719,131 @@ DEFINE_WORK_FUNC(PaintInput, Delete)
     (void)ctx; (void)data;
     self.Delete();
 }
+
+// ── a shared page (PaintShare.h) ─────────────────────────────────────────────
+
+DEFINE_WORK_FUNC_TYPED(PaintShare, Create, (ETCS::RID, input)) { (void)ctx; self.Create(input); }
+// Host <name> -- this page, for whoever comes, once Begin is said (paint_host.etcs).
+DEFINE_WORK_FUNC(PaintShare, Host)
+{
+    (void)ctx;
+    std::string name;
+    data >> name;
+    data.reset(); data.writeString(self.Host(name) ? "ok" : "refused");
+}
+// Join <name> <host> -- the host's page, as <name>, once Begin is said (paint_join.etcs).
+DEFINE_WORK_FUNC(PaintShare, Join)
+{
+    (void)ctx;
+    std::string name, owner;
+    data >> name >> owner;
+    data.reset(); data.writeString(self.Join(name, owner) ? "ok" : "refused");
+}
+DEFINE_WORK_FUNC(PaintShare, Begin)    { (void)ctx; data.reset(); data.writeString(self.Begin() ? "ok" : "refused"); }
+DEFINE_WORK_FUNC(PaintShare, Leave)    { (void)ctx; (void)data; self.Leave(); }
+// Here -- who is at the page, one a line.
+DEFINE_WORK_FUNC(PaintShare, Here)     { (void)ctx; data.reset(); data.writeString(self.Here().c_str()); }
+// Stands -- "<acts so far> <the page as a number>": the same two on every copy.
+DEFINE_WORK_FUNC(PaintShare, Stands) { (void)ctx; data.reset(); data.writeString(self.Stands().c_str()); }
+DEFINE_WORK_FUNC(PaintShare, Delete)   { (void)ctx; (void)data; self.Delete(); }
+
+// One line of a page's stream, a Buffer to a slot, what it names before it.
+template <class Stream>
+inline bool paint_say(Stream& stream, const PaintShare::Line& line)
+{
+    ETCS::Buffer slot;
+    if (line.what.bytes)
+        for (size_t at = 0; at < line.what.size(); at += ETCS::Buffer::bufsize - 1)
+        {
+            slot.reset();
+            slot.writeRaw("c", 1);
+            slot.writeRaw(line.what.bytes->data() + at, std::min(ETCS::Buffer::bufsize - 1, line.what.size() - at));
+            if (!stream.writeRaw(slot)) return false;
+        }
+    slot.reset();
+    slot.writeRaw(line.words.data(), line.words.size());
+    return stream.writeRaw(slot);
+}
+template <class Stream>
+inline bool paint_hear(Stream& stream, PaintShare::Line& line)
+{
+    static constexpr size_t MOST = 256u << 20;   // no picture is more than that
+    std::vector<char> what;
+    ETCS::Buffer      slot;
+    while (stream.readRaw(slot))
+    {
+        const bool more = slot.written && slot.buf[0] == 'c';
+        if (!more)
+        {
+            line.words.assign(slot.buf, slot.written);
+            line.what = what.empty() ? ETCS::Content() : ETCS::Content(std::move(what));
+            return true;
+        }
+        if (what.size() + slot.written > MOST) return false;
+        what.insert(what.end(), slot.buf + 1, slot.buf + slot.written);
+    }
+    return false;
+}
+inline bool paint_told(const ETCS::SignalContext& ctx) { return ctx.isInterrupted() || ctx.isTerminated(); }
+
+// host.Inputs() -> share.Follow() -- the host's page as it stands, and every act on it from there.
+DEFINE_STREAM_FUNC_PRODUCE(PaintShare, Inputs, PaintAct)
+{
+    (void)data;
+    const uint64_t gen = self.Generation();
+    PaintShare::Reader reader;
+    std::vector<PaintShare::Line> lines;
+    bool heard = true;
+    while (heard && stream.isOpen() && !paint_told(ctx))
+    {
+        const uint32_t seen = ETCS::Crossings().load(std::memory_order_acquire);
+        lines.clear();
+        if (!self.Says(gen, reader, lines)) { paint_say(stream, { "end", {} }); return; }
+        if (lines.empty()) { ETCS::WaitCrossing(seen); continue; }
+        for (const PaintShare::Line& l : lines) if (!(heard = paint_say(stream, l))) break;
+    }
+    self.Unread(reader);
+}
+// host.Inputs() -> share.Follow() -- this copy of the host's page.
+DEFINE_STREAM_FUNC_CONSUME(PaintShare, Follow, PaintAct)
+{
+    (void)data;
+    const uint64_t gen = self.Generation();
+    bool over = false;
+    PaintShare::Line line;
+    while (!paint_told(ctx) && paint_hear(stream, line))
+        if ((over = line.words == "end") || !self.Hear(gen, line.words, line.what)) break;
+    self.Lost(gen, over);
+}
+// share.Emit() -> host.Take() -- what a guest does, for the host to give its place.
+DEFINE_STREAM_FUNC_PRODUCE(PaintShare, Emit, PaintAct)
+{
+    (void)data;
+    const uint64_t gen = self.Generation();
+    PaintShare::Line line;
+    bool first = true;
+    while (stream.isOpen() && !paint_told(ctx))
+    {
+        const uint32_t seen = ETCS::Crossings().load(std::memory_order_acquire);
+        if (!self.Next(gen, line)) return;
+        if (line.words.empty()) { ETCS::WaitCrossing(seen); continue; }
+        line.words = (std::exchange(first, false) ? "j " : "w ") + line.words;
+        if (!paint_say(stream, line)) return;
+    }
+}
+// share.Emit() -> host.Take() -- a guest's seat: from its first words until its stream ends.
+DEFINE_STREAM_FUNC_CONSUME(PaintShare, Take, PaintAct)
+{
+    (void)data;
+    const uint64_t gen = self.Generation();
+    PaintShare::Line line;
+    if (!paint_hear(stream, line) || line.words.compare(0, 2, "j ") != 0) return;
+    const std::string seat = self.Sit(gen, line.words.substr(2));
+    if (seat.empty()) return;
+    while (!paint_told(ctx) && paint_hear(stream, line))
+        if (line.words.compare(0, 2, "w ") != 0 || !self.Heard(gen, seat, line.words.substr(2), line.what)) break;
+    self.Rise(gen, seat);
+}
+DEFINE_WORK_FUNC(PaintSeat, Delete) { (void)ctx; (void)data; self.Delete(); }
 
 #endif // PAINTPROVIDER_H__

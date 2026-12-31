@@ -1,0 +1,60 @@
+#!/usr/bin/env etcs
+#IMPORT ACE_ROOT/modules
+
+# GOLF, IN A WINDOW: a match of your own on every course, practising alone.
+#
+#     ./bin/etcs modules/GolfProvider/scripts/golf.etcs
+#
+# The same courses and the same match the page runs (www/golf.etcs); what
+# differs is the window, which runs its own loop. To play with another runtime,
+# host with golf_host.etcs or join with golf_join.etcs from a terminal here.
+
+spawn RenderProvider::Instance gpu
+gpu.Create()
+spawn WindowProvider::Window main
+main.Create(1024, 768, 'ETCS golf')
+main.spawn(RenderProvider::Surface view)
+view.Create(@gpu)
+
+spawn RenderProvider::CompositeDrawable2D stage
+stage.Create(1024, 768)
+stage.SetPosition(0, 0)
+stage.SetBackground(0.04, 0.05, 0.08, 1.0)
+spawn RenderProvider::Camera3D eye
+eye.Create(1024, 768)
+eye.SetBackground(0.45, 0.62, 0.85, 1.0)
+
+spawn RenderProvider::Scene3D world
+world.Create(1.0, 1.0, 1.0)
+world.SetVisible(0)
+eye.SetScene(@world)
+
+stage.spawn(RenderProvider::CompositeDrawable2D screen)
+screen.Create(1024, 768)
+screen.SetPosition(0, 0)
+screen.SetOrder(1)
+screen.SetSubject(@eye)
+
+# The match, named here so the terminal can reach it (game.Scores(),
+# game.Status()); the world builds the pools and the courses and hands them over.
+spawn GolfProvider::GolfMatch game
+game.Create()
+run GolfProvider/scripts/golf_world.etcs anchor=world game=game
+# The stage and the screen in it fill the window as it is dragged.
+spawn LayoutProvider::Layout hud
+hud.Create(1024, 768)
+hud.AddBox(@stage, 0, 1, 0.0, 1, 0.0)
+hud.AddBox(@screen, @stage, 1, 0.0, 1, 0.0)
+run GolfProvider/scripts/golf_play.etcs game=game world=world eye=eye screen=screen view=view hud=hud
+hud.Solve()
+hud.FollowResize(@main)
+game.Practice(golfer)
+
+view.Clear(0.02, 0.02, 0.03, 1.0)
+view.Compose(@stage)
+# First, so the window is run by the thread that made it.
+detach GolfProvider/scripts/golf_window.etcs main=main gpu=gpu view=view
+detach RenderProvider/scripts/render_frames.etcs view=view
+detach GolfProvider/scripts/golf_frames.etcs view=view game=game
+detach GolfProvider/scripts/golf_pointer.etcs window=main game=game
+detach GolfProvider/scripts/golf_keys.etcs window=main game=game

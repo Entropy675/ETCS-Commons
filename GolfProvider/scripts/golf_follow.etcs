@@ -1,0 +1,8 @@
+#!/usr/bin/env etcs
+#IMPORT ACE_ROOT/modules
+
+# A GUEST'S COPY OF THE HOST'S MATCH, from what entered it.
+#   detach GolfProvider/scripts/golf_follow.etcs far=<the host's match> game=<GolfMatch>
+requires far
+requires game [GolfMatch]
+far.Inputs() -> game.Follow()

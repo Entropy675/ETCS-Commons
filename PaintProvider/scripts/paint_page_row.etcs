@@ -1,0 +1,50 @@
+#!/usr/bin/env etcs
+#IMPORT ACE_ROOT/modules
+
+# One row of the list of pages, 184 by 26.
+#
+#     run paint_page_row.etcs row=<CompositeDrawable2D> list=<PaintPagePanel> palette=<PaintPalette>
+#
+# [picture][name and size ......][x], in the row's own space, as a layer's row is
+# (paint_layer_row.etcs). Run from the top of the list down.
+
+requires row  [Drawable]
+requires list [PaintPagePanel]
+requires palette [PaintPalette]
+
+row.spawn(RenderProvider::PolygonDrawable2D bg)
+bg.Create()
+bg.AddPoint(0, 0)
+bg.AddPoint(184, 0)
+bg.AddPoint(184, 26)
+bg.AddPoint(0, 26)
+bg.SetFill(0.13, 0.13, 0.16, 1.0)
+bg.SetOrder(1)
+
+row.spawn(RenderProvider::CompositeDrawable2D thumb)
+thumb.Create(32, 24)
+thumb.SetPosition(2, 1)
+thumb.SetOrder(2)
+thumb.SetRetain(1)
+
+row.spawn(RenderProvider::TextLabel name)
+name.Create()
+name.SetPosition(40, 9)
+name.SetSize(1)
+name.SetColor(0.90, 0.90, 0.88, 1.0)
+name.SetText(-)
+name.SetOrder(2)
+
+row.spawn(RenderProvider::PolygonDrawable2D del)
+del.Create()
+del.AddPoint(164, 5)
+del.AddPoint(180, 5)
+del.AddPoint(180, 21)
+del.AddPoint(164, 21)
+del.SetFill(0.75, 0.28, 0.30, 1.0)
+del.SetOrder(2)
+
+list.AddRow(@bg, @thumb, @name, @del)
+palette.AddHint(@thumb, This page. The one on screen is put away first.)
+palette.AddHint(@name, This page. The name of the one on screen opens for typing.)
+palette.AddHint(@del, Takes the page out of the list, for good.)

@@ -166,7 +166,7 @@ zoom_label.SetOrder(5)
 
 input.BindPalette(@zoombar)
 
-# Three steps out from 400%: 320, 256, 205 (rounded). Each is a press on the
+# Two steps out from 400%: 320, 256. Each is a press on the
 # same node, which is what a repeated click on a widget is.
 router.Pointer(18, 280)
 router.Press()

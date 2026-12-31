@@ -3,7 +3,7 @@
 
 # A LAYER WINDOW, and like the toolbar it is a script rather than a widget.
 #
-#     run paint_layers.etcs panel=<Drawable2D> doc=<PaintDocument> list=<PaintLayerPanel>
+#     run paint_layers.etcs panel=<Drawable2D> doc=<PaintDocument> list=<PaintLayerPanel> palette=<PaintPalette>
 #
 # EVERY ROW IS ORDINARY RECTANGLES, A RASTER AND A LABEL in the caller's 2D
 # tree, which is the same bargain paint_toolbar.etcs strikes: PaintProvider
@@ -17,11 +17,11 @@
 # the rows taller, dropping the delete button or moving the thumbnail is an
 # edit here and to no C++ at all.
 #
-# A ROW IS [eye][thumb][name ........][x], five nodes for five questions:
-# show or hide it, WHICH layer is this (the thumbnail is the one answer that
-# does not depend on somebody having named things well), what is it called and
-# rename it, take it out, and -- the rectangle under all of them -- draw on
-# this one.
+# A ROW IS paint_layer_row.etcs, [eye][thumb][name ........][up/down][x]: show or
+# hide it, WHICH layer is this (the thumbnail is the one answer that does not
+# depend on somebody having named things well), what is it called and rename it,
+# put it into the one above or below, take it out, and -- the rectangle under all
+# of them -- draw on this one, or carry it to another place in the stack.
 #
 # THE THUMBNAILS ARE RETAINED COMPOSITORS. PaintLayerPanel says each shows its
 # layer, fitted (paint_thumb), and the feed's far end draws it; SetRetain(1) is
@@ -53,15 +53,17 @@
 requires panel [Drawable]
 requires doc   [PaintDocument]
 requires list  [PaintLayerPanel]
+requires palette [PaintPalette]
 
 list.Create()
 list.BindDocument(@doc)
 
 # The look, stated once. Eye colours are shown/hidden; row colours are
-# selected/idle. The hover dim is how far every OTHER layer recedes while a row
-# is under the pointer -- 0.25 rather than 0 so the rest of the picture stays
-# legible as context, since isolating a layer is a way of finding it.
+# selected/idle; iris colours are open/shut. The hover dim is how far every OTHER
+# layer recedes while an eye is under the pointer -- 0.25 rather than 0 so the
+# rest of the picture stays legible as context, since isolating a layer is a way of finding it.
 list.SetEyeColors(0.85, 0.85, 0.88, 0.30, 0.30, 0.34)
+list.SetIrisColors(0.35, 0.55, 0.95, 0.13, 0.13, 0.16)
 list.SetRowColors(0.28, 0.30, 0.38, 0.18, 0.18, 0.22)
 list.SetHoverDim(0.25)
 
@@ -127,317 +129,114 @@ list.BindWindow(@panel)
 list.BindAdd(@layers_add)
 list.BindAdd(@layers_add_word)
 
+# ── folding ──────────────────────────────────────────────────────────────
+#
+# Up to the title bar and open again, for a picture that needs the room.
+
+panel.spawn(RenderProvider::PolygonDrawable2D layers_fold)
+layers_fold.Create()
+layers_fold.AddPoint(190, 3)
+layers_fold.AddPoint(210, 3)
+layers_fold.AddPoint(210, 19)
+layers_fold.AddPoint(190, 19)
+layers_fold.SetFill(0.28, 0.28, 0.34, 1.0)
+layers_fold.SetOrder(2)
+
+panel.spawn(RenderProvider::TextLabel layers_fold_mark)
+layers_fold_mark.Create()
+layers_fold_mark.SetPosition(197, 8)
+layers_fold_mark.SetSize(1)
+layers_fold_mark.SetColor(0.94, 0.89, 0.78, 1.0)
+layers_fold_mark.SetText(^)
+layers_fold_mark.SetOrder(3)
+list.BindFold(@layers_fold, @layers_fold_mark)
+
 # ── the rows ─────────────────────────────────────────────────────────────
 #
 # Seven rows of 28 under the bar, top of the window first -- the order AddRow
-# wants and the order somebody reading this file sees them on screen.
+# wants and the order somebody reading this file sees them on screen. The wheel
+# over the window goes to the layers past them.
+
+panel.spawn(RenderProvider::CompositeDrawable2D row0)
+row0.Create(232, 26)
+row0.SetPosition(4, 26)
+row0.SetOrder(1)
+run paint_layer_row.etcs row=row0 list=list palette=palette
+
+panel.spawn(RenderProvider::CompositeDrawable2D row1)
+row1.Create(232, 26)
+row1.SetPosition(4, 54)
+row1.SetOrder(1)
+run paint_layer_row.etcs row=row1 list=list palette=palette
+
+panel.spawn(RenderProvider::CompositeDrawable2D row2)
+row2.Create(232, 26)
+row2.SetPosition(4, 82)
+row2.SetOrder(1)
+run paint_layer_row.etcs row=row2 list=list palette=palette
+
+panel.spawn(RenderProvider::CompositeDrawable2D row3)
+row3.Create(232, 26)
+row3.SetPosition(4, 110)
+row3.SetOrder(1)
+run paint_layer_row.etcs row=row3 list=list palette=palette
+
+panel.spawn(RenderProvider::CompositeDrawable2D row4)
+row4.Create(232, 26)
+row4.SetPosition(4, 138)
+row4.SetOrder(1)
+run paint_layer_row.etcs row=row4 list=list palette=palette
+
+panel.spawn(RenderProvider::CompositeDrawable2D row5)
+row5.Create(232, 26)
+row5.SetPosition(4, 166)
+row5.SetOrder(1)
+run paint_layer_row.etcs row=row5 list=list palette=palette
+
+panel.spawn(RenderProvider::CompositeDrawable2D row6)
+row6.Create(232, 26)
+row6.SetPosition(4, 194)
+row6.SetOrder(1)
+run paint_layer_row.etcs row=row6 list=list palette=palette
+
+# ── a row being carried ──────────────────────────────────────────────────
 #
-# The body rectangle is ordered below the other four so a press on the eye hits
-# the eye rather than the body -- PickAt walks the ordered list backwards, so
-# higher wins.
+# Its picture and its name under the pointer, and the line where it would land.
 
-panel.spawn(RenderProvider::PolygonDrawable2D row0_bg)
-row0_bg.Create()
-row0_bg.AddPoint(4, 26)
-row0_bg.AddPoint(236, 26)
-row0_bg.AddPoint(236, 52)
-row0_bg.AddPoint(4, 52)
-row0_bg.SetFill(0.18, 0.18, 0.22, 1.0)
-row0_bg.SetOrder(1)
+panel.spawn(RenderProvider::CompositeDrawable2D layers_ghost)
+layers_ghost.Create(232, 26)
+layers_ghost.SetBackground(0.36, 0.38, 0.48, 0.80)
+layers_ghost.SetOrder(8)
 
-panel.spawn(RenderProvider::PolygonDrawable2D row0_eye)
-row0_eye.Create()
-row0_eye.AddPoint(8, 33)
-row0_eye.AddPoint(22, 33)
-row0_eye.AddPoint(22, 45)
-row0_eye.AddPoint(8, 45)
-row0_eye.SetFill(0.85, 0.85, 0.88, 1.0)
-row0_eye.SetOrder(2)
+layers_ghost.spawn(RenderProvider::CompositeDrawable2D ghost_thumb)
+ghost_thumb.Create(24, 24)
+ghost_thumb.SetPosition(24, 1)
+ghost_thumb.SetOrder(1)
+ghost_thumb.SetRetain(1)
 
-panel.spawn(RenderProvider::CompositeDrawable2D row0_thumb)
-row0_thumb.Create(24, 24)
-row0_thumb.SetPosition(28, 27)
-row0_thumb.SetOrder(2)
-row0_thumb.SetRetain(1)
+layers_ghost.spawn(RenderProvider::TextLabel ghost_name)
+ghost_name.Create()
+ghost_name.SetPosition(54, 9)
+ghost_name.SetSize(1)
+ghost_name.SetColor(0.96, 0.96, 0.98, 1.0)
+ghost_name.SetText(-)
+ghost_name.SetOrder(1)
 
-panel.spawn(RenderProvider::TextLabel row0_name)
-row0_name.Create()
-row0_name.SetPosition(58, 33)
-row0_name.SetSize(2)
-row0_name.SetColor(0.90, 0.90, 0.94, 1.0)
-row0_name.SetText(-)
-row0_name.SetOrder(2)
-
-panel.spawn(RenderProvider::PolygonDrawable2D row0_del)
-row0_del.Create()
-row0_del.AddPoint(216, 31)
-row0_del.AddPoint(232, 31)
-row0_del.AddPoint(232, 47)
-row0_del.AddPoint(216, 47)
-row0_del.SetFill(0.75, 0.28, 0.30, 1.0)
-row0_del.SetOrder(2)
-
-list.AddRow(@row0_bg, @row0_eye, @row0_thumb, @row0_name, @row0_del)
-
-panel.spawn(RenderProvider::PolygonDrawable2D row1_bg)
-row1_bg.Create()
-row1_bg.AddPoint(4, 54)
-row1_bg.AddPoint(236, 54)
-row1_bg.AddPoint(236, 80)
-row1_bg.AddPoint(4, 80)
-row1_bg.SetFill(0.18, 0.18, 0.22, 1.0)
-row1_bg.SetOrder(1)
-
-panel.spawn(RenderProvider::PolygonDrawable2D row1_eye)
-row1_eye.Create()
-row1_eye.AddPoint(8, 61)
-row1_eye.AddPoint(22, 61)
-row1_eye.AddPoint(22, 73)
-row1_eye.AddPoint(8, 73)
-row1_eye.SetFill(0.85, 0.85, 0.88, 1.0)
-row1_eye.SetOrder(2)
-
-panel.spawn(RenderProvider::CompositeDrawable2D row1_thumb)
-row1_thumb.Create(24, 24)
-row1_thumb.SetPosition(28, 55)
-row1_thumb.SetOrder(2)
-row1_thumb.SetRetain(1)
-
-panel.spawn(RenderProvider::TextLabel row1_name)
-row1_name.Create()
-row1_name.SetPosition(58, 61)
-row1_name.SetSize(2)
-row1_name.SetColor(0.90, 0.90, 0.94, 1.0)
-row1_name.SetText(-)
-row1_name.SetOrder(2)
-
-panel.spawn(RenderProvider::PolygonDrawable2D row1_del)
-row1_del.Create()
-row1_del.AddPoint(216, 59)
-row1_del.AddPoint(232, 59)
-row1_del.AddPoint(232, 75)
-row1_del.AddPoint(216, 75)
-row1_del.SetFill(0.75, 0.28, 0.30, 1.0)
-row1_del.SetOrder(2)
-
-list.AddRow(@row1_bg, @row1_eye, @row1_thumb, @row1_name, @row1_del)
-
-panel.spawn(RenderProvider::PolygonDrawable2D row2_bg)
-row2_bg.Create()
-row2_bg.AddPoint(4, 82)
-row2_bg.AddPoint(236, 82)
-row2_bg.AddPoint(236, 108)
-row2_bg.AddPoint(4, 108)
-row2_bg.SetFill(0.18, 0.18, 0.22, 1.0)
-row2_bg.SetOrder(1)
-
-panel.spawn(RenderProvider::PolygonDrawable2D row2_eye)
-row2_eye.Create()
-row2_eye.AddPoint(8, 89)
-row2_eye.AddPoint(22, 89)
-row2_eye.AddPoint(22, 101)
-row2_eye.AddPoint(8, 101)
-row2_eye.SetFill(0.85, 0.85, 0.88, 1.0)
-row2_eye.SetOrder(2)
-
-panel.spawn(RenderProvider::CompositeDrawable2D row2_thumb)
-row2_thumb.Create(24, 24)
-row2_thumb.SetPosition(28, 83)
-row2_thumb.SetOrder(2)
-row2_thumb.SetRetain(1)
-
-panel.spawn(RenderProvider::TextLabel row2_name)
-row2_name.Create()
-row2_name.SetPosition(58, 89)
-row2_name.SetSize(2)
-row2_name.SetColor(0.90, 0.90, 0.94, 1.0)
-row2_name.SetText(-)
-row2_name.SetOrder(2)
-
-panel.spawn(RenderProvider::PolygonDrawable2D row2_del)
-row2_del.Create()
-row2_del.AddPoint(216, 87)
-row2_del.AddPoint(232, 87)
-row2_del.AddPoint(232, 103)
-row2_del.AddPoint(216, 103)
-row2_del.SetFill(0.75, 0.28, 0.30, 1.0)
-row2_del.SetOrder(2)
-
-list.AddRow(@row2_bg, @row2_eye, @row2_thumb, @row2_name, @row2_del)
-
-panel.spawn(RenderProvider::PolygonDrawable2D row3_bg)
-row3_bg.Create()
-row3_bg.AddPoint(4, 110)
-row3_bg.AddPoint(236, 110)
-row3_bg.AddPoint(236, 136)
-row3_bg.AddPoint(4, 136)
-row3_bg.SetFill(0.18, 0.18, 0.22, 1.0)
-row3_bg.SetOrder(1)
-
-panel.spawn(RenderProvider::PolygonDrawable2D row3_eye)
-row3_eye.Create()
-row3_eye.AddPoint(8, 117)
-row3_eye.AddPoint(22, 117)
-row3_eye.AddPoint(22, 129)
-row3_eye.AddPoint(8, 129)
-row3_eye.SetFill(0.85, 0.85, 0.88, 1.0)
-row3_eye.SetOrder(2)
-
-panel.spawn(RenderProvider::CompositeDrawable2D row3_thumb)
-row3_thumb.Create(24, 24)
-row3_thumb.SetPosition(28, 111)
-row3_thumb.SetOrder(2)
-row3_thumb.SetRetain(1)
-
-panel.spawn(RenderProvider::TextLabel row3_name)
-row3_name.Create()
-row3_name.SetPosition(58, 117)
-row3_name.SetSize(2)
-row3_name.SetColor(0.90, 0.90, 0.94, 1.0)
-row3_name.SetText(-)
-row3_name.SetOrder(2)
-
-panel.spawn(RenderProvider::PolygonDrawable2D row3_del)
-row3_del.Create()
-row3_del.AddPoint(216, 115)
-row3_del.AddPoint(232, 115)
-row3_del.AddPoint(232, 131)
-row3_del.AddPoint(216, 131)
-row3_del.SetFill(0.75, 0.28, 0.30, 1.0)
-row3_del.SetOrder(2)
-
-list.AddRow(@row3_bg, @row3_eye, @row3_thumb, @row3_name, @row3_del)
-
-panel.spawn(RenderProvider::PolygonDrawable2D row4_bg)
-row4_bg.Create()
-row4_bg.AddPoint(4, 138)
-row4_bg.AddPoint(236, 138)
-row4_bg.AddPoint(236, 164)
-row4_bg.AddPoint(4, 164)
-row4_bg.SetFill(0.18, 0.18, 0.22, 1.0)
-row4_bg.SetOrder(1)
-
-panel.spawn(RenderProvider::PolygonDrawable2D row4_eye)
-row4_eye.Create()
-row4_eye.AddPoint(8, 145)
-row4_eye.AddPoint(22, 145)
-row4_eye.AddPoint(22, 157)
-row4_eye.AddPoint(8, 157)
-row4_eye.SetFill(0.85, 0.85, 0.88, 1.0)
-row4_eye.SetOrder(2)
-
-panel.spawn(RenderProvider::CompositeDrawable2D row4_thumb)
-row4_thumb.Create(24, 24)
-row4_thumb.SetPosition(28, 139)
-row4_thumb.SetOrder(2)
-row4_thumb.SetRetain(1)
-
-panel.spawn(RenderProvider::TextLabel row4_name)
-row4_name.Create()
-row4_name.SetPosition(58, 145)
-row4_name.SetSize(2)
-row4_name.SetColor(0.90, 0.90, 0.94, 1.0)
-row4_name.SetText(-)
-row4_name.SetOrder(2)
-
-panel.spawn(RenderProvider::PolygonDrawable2D row4_del)
-row4_del.Create()
-row4_del.AddPoint(216, 143)
-row4_del.AddPoint(232, 143)
-row4_del.AddPoint(232, 159)
-row4_del.AddPoint(216, 159)
-row4_del.SetFill(0.75, 0.28, 0.30, 1.0)
-row4_del.SetOrder(2)
-
-list.AddRow(@row4_bg, @row4_eye, @row4_thumb, @row4_name, @row4_del)
-
-panel.spawn(RenderProvider::PolygonDrawable2D row5_bg)
-row5_bg.Create()
-row5_bg.AddPoint(4, 166)
-row5_bg.AddPoint(236, 166)
-row5_bg.AddPoint(236, 192)
-row5_bg.AddPoint(4, 192)
-row5_bg.SetFill(0.18, 0.18, 0.22, 1.0)
-row5_bg.SetOrder(1)
-
-panel.spawn(RenderProvider::PolygonDrawable2D row5_eye)
-row5_eye.Create()
-row5_eye.AddPoint(8, 173)
-row5_eye.AddPoint(22, 173)
-row5_eye.AddPoint(22, 185)
-row5_eye.AddPoint(8, 185)
-row5_eye.SetFill(0.85, 0.85, 0.88, 1.0)
-row5_eye.SetOrder(2)
-
-panel.spawn(RenderProvider::CompositeDrawable2D row5_thumb)
-row5_thumb.Create(24, 24)
-row5_thumb.SetPosition(28, 167)
-row5_thumb.SetOrder(2)
-row5_thumb.SetRetain(1)
-
-panel.spawn(RenderProvider::TextLabel row5_name)
-row5_name.Create()
-row5_name.SetPosition(58, 173)
-row5_name.SetSize(2)
-row5_name.SetColor(0.90, 0.90, 0.94, 1.0)
-row5_name.SetText(-)
-row5_name.SetOrder(2)
-
-panel.spawn(RenderProvider::PolygonDrawable2D row5_del)
-row5_del.Create()
-row5_del.AddPoint(216, 171)
-row5_del.AddPoint(232, 171)
-row5_del.AddPoint(232, 187)
-row5_del.AddPoint(216, 187)
-row5_del.SetFill(0.75, 0.28, 0.30, 1.0)
-row5_del.SetOrder(2)
-
-list.AddRow(@row5_bg, @row5_eye, @row5_thumb, @row5_name, @row5_del)
-
-panel.spawn(RenderProvider::PolygonDrawable2D row6_bg)
-row6_bg.Create()
-row6_bg.AddPoint(4, 194)
-row6_bg.AddPoint(236, 194)
-row6_bg.AddPoint(236, 220)
-row6_bg.AddPoint(4, 220)
-row6_bg.SetFill(0.18, 0.18, 0.22, 1.0)
-row6_bg.SetOrder(1)
-
-panel.spawn(RenderProvider::PolygonDrawable2D row6_eye)
-row6_eye.Create()
-row6_eye.AddPoint(8, 201)
-row6_eye.AddPoint(22, 201)
-row6_eye.AddPoint(22, 213)
-row6_eye.AddPoint(8, 213)
-row6_eye.SetFill(0.85, 0.85, 0.88, 1.0)
-row6_eye.SetOrder(2)
-
-panel.spawn(RenderProvider::CompositeDrawable2D row6_thumb)
-row6_thumb.Create(24, 24)
-row6_thumb.SetPosition(28, 195)
-row6_thumb.SetOrder(2)
-row6_thumb.SetRetain(1)
-
-panel.spawn(RenderProvider::TextLabel row6_name)
-row6_name.Create()
-row6_name.SetPosition(58, 201)
-row6_name.SetSize(2)
-row6_name.SetColor(0.90, 0.90, 0.94, 1.0)
-row6_name.SetText(-)
-row6_name.SetOrder(2)
-
-panel.spawn(RenderProvider::PolygonDrawable2D row6_del)
-row6_del.Create()
-row6_del.AddPoint(216, 199)
-row6_del.AddPoint(232, 199)
-row6_del.AddPoint(232, 215)
-row6_del.AddPoint(216, 215)
-row6_del.SetFill(0.75, 0.28, 0.30, 1.0)
-row6_del.SetOrder(2)
-
-list.AddRow(@row6_bg, @row6_eye, @row6_thumb, @row6_name, @row6_del)
+panel.spawn(RenderProvider::CompositeDrawable2D drop_line)
+drop_line.Create(232, 2)
+drop_line.SetBackground(0.79, 0.71, 0.35, 1.0)
+drop_line.SetOrder(9)
+list.BindGhost(@layers_ghost, @ghost_thumb, @ghost_name, @drop_line)
 
 # Bind the stack to the rows now that all of them exist. Called again by the
 # panel itself after anything that changes what the window should say, so a
 # script only has to say it once.
 list.Refresh()
+
+# What the window's own controls do, said by the palette's hint like the bar's.
+palette.AddHint(@layers_add, A new layer, over the one you are on.)
+palette.AddHint(@layers_add_word, A new layer, over the one you are on.)
+palette.AddHint(@layers_fold, Folds this window up, or opens it.)
+palette.AddHint(@layers_fold_mark, Folds this window up, or opens it.)
+palette.AddHint(@layers_title, Drag to move the window.)
+palette.AddHint(@layers_title_word, Drag to move the window.)

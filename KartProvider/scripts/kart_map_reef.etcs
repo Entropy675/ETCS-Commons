@@ -1,0 +1,136 @@
+#!/usr/bin/env etcs
+# REEF: the floor of a sea gone dry, its shells where they lay. Four arches stand
+# across the lanes -- a coil rising over the last, so a kart goes under one on the
+# floor or over it on its road -- the wreck of a great shell in the middle with a road
+# round it to a box at its mouth, a ledge along the north wall 4.81 up that only
+# its corkscrew reaches, and low ammonite discs to go round. The shells are rows
+#   run kart_map_reef.etcs battle=<KartBattle>
+requires battle [KartBattle]
+battle.AddMap(reef)
+
+# growth flat; AddShape x z yaw drop. Each road sunk to start at the floor (Claude's gen_map_reef.py).
+# the wreck in the middle: a road a turn and a half round it, to a box 6.22 up at its mouth
+spawn GeometryProvider::Seashell reef_wreck
+reef_wreck.Create(18, 5, 1.5)
+reef_wreck.SetForm(0.5, 3, 0.55)
+battle.AddShape(0.0, 0.0, 0.0, 1.78)
+reef_wreck.Facets() -> battle.TakeFacets()
+reef_wreck.Spheres() -> battle.TakeSpheres()
+# four arches across the lanes, a coil rising over the last: a way under on the floor, a way over on the road
+spawn GeometryProvider::Seashell reef_arch0
+reef_arch0.Create(12, 2, 1.25)
+reef_arch0.SetForm(3, 1, 0.5)
+battle.AddShape(54, 0, 0, 1.95)
+reef_arch0.Facets() -> battle.TakeFacets()
+reef_arch0.Spheres() -> battle.TakeSpheres()
+spawn GeometryProvider::Seashell reef_arch1
+reef_arch1.Create(12, 2, 1.25)
+reef_arch1.SetForm(3, 1, 0.5)
+battle.AddShape(-54, 0, 180, 1.95)
+reef_arch1.Facets() -> battle.TakeFacets()
+reef_arch1.Spheres() -> battle.TakeSpheres()
+spawn GeometryProvider::Seashell reef_arch2
+reef_arch2.Create(8, 1.6, 1.25)
+reef_arch2.SetForm(3.6, 1, 0.5)
+battle.AddShape(0, 56, 90, 1.55)
+reef_arch2.Facets() -> battle.TakeFacets()
+reef_arch2.Spheres() -> battle.TakeSpheres()
+spawn GeometryProvider::Seashell reef_arch3
+reef_arch3.Create(8, 1.6, 1.25)
+reef_arch3.SetForm(3.6, 1, 0.5)
+battle.AddShape(0, -56, 270, 1.55)
+reef_arch3.Facets() -> battle.TakeFacets()
+reef_arch3.Spheres() -> battle.TakeSpheres()
+# the shelf's corkscrew: its road ends at the shelf's edge, 4.81 up
+spawn GeometryProvider::Seashell reef_shelfcork
+reef_shelfcork.Create(9, 2.4, 1.25)
+reef_shelfcork.SetForm(1.6, 1.2, 0.45)
+battle.AddShape(38.3, 76.1, 8.6, 1.75)
+reef_shelfcork.Facets() -> battle.TakeFacets()
+reef_shelfcork.Spheres() -> battle.TakeSpheres()
+# ammonite discs, low on the floor: a bump to go round
+spawn GeometryProvider::Seashell reef_disc0
+reef_disc0.Create(5, 1.5, 2)
+reef_disc0.SetForm(0, 3, 0.5)
+battle.AddShape(30.0, 30.0, 0.0, 0.4)
+reef_disc0.Facets() -> battle.TakeFacets()
+reef_disc0.Spheres() -> battle.TakeSpheres()
+spawn GeometryProvider::Seashell reef_disc1
+reef_disc1.Create(5, 1.5, 2)
+reef_disc1.SetForm(0, 3, 0.5)
+battle.AddShape(-30.0, -32.0, 90.0, 0.4)
+reef_disc1.Facets() -> battle.TakeFacets()
+reef_disc1.Spheres() -> battle.TakeSpheres()
+spawn GeometryProvider::Seashell reef_disc2
+reef_disc2.Create(5, 1.5, 2)
+reef_disc2.SetForm(0, 3, 0.5)
+battle.AddShape(32.0, -34.0, 200.0, 0.4)
+reef_disc2.Facets() -> battle.TakeFacets()
+reef_disc2.Spheres() -> battle.TakeSpheres()
+spawn GeometryProvider::Seashell reef_disc3
+reef_disc3.Create(5, 1.5, 2)
+reef_disc3.SetForm(0, 3, 0.5)
+battle.AddShape(-34.0, 30.0, 300.0, 0.4)
+reef_disc3.Facets() -> battle.TakeFacets()
+reef_disc3.Spheres() -> battle.TakeSpheres()
+spawn GeometryProvider::Seashell reef_disc4
+reef_disc4.Create(5, 1.5, 2)
+reef_disc4.SetForm(0, 3, 0.5)
+battle.AddShape(70.0, 46.0, 45.0, 0.4)
+reef_disc4.Facets() -> battle.TakeFacets()
+reef_disc4.Spheres() -> battle.TakeSpheres()
+spawn GeometryProvider::Seashell reef_disc5
+reef_disc5.Create(5, 1.5, 2)
+reef_disc5.SetForm(0, 3, 0.5)
+battle.AddShape(-70.0, -46.0, 225.0, 0.4)
+reef_disc5.Facets() -> battle.TakeFacets()
+reef_disc5.Spheres() -> battle.TakeSpheres()
+# a conch to the east and a whelk spire to the west
+spawn GeometryProvider::Seashell reef_far_e
+reef_far_e.Create(30.0, 9.0, 2.5)
+reef_far_e.SetForm(1.4, 4.2, 0.38)
+battle.AddScenery(160.0, 0.0, 90.0)
+reef_far_e.Facets() -> battle.TakeFacets()
+spawn GeometryProvider::Seashell reef_far_w
+reef_far_w.Create(10.0, 4.0, 5.0)
+reef_far_w.SetForm(5.0, 3.0, 1.0)
+battle.AddScenery(-140.0, -40.0, 0.0)
+reef_far_w.Facets() -> battle.TakeFacets()
+
+# A box on the wreck's mouth, 6.22 up.
+battle.AddPickupUp(-18.0, 0.0)
+
+# The shelf: a ledge along the north wall 4.81 up, its edge sheer -- up only by its corkscrew.
+battle.AddRamp(-6.0, 85.0, 90.0, 18.0, 0.0, 88.0, 0.0, 4.81)
+battle.AddPickupUp(-20.0, 86.0)
+battle.AddPickupUp(20.0, 86.0)
+
+# Sand banked in the south-west corner and against the west wall.
+battle.AddHill(-78.0, -78.0, 12.0, 1.6)
+battle.AddHill(-82.0, 36.0, 9.0, 1.2)
+battle.AddHill(-80.0, 80.0, 10.0, 1.4)
+battle.AddHill(-36.0, -78.0, 11.0, 1.5)
+battle.AddHill(78.0, -76.0, 12.0, 1.6)
+battle.AddHill(84.0, 84.0, 9.0, 1.2)
+battle.AddHill(86.0, -32.0, 7.0, 1.0)
+
+# The floor: spawns between the arches, pads down the lanes, springs to the side,
+# boxes on the open floor.
+battle.AddSpawn(30.0, 0.0)
+battle.AddSpawn(-30.0, 0.0)
+battle.AddSpawn(0.0, 30.0)
+battle.AddSpawn(0.0, -30.0)
+battle.AddSpawn(74.0, -74.0)
+battle.AddSpawn(-74.0, 74.0)
+battle.AddSpawn(74.0, 74.0)
+battle.AddSpawn(-74.0, -74.0)
+battle.AddPad(80.0, 0.0, 180.0)
+battle.AddPad(-80.0, 0.0, 0.0)
+battle.AddPad(0.0, -80.0, 90.0)
+battle.AddPad(40.0, -80.0, 90.0)
+battle.AddSpring(54.0, -40.0)
+battle.AddSpring(-54.0, 40.0)
+battle.AddPickup(54.0, 24.0)
+battle.AddPickup(-54.0, -24.0)
+battle.AddPickup(24.0, -56.0)
+battle.AddPickup(-24.0, 56.0)

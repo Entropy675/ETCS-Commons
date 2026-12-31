@@ -1,0 +1,11 @@
+#!/usr/bin/env etcs
+#IMPORT ACE_ROOT/modules
+
+# The board's picture, to the node that is to show it.
+#
+#     detach chess_feed.etcs board=<ChessBoard> face=<CompositeDrawable2D>
+
+requires board [ChessBoard]
+requires face [CompositeDrawable2D]
+
+board.ProducePixels() -> face.ConsumePixels()

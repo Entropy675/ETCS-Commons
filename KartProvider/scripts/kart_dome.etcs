@@ -1,0 +1,11 @@
+#!/usr/bin/env etcs
+# A dome of the pool: a hill, drawn only -- its ground is the battle's, and
+# so is its colour (grass), as the slabs' is.
+#   run kart_dome.etcs world=<Scene3D> battle=<KartBattle> ball=<Mesh>
+requires world [Scene3D]
+requires battle [KartBattle]
+requires ball [Mesh]
+world.spawn(RenderProvider::Scene3D dome)
+dome.Create(1.0, 1.0, 1.0)
+dome.SetMesh(@ball)
+battle.AddDomeNode(@dome)

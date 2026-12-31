@@ -1,0 +1,33 @@
+#!/usr/bin/env etcs
+#IMPORT ACE_ROOT/modules
+
+# The iris and the pupil of an eye, drawn in its white.
+#
+#     run paint_eye.etcs eye=<PolygonDrawable2D> list=<PaintLayerPanel>
+#
+# `eye` is the white, an oval 18 across and 10 tall, and what is spawned here is
+# placed in its space, so one file serves every row and the white hides them with
+# itself. They register themselves in the row added last (PaintLayerPanel::
+# RowNode), since a script can't hand its nodes back to its caller.
+#
+# The panel tints the white and the iris (SetEyeColors, SetIrisColors), so a shut
+# eye is one dark shape. All three are the eye to a press or a hover.
+
+requires eye  [Drawable]
+requires list [PaintLayerPanel]
+
+# A circle as tall as the white, so its top and bottom touch it.
+eye.spawn(RenderProvider::PolygonDrawable2D iris)
+iris.Create()
+iris.SetOval(4, 0, 10, 10)
+iris.SetFill(0.35, 0.55, 0.95, 1.0)
+iris.SetOrder(1)
+
+eye.spawn(RenderProvider::PolygonDrawable2D pupil)
+pupil.Create()
+pupil.SetOval(7, 3, 4, 4)
+pupil.SetFill(0.06, 0.06, 0.05, 1.0)
+pupil.SetOrder(2)
+
+list.RowNode(iris, @iris)
+list.RowNode(pupil, @pupil)

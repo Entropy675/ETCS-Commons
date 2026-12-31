@@ -1,0 +1,28 @@
+#!/usr/bin/env etcs
+#IMPORT ACE_ROOT/modules
+
+# HOST THIS RUNTIME'S BATTLE, and be found.
+#
+#     spawn NetworkProvider::Session session
+#     session.SetName(ann)
+#     battle.Host(ann)
+#     run KartProvider/scripts/kart_host.etcs battle=battle session=session
+#
+# A guest may follow what enters the battle (Inputs) and take a seat in it (Take),
+# and nothing else. The hall lists it by the session's name for as long as this
+# runtime is linked there (NetworkProvider/scripts/session_host.etcs), with how full
+# the battle is, until the session is over.
+
+requires battle [KartBattle]
+requires session [Session]
+
+# `ensure`, not `spawn`: run by the page, what this names is the runtime's, and the
+# next time takes the same links and copies again.
+ensure NetworkProvider::Peer hall_peer
+ensure NetworkProvider::Lobby hall
+session.Hall(@hall_peer @hall)
+
+ensure NetworkProvider::Room room
+room.Publish(game @battle Inputs Take)
+session.Host(@room @hall kart)
+detach kart_hall.etcs battle=battle session=session hall=hall hall_peer=hall_peer

@@ -1,0 +1,28 @@
+#!/usr/bin/env etcs
+# A ball: a sphere, coloured by its slot (the match's), with a white spot on it
+# and its slot's number in that, which turn with it; and its shadow, a dark disc
+# the match lays on whatever is under it.
+#   run golf_ball.etcs world=<Scene3D> game=<GolfMatch> ball_shape=<Mesh> spot_shape=<Mesh> disc=<Mesh>
+requires world [Scene3D]
+requires game [GolfMatch]
+requires ball_shape [Mesh]
+requires spot_shape [Mesh]
+requires disc [Mesh]
+world.spawn(RenderProvider::Scene3D ball)
+ball.Create(0.3, 0.3, 0.3)
+ball.SetMesh(@ball_shape)
+ball.spawn(RenderProvider::Scene3D spot)
+spot.Create(0.3, 0.3, 0.3)
+spot.SetMesh(@spot_shape)
+spot.SetColor(0.97, 0.97, 0.95, 1.0)
+ball.spawn(RenderProvider::Mesh number_shape)
+number_shape.Create()
+ball.spawn(RenderProvider::Scene3D number)
+number.Create(0.3, 0.3, 0.3)
+number.SetMesh(@number_shape)
+number.SetColor(0.06, 0.06, 0.08, 1.0)
+world.spawn(RenderProvider::Scene3D shadow)
+shadow.Create(0.36, 0.01, 0.36)
+shadow.SetMesh(@disc)
+shadow.SetColor(0.05, 0.14, 0.07, 1.0)
+game.AddBall(@ball @shadow @spot @number @number_shape)

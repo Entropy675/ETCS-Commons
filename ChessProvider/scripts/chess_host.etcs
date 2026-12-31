@@ -1,0 +1,25 @@
+#!/usr/bin/env etcs
+#IMPORT ACE_ROOT/modules
+
+# HOST THIS RUNTIME'S GAME, and be found.
+#
+#     spawn NetworkProvider::Session session
+#     session.SetName(ann)
+#     game.Host(ann)
+#     run ChessProvider/scripts/chess_host.etcs game=game session=session
+#
+# The game goes on as it stands, with the others' sides free. A guest may follow
+# what enters it (Inputs) and take a place at it (Take), and nothing else. The hall
+# lists it by the session's name for as long as this runtime is linked there
+# (NetworkProvider/scripts/session_host.etcs).
+
+requires game [ChessGame]
+requires session [Session]
+
+spawn NetworkProvider::Peer hall_peer
+spawn NetworkProvider::Lobby hall
+session.Hall(@hall_peer @hall)
+
+spawn NetworkProvider::Room room
+room.Publish(game @game Inputs Take)
+session.Host(@room @hall chess)

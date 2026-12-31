@@ -1,0 +1,30 @@
+#!/usr/bin/env etcs
+#IMPORT ACE_ROOT/modules
+
+# JOIN A GAME BY ITS HOST'S NAME.
+#
+#     spawn NetworkProvider::Session session
+#     session.SetName(bob)
+#     session.Seek(ann)
+#     game.Join(bob ann)
+#     run ChessProvider/scripts/chess_join.etcs game=game session=session
+#
+# `game` becomes this runtime's copy of that game, with a place at it: a free side
+# is taken by moving, and with none it is watched. The hall knows who there is:
+# `hall.Find(chess)`.
+
+requires game [ChessGame]
+requires session [Session]
+
+spawn NetworkProvider::Peer hall_peer
+spawn NetworkProvider::Lobby hall
+session.Hall(@hall_peer @hall)
+
+spawn NetworkProvider::Peer peer
+session.Join(@hall @peer)
+spawn ChessProvider::ChessGame far
+far.spawn(NetworkProvider::Remote rfar)
+rfar.Bind(game @peer)
+
+detach chess_follow.etcs far=far game=game
+detach chess_emit.etcs game=game far=far

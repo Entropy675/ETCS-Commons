@@ -1,0 +1,87 @@
+#!/usr/bin/env etcs
+#IMPORT ACE_ROOT/modules
+
+# THE ARENA: a walled square, the maps to set inside it, and the pools the
+# battle draws from -- all Scene3D, in the anchor's space.
+#
+#   run KartProvider/scripts/kart_arena.etcs anchor=world battle=battle
+#
+# The nodes made here are what is drawn. What stops a kart is the battle's own
+# (KartWorld.h): the walls, a map's blocks, the sides of its ramps and pits are
+# met by a kart's body and wheels (KartWalls.h), and the ground is a height the
+# battle keeps each kart at (KartArena.h). Only the battle steps it.
+#
+# No field: the battle is the karts' gravity, on the ground it knows. A map is
+# data (kart_map_*.etcs) and the battle draws the one in play with the pools
+# made here (KartBattle::mapLocked), so a change of map is an
+# input, not a script -- and a map made from a seed is the same everywhere.
+# Parts are run by bare name (a script's own folder first: the same path in a
+# window and on a page).
+
+requires anchor [Scene3D]
+requires battle [KartBattle]
+
+# ── the ground: not solid, a picture of where to drive ─────────────────────
+anchor.spawn(RenderProvider::Scene3D ground)
+ground.Create(200.0, 0.5, 200.0)
+ground.SetPosition(0.0, -0.25, 0.0)
+battle.AddGroundNode(@ground)
+
+# ── the walls: 192 by 192 inside and four high, the same for every map ─────
+# (KartArena::Half and WallTop: the battle keeps a kart inside them that is
+# below their top. One that goes over -- off a spring at speed, a jump, a
+# storey's edge -- comes down on the rim's mountains and slides back in; one
+# that clears them, or stays out there, is out.)
+anchor.spawn(RenderProvider::Scene3D wall_n)
+wall_n.Create(194.0, 4.0, 1.0)
+wall_n.SetColor(0.62, 0.22, 0.18, 1.0)
+battle.AddWall(@wall_n, 0.0, 2.0, 96.5, 194.0, 4.0, 1.0)
+anchor.spawn(RenderProvider::Scene3D wall_s)
+wall_s.Create(194.0, 4.0, 1.0)
+wall_s.SetColor(0.62, 0.22, 0.18, 1.0)
+battle.AddWall(@wall_s, 0.0, 2.0, -96.5, 194.0, 4.0, 1.0)
+anchor.spawn(RenderProvider::Scene3D wall_e)
+wall_e.Create(1.0, 4.0, 194.0)
+wall_e.SetColor(0.62, 0.22, 0.18, 1.0)
+battle.AddWall(@wall_e, 96.5, 2.0, 0.0, 1.0, 4.0, 194.0)
+anchor.spawn(RenderProvider::Scene3D wall_w)
+wall_w.Create(1.0, 4.0, 194.0)
+wall_w.SetColor(0.62, 0.22, 0.18, 1.0)
+battle.AddWall(@wall_w, -96.5, 2.0, 0.0, 1.0, 4.0, 194.0)
+run kart_rim.etcs anchor=anchor battle=battle
+
+# ── the maps, in their order: the first is out when a session starts ───────
+run kart_map_bowl.etcs battle=battle
+run kart_map_pillars.etcs battle=battle
+run kart_map_crossroads.etcs battle=battle
+run kart_map_hills.etcs battle=battle
+run kart_map_skatepark.etcs battle=battle
+run kart_map_lava.etcs battle=battle
+run kart_map_towers.etcs battle=battle
+run kart_map_serpent.etcs battle=battle
+run kart_map_desert.etcs battle=battle
+run kart_map_spire.etcs battle=battle
+run kart_map_reef.etcs battle=battle
+battle.AddRandomMap(random)
+
+# ── the pools ──────────────────────────────────────────────────────────────
+run kart_pool.etcs world=anchor battle=battle
+
+# ── what a kart is made of: shapes, materials, colours (kart_looks.etcs) ───
+run kart_looks.etcs world=anchor battle=battle
+
+# ── the vehicles a driver picks in the lobby, after the kart: each a script
+# of its numbers and its look (kart_vehicle_*.etcs) ─────────────────────────
+run kart_vehicle_moto.etcs battle=battle
+run kart_vehicle_bike.etcs battle=battle
+run kart_vehicle_pickup.etcs battle=battle
+run kart_vehicle_truck.etcs battle=battle
+run kart_vehicle_buggy.etcs battle=battle
+run kart_vehicle_racer.etcs battle=battle
+run kart_vehicle_tank.etcs battle=battle
+run kart_vehicle_quad.etcs battle=battle
+run kart_vehicle_hotrod.etcs battle=battle
+run kart_vehicle_hover.etcs battle=battle
+
+# ── then the first map out ─────────────────────────────────────────────────
+battle.Ready()

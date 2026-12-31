@@ -1,0 +1,70 @@
+#!/usr/bin/env etcs
+#IMPORT ACE_ROOT/modules
+
+# THE BATTLE ON A CAMERA'S CANVAS: the card, the frame counter, how to play, the
+# lobby's menu and the board Tab holds up, and the battle bound to the eye it
+# steers (behind this runtime's own kart) -- the same for a window and a page.
+#
+#   run KartProvider/scripts/kart_play.etcs battle=battle eye=eye screen=screen view=view hud=hud
+#
+# `hud` is the layout `screen` is a box of: the labels are boxes in that box, each
+# at its own corner of it, placed when whoever runs this has it Solve.
+
+requires battle [KartBattle]
+requires eye [Camera3D]
+requires screen [CompositeDrawable2D]
+requires view
+requires hud [Layout]
+
+eye.SetLens(60, 0.05, 400)
+
+screen.spawn(RenderProvider::TextLabel card)
+card.Create(20)
+card.SetText(kart)
+card.SetColor(1.0, 1.0, 0.85, 1.0)
+card.SetBackground(0.0, 0.0, 0.0, 0.45)
+card.SetPadding(6)
+card.SetOrder(11)
+hud.AddBox(@card, @screen, 0, 0.0, 0, 0.0)
+hud.Anchor(@card, 0, 0, 16.0, 16.0)
+
+# The view's pictures a second and what draws them, gpu or cpu; then what they
+# take in milliseconds: the work on one, the most work, the longest wait between
+# two (TextLabel.h).
+screen.spawn(RenderProvider::TextLabel fps)
+fps.Create(16)
+fps.SetText(%f fps %d / work %w ms / worst %W / longest gap %g)
+fps.BindFps(@view)
+fps.SetColor(0.75, 0.9, 0.8, 1.0)
+fps.SetBackground(0.0, 0.0, 0.0, 0.35)
+fps.SetPadding(4)
+fps.SetOrder(11)
+hud.AddBox(@fps, @screen, 0, 0.0, 0, 0.0)
+hud.Anchor(@fps, 0, 0, 16.0, 52.0)
+
+screen.spawn(RenderProvider::TextLabel howto)
+howto.Create(16)
+howto.SetText(W go / S brake / A D steer / Space fire / Q E look / Tab scores / O settings / Esc abandon (host))
+howto.SetColor(0.75, 0.9, 0.8, 1.0)
+howto.SetBackground(0.0, 0.0, 0.0, 0.35)
+howto.SetPadding(4)
+howto.SetOrder(11)
+hud.AddBox(@howto, @screen, 0, 0.0, 0, 0.0)
+hud.Anchor(@howto, 2, 2, 16.0, -8.0)
+
+# The round's board: sixteen rows, up while Tab is held and in a round's results.
+run kart_board.etcs screen=screen battle=battle
+run kart_board.etcs screen=screen battle=battle
+run kart_board.etcs screen=screen battle=battle
+run kart_board.etcs screen=screen battle=battle
+
+# The lobby's menu, drawn in the middle of the screen: the map, the length, your
+# colour and name, and the host's start.
+screen.spawn(RenderProvider::Menu menu)
+menu.Create(640, 624)
+menu.SetOrder(20)
+
+battle.BindCamera(@eye)
+battle.BindCard(@card)
+battle.BindMenu(@menu)
+run kart_garage.etcs battle=battle

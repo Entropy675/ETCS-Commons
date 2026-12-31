@@ -1,0 +1,13 @@
+#!/usr/bin/env etcs
+# Eight nodes for a kart's parts (kart_part.etcs).
+#   run kart_parts.etcs kart=<Scene3D> battle=<KartBattle>
+requires kart [Scene3D]
+requires battle [KartBattle]
+run kart_part.etcs kart=kart battle=battle
+run kart_part.etcs kart=kart battle=battle
+run kart_part.etcs kart=kart battle=battle
+run kart_part.etcs kart=kart battle=battle
+run kart_part.etcs kart=kart battle=battle
+run kart_part.etcs kart=kart battle=battle
+run kart_part.etcs kart=kart battle=battle
+run kart_part.etcs kart=kart battle=battle

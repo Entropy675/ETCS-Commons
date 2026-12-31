@@ -1,0 +1,19 @@
+#!/usr/bin/env etcs
+#IMPORT ACE_ROOT/modules
+
+# THE GARAGE'S ROWS: a number of a draft each, its step and its bounds.
+#   run KartProvider/scripts/kart_garage.etcs battle=<KartBattle>
+#   GarageRow(<label>, <what is tuned>, <which of its numbers>, <step>, <least>, <most>)
+requires battle [KartBattle]
+
+battle.GarageRow(top, top, 0, 1, 8, 40)
+battle.GarageRow(launch, push, 1, 1, 2, 30)
+battle.GarageRow(boost, boost, 0, 1, 10, 50)
+battle.GarageRow(brake, brake, 0, 2, 4, 40)
+battle.GarageRow(grip, grip, 0, 1, 4, 40)
+battle.GarageRow(lock, steer, 0, 0.05, 0.1, 1)
+battle.GarageRow(wheelbase, wheelbase, 0, 0.1, 0.6, 4)
+battle.GarageRow(tyres, tyres, 0, 2, 2, 4)
+battle.GarageRow(tyre, tyre, 0, 0.04, 0.2, 1.4)
+battle.GarageRow(lean, lean, 0, 0.1, 0, 1)
+battle.GarageRow(ram, ram, 0, 5, 0, 60)

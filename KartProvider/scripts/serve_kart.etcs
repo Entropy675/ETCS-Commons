@@ -1,0 +1,35 @@
+#!/usr/bin/env etcs
+#IMPORT ACE_ROOT/modules
+
+# THE KART PAGE on its own, over TLS.
+#
+#     etcs modules/KartProvider/scripts/serve_kart.etcs
+#     then open https://localhost:8443/
+#
+# One server at a time on 8443. A site that has the page beside others runs the
+# same list of mounts (scripts/site_apps.etcs).
+
+spawn NetworkProvider::HttpServer web
+web.SetPort(8443)
+web.EnableTLS(/tmp/etcs-cert.pem /tmp/etcs-key.pem)
+
+# THREADS NEED THESE TWO. The runtime's memory is shared between its threads, and
+# a browser shares memory only with a page that is cross-origin isolated: these
+# headers ask for that, and TLS above is the secure context it also needs. In the
+# page's console, `crossOriginIsolated` says whether it was given.
+web.AddHeader(Cross-Origin-Opener-Policy same-origin)
+web.AddHeader(Cross-Origin-Embedder-Policy require-corp)
+
+web.spawn(NetworkProvider::FileHtmlPage tree)
+tree.SetDefaultExtension(.html)
+run KartProvider/scripts/kart_mounts.etcs tree=tree
+run ShellProvider/scripts/shell_mounts.etcs tree=tree
+tree.MountTree(favicon ACE_ROOT/scripts/www/favicon)
+
+# Everything served, by path. A mount that could not be read said so and is not
+# in this list.
+tree.ListPaths()
+
+run NetworkProvider/scripts/hall.etcs web=web
+web.Start()
+web.IsStarted()

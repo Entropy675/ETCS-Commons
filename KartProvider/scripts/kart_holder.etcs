@@ -1,0 +1,7 @@
+#!/usr/bin/env etcs
+# A HOLDER: a node at the origin that draws nothing itself and holds what is
+# put in it. At the origin, so what is in it is placed in the world's own frame.
+#   run kart_holder.etcs holder=<Scene3D>
+requires holder [Scene3D]
+holder.Create(1.0, 1.0, 1.0)
+holder.SetVisible(0)

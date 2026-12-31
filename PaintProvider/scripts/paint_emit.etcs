@@ -1,0 +1,8 @@
+#!/usr/bin/env etcs
+#IMPORT ACE_ROOT/modules
+
+# A GUEST'S SEAT AT THE HOST'S PAGE: what it does there, for as long as this runs.
+#   detach PaintProvider/scripts/paint_emit.etcs share=<PaintShare> far=<the host's share>
+requires share [PaintShare]
+requires far
+share.Emit() -> far.Take()

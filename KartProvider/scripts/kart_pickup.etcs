@@ -1,0 +1,9 @@
+#!/usr/bin/env etcs
+# A power-up box: gold, standing square where it waits.
+#   run kart_pickup.etcs world=<Scene3D> battle=<KartBattle>
+requires world [Scene3D]
+requires battle [KartBattle]
+world.spawn(RenderProvider::Scene3D box)
+box.Create(0.8, 0.8, 0.8)
+box.SetColor(0.98, 0.78, 0.15, 1.0)
+battle.AddPickupNode(@box)

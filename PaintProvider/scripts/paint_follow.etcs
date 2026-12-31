@@ -1,0 +1,8 @@
+#!/usr/bin/env etcs
+#IMPORT ACE_ROOT/modules
+
+# A GUEST'S COPY OF THE HOST'S PAGE: as it stands, and what is done on it from there.
+#   detach PaintProvider/scripts/paint_follow.etcs far=<the host's share> share=<PaintShare>
+requires far
+requires share [PaintShare]
+far.Inputs() -> share.Follow()

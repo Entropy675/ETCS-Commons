@@ -1,0 +1,30 @@
+#!/usr/bin/env etcs
+# Eight materials for the colours parts are painted besides the team's
+# (kart_looks.etcs): each is one colour, shared by every part in it.
+#   run kart_paints.etcs world=<Scene3D> battle=<KartBattle>
+requires world [Scene3D]
+requires battle [KartBattle]
+world.spawn(RenderProvider::Material p1)
+p1.Create(0.8, 0.8, 0.85, 1.0)
+battle.AddPaint(0 @p1)
+world.spawn(RenderProvider::Material p2)
+p2.Create(0.8, 0.8, 0.85, 1.0)
+battle.AddPaint(0 @p2)
+world.spawn(RenderProvider::Material p3)
+p3.Create(0.8, 0.8, 0.85, 1.0)
+battle.AddPaint(0 @p3)
+world.spawn(RenderProvider::Material p4)
+p4.Create(0.8, 0.8, 0.85, 1.0)
+battle.AddPaint(0 @p4)
+world.spawn(RenderProvider::Material p5)
+p5.Create(0.8, 0.8, 0.85, 1.0)
+battle.AddPaint(0 @p5)
+world.spawn(RenderProvider::Material p6)
+p6.Create(0.8, 0.8, 0.85, 1.0)
+battle.AddPaint(0 @p6)
+world.spawn(RenderProvider::Material p7)
+p7.Create(0.8, 0.8, 0.85, 1.0)
+battle.AddPaint(0 @p7)
+world.spawn(RenderProvider::Material p8)
+p8.Create(0.8, 0.8, 0.85, 1.0)
+battle.AddPaint(0 @p8)

@@ -1,0 +1,133 @@
+#!/usr/bin/env etcs
+# HILLS: high ground and low, and hills of every size. The south half of the
+# arena is sunk -- hills and boulders down there too, three ramps up its
+# north edge and springs -- and on the high ground a ridge to ride over, two
+# jumps, and a deck in the air over the north-east with a hill under it.
+#   run kart_map_hills.etcs battle=<KartBattle>
+# AddBlock <x> <z> <width> <depth> <height> <yaw>; AddRamp <x> <z> <yaw> <width>
+# <up> <flat> <down> <height>; AddHill <x> <z> <radius> <height>; AddPad <x> <z>
+# <yaw>; AddSpring <x> <z>; AddDeck <x> <z> <width> <depth> <height>; AddPit <x>
+# <z> <width> <depth> <deep>; AddPickupUp <x> <z>, a box on the deck over the
+# spot (KartArena.h). A ramp rises, and a pad pushes, toward its yaw (0 +z,
+# 90 +x, 180 -z, 270 -x); what is in a pit stands on its floor.
+requires battle [KartBattle]
+battle.AddMap(hills)
+
+# The low ground: the south, the whole arena wide.
+battle.AddPit(0.0, -54.0, 192.0, 84.0, 2.5)
+# Out of it: ramps up its north edge, west, middle and east.
+battle.AddRamp(-78.0, -21.75, 0.0, 15.0, 19.5, 0.0, 0.0, 2.5)
+battle.AddRamp(0.0, -21.75, 0.0, 15.0, 19.5, 0.0, 0.0, 2.5)
+battle.AddRamp(72.0, -21.75, 0.0, 15.0, 19.5, 0.0, 0.0, 2.5)
+# Hills, no two alike: a broad one, a steep knoll, a long low swell and
+# bumps, down there and up here -- each dome drawn on under the ground twice
+# its radius out, kept over the arena's floor. None is steeper at its foot
+# than about 0.66 (2.2 x height / radius), short of what a kart calls a wall;
+# the one under the deck stays low enough to drive under it.
+battle.AddHill(-33.0, -48.0, 22.0, 4.0)
+battle.AddHill(30.0, -45.0, 10.0, 3.0)
+battle.AddHill(18.0, -62.0, 6.0, 1.1)
+battle.AddHill(66.0, -66.0, 5.0, 0.8)
+battle.AddHill(42.0, 36.0, 16.0, 2.6)
+battle.AddHill(-30.0, 57.0, 16.0, 3.4)
+battle.AddHill(-80.0, 40.0, 10.0, 2.4)
+battle.AddHill(-66.0, 66.0, 8.0, 1.4)
+# The ridge: a deck on the diagonal, up from the south-east, down to the north-west.
+battle.AddRamp(-6.0, 24.0, 315.0, 8.0, 10.0, 12.0, 10.0, 2.4)
+# Jumps, toward the middle.
+battle.AddRamp(-60.0, 6.0, 90.0, 8.0, 12.0, 0.0, 0.0, 2.8)
+battle.AddRamp(60.0, 0.0, 270.0, 8.0, 12.0, 0.0, 0.0, 2.8)
+# Boulders.
+battle.AddBlock(-6.0, -66.0, 5.0, 5.0, 1.5, 45.0)
+battle.AddBlock(12.0, 60.0, 5.0, 5.0, 1.5, 45.0)
+battle.AddBlock(81.0, 15.0, 5.0, 5.0, 1.5, 45.0)
+battle.AddBlock(-66.0, -36.0, 5.0, 5.0, 1.5, 45.0)
+# Up to the storey: a ramp thirty-six long in from its north edge, a pad at
+# its foot.
+battle.AddRamp(72.0, 60.0, 180.0, 12.0, 36.0, 0.0, 0.0, 5.0)
+battle.AddPad(72.0, 85.5, 180.0)
+# The upper storey: over the north-east, the east hill under it, its
+# north-east corner cut away over the ramp.
+battle.AddDeck(42.0, 24.0, 72.0, 36.0, 5.0)
+battle.AddDeck(36.0, 60.0, 60.0, 36.0, 5.0)
+# Springs: under the deck, and down in the low ground.
+battle.AddSpring(21.0, 69.0)
+battle.AddSpring(66.0, 15.0)
+battle.AddSpring(30.0, -78.0)
+battle.AddSpring(-18.0, -81.0)
+# Pads on the flats: one up here, and down there one toward the east ramp.
+battle.AddPad(-69.0, 27.0, 0.0)
+battle.AddPad(-36.0, -75.0, 90.0)
+battle.AddPad(72.0, -40.5, 0.0)
+
+battle.AddSpawn(0.0, -78.0)
+battle.AddSpawn(0.0, 78.0)
+battle.AddSpawn(-78.0, 0.0)
+battle.AddSpawn(78.0, 0.0)
+battle.AddSpawn(54.0, -54.0)
+battle.AddSpawn(-54.0, 54.0)
+battle.AddSpawn(54.0, 54.0)
+battle.AddSpawn(-66.0, -66.0)
+
+# Boxes: on the hills, and on the deck.
+battle.AddPickup(-33.0, -48.0)
+battle.AddPickup(42.0, 36.0)
+battle.AddPickup(-30.0, 57.0)
+battle.AddPickup(30.0, -45.0)
+battle.AddPickup(66.0, -66.0)
+battle.AddPickup(-66.0, 66.0)
+battle.AddPickupUp(42.0, 24.0)
+battle.AddPickupUp(36.0, 60.0)
+
+# No bare stretches (KartArena::Faults, bare): where the ground ran on with
+# nothing on it, a bump to hop, a pad along the wall, a platform with a spring
+# beside it and a box on top, or a box.
+battle.AddHill(-32.0, 88.0, 4.0, 0.7)
+
+# ── shells (GeometryProvider::Seashell: a coiled tube; SetForm <pitch> <growth> <flat>) ──
+# At three scales, as on the desert: small ones scattered where the floor is open,
+# a mound or a spiral ramp where there is room for one, and past the rim a landmark.
+# Twirly platforms [his ask 2026-12-08, as on the bowl]: each snail now a road coiling up -- 8 wide at the mouth, 5 at
+# the top [b 4, growth 1.6], 1.6 thick [flat 0.2], three turns ~15 high, 4.8 clear between coils at the mouth and 3 at
+# the top, ~26 across; mouth sunk flush [drop = 2 b flat]; kept 13 in from the walls [|x|, |z| <= 82].
+# a whelk, 18 across and 6.5 high: a mound with a road round it to the top.
+spawn GeometryProvider::Seashell hills_mound
+hills_mound.Create(9.0, 4.0, 3.0)
+hills_mound.SetForm(-1.6, 1.6, 0.2)
+battle.AddShape(-38.0, 22.0, 60.0, 1.6)
+hills_mound.Facets() -> battle.TakeFacets()
+hills_mound.Spheres() -> battle.TakeSpheres()
+# a corkscrew, 18 across: a spiral ramp, 1 in 6.4, to 8.5 up.
+spawn GeometryProvider::Seashell hills_ramp
+hills_ramp.Create(7.0, 2.5, 1.25)
+hills_ramp.SetForm(2.4, 1.5, 0.45)
+battle.AddShape(-84.0, 84.0, 315.0, 0.3)
+hills_ramp.Facets() -> battle.TakeFacets()
+hills_ramp.Spheres() -> battle.TakeSpheres()
+# a snail, tip up and mouth in the floor, 8 across and 3 high.
+spawn GeometryProvider::Seashell hills_a
+hills_a.Create(9.0, 4.0, 3.0)
+hills_a.SetForm(-1.6, 1.6, 0.2)
+battle.AddShape(-54.0, 82.0, 0.0, 1.6)
+hills_a.Facets() -> battle.TakeFacets()
+hills_a.Spheres() -> battle.TakeSpheres()
+# a snail, tip up and mouth in the floor, 8 across and 3 high.
+spawn GeometryProvider::Seashell hills_b
+hills_b.Create(9.0, 4.0, 3.0)
+hills_b.SetForm(-1.6, 1.6, 0.2)
+battle.AddShape(-14.0, 82.0, 180.0, 1.6)
+hills_b.Facets() -> battle.TakeFacets()
+hills_b.Spheres() -> battle.TakeSpheres()
+# a snail, tip up and mouth in the floor, 8 across and 3 high.
+spawn GeometryProvider::Seashell hills_c
+hills_c.Create(9.0, 4.0, 3.0)
+hills_c.SetForm(-1.6, 1.6, 0.2)
+battle.AddShape(-82.0, 16.0, 90.0, 1.6)
+hills_c.Facets() -> battle.TakeFacets()
+hills_c.Spheres() -> battle.TakeSpheres()
+# Past the rim: a conch, 73 across and 26 high.
+spawn GeometryProvider::Seashell hills_far
+hills_far.Create(30.0, 9.0, 2.5)
+hills_far.SetForm(1.4, 4.2, 0.38)
+battle.AddScenery(150.0, 0.0, 90.0)
+hills_far.Facets() -> battle.TakeFacets()

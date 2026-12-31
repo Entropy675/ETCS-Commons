@@ -1,0 +1,28 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<link rel="icon" type="image/svg+xml" href="/favicon/favicon.svg">
+<link rel="apple-touch-icon" href="/favicon/apple-touch-icon.png">
+<link rel="manifest" href="/favicon/site.webmanifest">
+<title>ETCS kart</title>
+<link rel="stylesheet" href="stage.css">
+</head>
+<body>
+<div id="layout">
+  <header>
+    <a class="brand" href="/">ETCS kart</a>
+    <button type="button" data-call="battle.Abandon" title="Esc does the same">back to the lobby</button>
+    <button id="fsbtn" type="button" title="fill the screen">expand</button>
+    <form id="with"></form>
+  </header>
+  <div id="stage"><canvas id="canvas" width="1024" height="768" oncontextmenu="return false"></canvas></div>
+</div>
+<script src="stage_fullscreen.js"></script>
+<script>EtcsStageFullscreen({ stage: document.getElementById('stage'), button: document.getElementById('fsbtn') });</script>
+<script src="touch.js" data-game="battle"></script>
+<script src="session.js" data-game="battle" data-leave="Practice" data-host="KartProvider/scripts/kart_host.etcs" data-join="KartProvider/scripts/kart_join.etcs"></script>
+<script src="/shell/terminal.js" data-run="kart.etcs" data-holds="200"></script>
+</body>
+</html>

@@ -1,0 +1,83 @@
+#!/usr/bin/env etcs
+#IMPORT ACE_ROOT/modules
+
+# One row of the layer window, 232 by 26.
+#
+#     run paint_layer_row.etcs row=<CompositeDrawable2D> list=<PaintLayerPanel> palette=<PaintPalette>
+#
+# `row` is where the window puts it, and everything here is placed in its space,
+# so one file serves every row. They are registered from the top of the window
+# down, which is the order this is run in.
+#
+# [eye][picture][name ........][up/down][x]. The rectangle under all of them is
+# ordered below them, so a press on the eye is the eye's (PaintSeam.h: paint_pick).
+
+requires row  [Drawable]
+requires list [PaintLayerPanel]
+requires palette [PaintPalette]
+
+row.spawn(RenderProvider::PolygonDrawable2D bg)
+bg.Create()
+bg.AddPoint(0, 0)
+bg.AddPoint(232, 0)
+bg.AddPoint(232, 26)
+bg.AddPoint(0, 26)
+bg.SetFill(0.18, 0.18, 0.22, 1.0)
+bg.SetOrder(1)
+
+row.spawn(RenderProvider::PolygonDrawable2D eye)
+eye.Create()
+eye.SetOval(2, 8, 18, 10)
+eye.SetFill(0.85, 0.85, 0.88, 1.0)
+eye.SetOrder(2)
+
+row.spawn(RenderProvider::CompositeDrawable2D thumb)
+thumb.Create(24, 24)
+thumb.SetPosition(24, 1)
+thumb.SetOrder(2)
+thumb.SetRetain(1)
+
+row.spawn(RenderProvider::TextLabel name)
+name.Create()
+name.SetPosition(54, 9)
+name.SetSize(1)
+name.SetColor(0.90, 0.90, 0.94, 1.0)
+name.SetText(-)
+name.SetOrder(2)
+
+row.spawn(RenderProvider::PolygonDrawable2D del)
+del.Create()
+del.AddPoint(212, 5)
+del.AddPoint(228, 5)
+del.AddPoint(228, 21)
+del.AddPoint(212, 21)
+del.SetFill(0.75, 0.28, 0.30, 1.0)
+del.SetOrder(2)
+
+list.AddRow(@bg, @eye, @thumb, @name, @del)
+run paint_eye.etcs eye=eye list=list
+
+# Into the layer above, and into the one below (PaintDocument::MergeLayer).
+row.spawn(RenderProvider::PolygonDrawable2D up)
+up.Create()
+up.AddPoint(200, 3)
+up.AddPoint(207, 12)
+up.AddPoint(193, 12)
+up.SetFill(0.62, 0.62, 0.68, 1.0)
+up.SetOrder(2)
+list.RowNode(up, @up)
+
+row.spawn(RenderProvider::PolygonDrawable2D down)
+down.Create()
+down.AddPoint(193, 14)
+down.AddPoint(207, 14)
+down.AddPoint(200, 23)
+down.SetFill(0.62, 0.62, 0.68, 1.0)
+down.SetOrder(2)
+list.RowNode(down, @down)
+
+palette.AddHint(@eye, Shows this layer or hides it. While the pointer is here the others are faint.)
+palette.AddHint(@name, Press to give it another name, drag to carry it up or down.)
+palette.AddHint(@up, Makes one layer of this and the one above. Undo does not part them.)
+palette.AddHint(@down, Makes one layer of this and the one below. Undo does not part them.)
+palette.AddHint(@del, Takes this layer out. Undo does not bring it back.)

@@ -1,0 +1,8 @@
+#!/usr/bin/env etcs
+#IMPORT ACE_ROOT/modules
+
+# A GUEST'S COPY OF THE HOST'S BATTLE, from what entered it.
+#   detach KartProvider/scripts/kart_follow.etcs far=<the host's battle> battle=<KartBattle>
+requires far
+requires battle [KartBattle]
+far.Inputs() -> battle.Follow()

@@ -1,0 +1,9 @@
+#!/usr/bin/env etcs
+#IMPORT ACE_ROOT/modules
+
+# THE BATTLE ON THE FRAME EDGE: the host's time, and what is drawn, moved by the
+# thread that draws and just before it does (Surface.BeforeFrame).
+#   detach KartProvider/scripts/kart_frames.etcs view=<Surface> battle=<KartBattle>
+requires view [Surface]
+requires battle [KartBattle]
+view.BeforeFrame(@battle Frame)

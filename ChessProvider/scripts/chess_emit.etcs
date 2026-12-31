@@ -1,0 +1,8 @@
+#!/usr/bin/env etcs
+#IMPORT ACE_ROOT/modules
+
+# A GUEST'S PLACE AT THE HOST'S GAME: its words, for as long as this runs.
+#   detach ChessProvider/scripts/chess_emit.etcs game=<ChessGame> far=<the host's game>
+requires game [ChessGame]
+requires far
+game.Emit() -> far.Take()

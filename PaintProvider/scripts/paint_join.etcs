@@ -1,0 +1,30 @@
+#!/usr/bin/env etcs
+#IMPORT ACE_ROOT/modules
+
+# DRAW ON SOMEBODY'S PAGE, BY THEIR NAME.
+#
+#     spawn NetworkProvider::Session session
+#     session.SetName(bob)
+#     session.Seek(ann)
+#     share.Join(bob ann)
+#     run PaintProvider/scripts/paint_join.etcs share=share session=session
+#
+# The page of `share` becomes this runtime's copy of theirs, with a seat at it. The
+# hall knows who there is: `hall.Find(paint)`.
+
+requires share [PaintShare]
+requires session [Session]
+
+spawn NetworkProvider::Peer hall_peer
+spawn NetworkProvider::Lobby hall
+session.Hall(@hall_peer @hall)
+
+spawn NetworkProvider::Peer peer
+session.Join(@hall @peer)
+spawn PaintProvider::PaintShare far
+far.spawn(NetworkProvider::Remote rfar)
+rfar.Bind(game @peer)
+
+share.Begin()
+detach paint_follow.etcs far=far share=share
+detach paint_emit.etcs share=share far=far

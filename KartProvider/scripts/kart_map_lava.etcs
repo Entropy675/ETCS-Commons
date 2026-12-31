@@ -1,0 +1,143 @@
+#!/usr/bin/env etcs
+# LAVA: a pool of it in the middle, and a kart that goes in is out. An island
+# in the pool with a causeway to each shore; over the island a deck, and a
+# scaffold from it over each causeway -- two ways across, to two heights. Two
+# ring roads in the air round it all: one over the shore, one higher along
+# the arena's wall, and a ramp up to each from every side.
+#   run kart_map_lava.etcs battle=<KartBattle>
+# AddBlock <x> <z> <width> <depth> <height> <yaw>; AddRamp <x> <z> <yaw> <width>
+# <up> <flat> <down> <height>; AddHill <x> <z> <radius> <height>; AddPad <x> <z>
+# <yaw>; AddSpring <x> <z>; AddDeck <x> <z> <width> <depth> <height>; AddPit <x>
+# <z> <width> <depth> <deep>; AddPickupUp <x> <z>, a box on the deck over the
+# spot (KartArena.h). A ramp rises, and a pad pushes, toward its yaw (0 +z,
+# 90 +x, 180 -z, 270 -x); what is in a pit stands on its floor.
+# AddLava <x> <z> <width> <depth> <deep> is a pit of lava; a ramp in it that is
+# all level top, as high as the lava is deep, is ground across it.
+requires battle [KartBattle]
+battle.AddMap(lava)
+
+# The pool: a hundred and eight square, three deep, and nothing to climb out
+# by.
+battle.AddLava(0.0, 0.0, 108.0, 108.0, 3.0)
+# In it, as high as it is deep: the island, and a causeway nine wide to the
+# middle of each shore. No rails.
+battle.AddRamp(0.0, 0.0, 0.0, 36.0, 0.0, 36.0, 0.0, 3.0)
+battle.AddRamp(0.0, 36.0, 0.0, 9.0, 0.0, 36.0, 0.0, 3.0)
+battle.AddRamp(36.0, 0.0, 90.0, 9.0, 0.0, 36.0, 0.0, 3.0)
+battle.AddRamp(0.0, -36.0, 180.0, 9.0, 0.0, 36.0, 0.0, 3.0)
+battle.AddRamp(-36.0, 0.0, 270.0, 9.0, 0.0, 36.0, 0.0, 3.0)
+# Pads on the causeways: in to the island from north and south, out from it
+# to east and west.
+battle.AddPad(0.0, 43.5, 180.0)
+battle.AddPad(0.0, -43.5, 0.0)
+battle.AddPad(43.5, 0.0, 90.0)
+battle.AddPad(-43.5, 0.0, 270.0)
+# Over the island, the high spot: a deck five up, and from each of its sides
+# a scaffold nine wide over the causeway below, out to the inner ring.
+battle.AddDeck(0.0, 0.0, 24.0, 24.0, 5.0)
+battle.AddDeck(0.0, 33.0, 9.0, 42.0, 5.0)
+battle.AddDeck(33.0, 0.0, 42.0, 9.0, 5.0)
+battle.AddDeck(0.0, -33.0, 9.0, 42.0, 5.0)
+battle.AddDeck(-33.0, 0.0, 42.0, 9.0, 5.0)
+# The inner ring road: five up, round the pool's shore -- lava on one side.
+# (Each side's piece runs on over one corner.)
+battle.AddDeck(6.0, 60.0, 120.0, 12.0, 5.0)
+battle.AddDeck(60.0, -6.0, 12.0, 120.0, 5.0)
+battle.AddDeck(-6.0, -60.0, 120.0, 12.0, 5.0)
+battle.AddDeck(-60.0, 6.0, 12.0, 120.0, 5.0)
+# The outer ring road: seven and a half up, along the arena's wall and
+# higher than it -- the way out of the arena on one side.
+battle.AddDeck(6.0, 90.0, 180.0, 12.0, 7.5)
+battle.AddDeck(90.0, -6.0, 12.0, 180.0, 7.5)
+battle.AddDeck(-6.0, -90.0, 180.0, 12.0, 7.5)
+battle.AddDeck(-90.0, 6.0, 12.0, 180.0, 7.5)
+# Between the rings, on every side: a ramp up to each, and a spur on from
+# its top beside the ring it is for -- up, straight on, and over onto it.
+battle.AddRamp(51.0, 70.5, 270.0, 9.0, 30.0, 0.0, 0.0, 5.0)
+battle.AddRamp(70.5, -51.0, 0.0, 9.0, 30.0, 0.0, 0.0, 5.0)
+battle.AddRamp(-51.0, -70.5, 90.0, 9.0, 30.0, 0.0, 0.0, 5.0)
+battle.AddRamp(-70.5, 51.0, 180.0, 9.0, 30.0, 0.0, 0.0, 5.0)
+battle.AddDeck(18.0, 70.5, 36.0, 9.0, 5.0)
+battle.AddDeck(70.5, -18.0, 9.0, 36.0, 5.0)
+battle.AddDeck(-18.0, -70.5, 36.0, 9.0, 5.0)
+battle.AddDeck(-70.5, 18.0, 9.0, 36.0, 5.0)
+battle.AddRamp(-43.5, 79.5, 90.0, 9.0, 45.0, 0.0, 0.0, 7.5)
+battle.AddRamp(79.5, 43.5, 180.0, 9.0, 45.0, 0.0, 0.0, 7.5)
+battle.AddRamp(43.5, -79.5, 270.0, 9.0, 45.0, 0.0, 0.0, 7.5)
+battle.AddRamp(-79.5, -43.5, 0.0, 9.0, 45.0, 0.0, 0.0, 7.5)
+battle.AddDeck(-3.0, 79.5, 36.0, 9.0, 7.5)
+battle.AddDeck(79.5, 3.0, 9.0, 36.0, 7.5)
+battle.AddDeck(3.0, -79.5, 36.0, 9.0, 7.5)
+battle.AddDeck(-79.5, -3.0, 9.0, 36.0, 7.5)
+# Springs: under the inner ring's corners, up through it; and two on the
+# island, up to the high spot for a kart going fast enough.
+battle.AddSpring(60.0, 60.0)
+battle.AddSpring(-60.0, 60.0)
+battle.AddSpring(60.0, -60.0)
+battle.AddSpring(-60.0, -60.0)
+battle.AddSpring(15.0, 15.0)
+battle.AddSpring(-15.0, -15.0)
+
+# In the corners between the rings, and at the head of every causeway.
+battle.AddSpawn(75.0, 75.0)
+battle.AddSpawn(-75.0, -75.0)
+battle.AddSpawn(75.0, -75.0)
+battle.AddSpawn(-75.0, 75.0)
+battle.AddSpawn(0.0, -60.0)
+battle.AddSpawn(0.0, 60.0)
+battle.AddSpawn(60.0, 0.0)
+battle.AddSpawn(-60.0, 0.0)
+
+# Boxes: the high spot and the island under it; the middle of every scaffold;
+# the outer ring's corners; and two on the island's own corners.
+battle.AddPickupUp(0.0, 0.0)
+battle.AddPickup(0.0, 0.0)
+battle.AddPickupUp(0.0, 33.0)
+battle.AddPickupUp(0.0, -33.0)
+battle.AddPickupUp(33.0, 0.0)
+battle.AddPickupUp(-33.0, 0.0)
+battle.AddPickupUp(88.5, 88.5)
+battle.AddPickupUp(-88.5, 88.5)
+battle.AddPickupUp(88.5, -88.5)
+battle.AddPickupUp(-88.5, -88.5)
+battle.AddPickup(15.0, -15.0)
+battle.AddPickup(-15.0, 15.0)
+
+# ── shells (GeometryProvider::Seashell: a coiled tube; SetForm <pitch> <growth> <flat>) ──
+# At three scales, as on the desert: small ones scattered where the floor is open,
+# a mound or a spiral ramp where there is room for one, and past the rim a landmark.
+# Here the open floor is lava: the shells stand on its floor as islands to jump across.
+# an ammonite, a flat coil 19 across standing on the lava floor, its top half a unit over the shore: an island.
+spawn GeometryProvider::Seashell lava_ne
+lava_ne.Create(8.0, 2.2, 2.0)
+lava_ne.SetForm(0.0, 3.0, 0.8)
+battle.AddShape(38.0, 38.0, 0.0, 0.0)
+lava_ne.Facets() -> battle.TakeFacets()
+lava_ne.Spheres() -> battle.TakeSpheres()
+# an ammonite, a flat coil 19 across standing on the lava floor, its top half a unit over the shore: an island.
+spawn GeometryProvider::Seashell lava_sw
+lava_sw.Create(8.0, 2.2, 2.0)
+lava_sw.SetForm(0.0, 3.0, 0.8)
+battle.AddShape(-38.0, -38.0, 180.0, 0.0)
+lava_sw.Facets() -> battle.TakeFacets()
+lava_sw.Spheres() -> battle.TakeSpheres()
+# an ammonite, a flat coil 19 across standing on the lava floor, its top half a unit over the shore: an island.
+spawn GeometryProvider::Seashell lava_se
+lava_se.Create(8.0, 2.2, 2.0)
+lava_se.SetForm(0.0, 3.0, 0.8)
+battle.AddShape(38.0, -38.0, 90.0, 0.0)
+lava_se.Facets() -> battle.TakeFacets()
+lava_se.Spheres() -> battle.TakeSpheres()
+# an ammonite, a flat coil 19 across standing on the lava floor, its top half a unit over the shore: an island.
+spawn GeometryProvider::Seashell lava_nw
+lava_nw.Create(8.0, 2.2, 2.0)
+lava_nw.SetForm(0.0, 3.0, 0.8)
+battle.AddShape(-38.0, 38.0, 270.0, 0.0)
+lava_nw.Facets() -> battle.TakeFacets()
+lava_nw.Spheres() -> battle.TakeSpheres()
+# Past the rim: a conch, 73 across and 26 high.
+spawn GeometryProvider::Seashell lava_far
+lava_far.Create(30.0, 9.0, 2.5)
+lava_far.SetForm(1.4, 4.2, 0.38)
+battle.AddScenery(0.0, -150.0, 180.0)
+lava_far.Facets() -> battle.TakeFacets()

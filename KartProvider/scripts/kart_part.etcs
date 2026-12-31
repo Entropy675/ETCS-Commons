@@ -1,0 +1,10 @@
+#!/usr/bin/env etcs
+# One node for a part of a kart: held in the body's frame, so it goes and turns
+# with it, and given the part's place, shape and material when a driver picks
+# what to drive (KartBattle::dressLocked). Hidden until then.
+#   run kart_part.etcs kart=<Scene3D> battle=<KartBattle>
+requires kart [Scene3D]
+requires battle [KartBattle]
+kart.spawn(RenderProvider::Scene3D part)
+part.Create(1.0, 1.0, 1.0)
+battle.AddPart(@kart @part)

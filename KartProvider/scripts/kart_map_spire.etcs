@@ -1,0 +1,118 @@
+#!/usr/bin/env etcs
+# SPIRE: three levels, and only shells between them. On the floor, the pads and the
+# boxes and the open lanes; along every wall a ring road 4.75 up, its sides sheer,
+# reached only by the corkscrew in each corner, whose road winds up to the ring's
+# corner platform; and in the middle a great corkscrew, two and a half turns round
+# itself, its mouth 9.82 up the summit, with a box on it. Fall off the ring and
+#   run kart_map_spire.etcs battle=<KartBattle>
+requires battle [KartBattle]
+battle.AddMap(spire)
+
+# The summit is the great corkscrew's own mouth, 9.82 up: a box on its road's end.
+battle.AddPickupUp(-13.8, -2.1)
+
+# The ring: a road 4.75 up along every wall, its sides sheer -- up only by a corner's corkscrew.
+battle.AddRamp(0.0, 86.0, 90.0, 12.0, 0.0, 128.0, 0.0, 4.75)
+battle.AddRamp(0.0, -86.0, 90.0, 12.0, 0.0, 128.0, 0.0, 4.75)
+battle.AddRamp(86.0, 0.0, 0.0, 12.0, 0.0, 128.0, 0.0, 4.75)
+battle.AddRamp(-86.0, 0.0, 0.0, 12.0, 0.0, 128.0, 0.0, 4.75)
+battle.AddRamp(75.0, 75.0, 0.0, 22.0, 0.0, 22.0, 0.0, 4.75)
+battle.AddPickupUp(79.0, 79.0)
+battle.AddRamp(-75.0, 75.0, 0.0, 22.0, 0.0, 22.0, 0.0, 4.75)
+battle.AddPickupUp(-79.0, 79.0)
+battle.AddRamp(-75.0, -75.0, 0.0, 22.0, 0.0, 22.0, 0.0, 4.75)
+battle.AddPickupUp(-79.0, -79.0)
+battle.AddRamp(75.0, -75.0, 0.0, 22.0, 0.0, 22.0, 0.0, 4.75)
+battle.AddPickupUp(79.0, -79.0)
+
+# SetForm pitch growth flat; AddShape x z yaw drop. Each sunk by its tip's height, so its road
+# starts at the floor; placed so its mouth's road meets a plateau's edge (Claude's gen_map_spire.py).
+# the great corkscrew in the middle: two and a half turns up, its mouth the summit
+spawn GeometryProvider::Seashell spire_great
+spire_great.Create(14, 3, 2.5)
+spire_great.SetForm(1.4, 1.4, 0.45)
+battle.AddShape(0.0, 0.0, 8.6, 1.88)
+spire_great.Facets() -> battle.TakeFacets()
+spire_great.Spheres() -> battle.TakeSpheres()
+# the corners' corkscrews: a turn and a half up to the ring's corner platforms
+spawn GeometryProvider::Seashell spire_c0
+spire_c0.Create(8, 2.6, 1.5)
+spire_c0.SetForm(1.2, 1.3, 0.45)
+battle.AddShape(58.6, 69.7, 143.6, 1.75)
+spire_c0.Facets() -> battle.TakeFacets()
+spire_c0.Spheres() -> battle.TakeSpheres()
+spawn GeometryProvider::Seashell spire_c1
+spire_c1.Create(8, 2.6, 1.5)
+spire_c1.SetForm(1.2, 1.3, 0.45)
+battle.AddShape(-69.7, 58.6, 233.6, 1.75)
+spire_c1.Facets() -> battle.TakeFacets()
+spire_c1.Spheres() -> battle.TakeSpheres()
+spawn GeometryProvider::Seashell spire_c2
+spire_c2.Create(8, 2.6, 1.5)
+spire_c2.SetForm(1.2, 1.3, 0.45)
+battle.AddShape(-58.6, -69.7, 323.6, 1.75)
+spire_c2.Facets() -> battle.TakeFacets()
+spire_c2.Spheres() -> battle.TakeSpheres()
+spawn GeometryProvider::Seashell spire_c3
+spire_c3.Create(8, 2.6, 1.5)
+spire_c3.SetForm(1.2, 1.3, 0.45)
+battle.AddShape(69.7, -58.6, 53.6, 1.75)
+spire_c3.Facets() -> battle.TakeFacets()
+spire_c3.Spheres() -> battle.TakeSpheres()
+# snails on the floor, between the corners and the middle
+spawn GeometryProvider::Seashell spire_s0
+spire_s0.Create(2.6, 1.6, 2.5)
+spire_s0.SetForm(-0.7, 3.8, 0.92)
+battle.AddShape(44.0, 44.0, 45.0, 0.4)
+spire_s0.Facets() -> battle.TakeFacets()
+spire_s0.Spheres() -> battle.TakeSpheres()
+spawn GeometryProvider::Seashell spire_s1
+spire_s1.Create(2.6, 1.6, 2.5)
+spire_s1.SetForm(-0.7, 3.8, 0.92)
+battle.AddShape(-44.0, 44.0, 135.0, 0.4)
+spire_s1.Facets() -> battle.TakeFacets()
+spire_s1.Spheres() -> battle.TakeSpheres()
+spawn GeometryProvider::Seashell spire_s2
+spire_s2.Create(2.6, 1.6, 2.5)
+spire_s2.SetForm(-0.7, 3.8, 0.92)
+battle.AddShape(-44.0, -44.0, 225.0, 0.4)
+spire_s2.Facets() -> battle.TakeFacets()
+spire_s2.Spheres() -> battle.TakeSpheres()
+spawn GeometryProvider::Seashell spire_s3
+spire_s3.Create(2.6, 1.6, 2.5)
+spire_s3.SetForm(-0.7, 3.8, 0.92)
+battle.AddShape(44.0, -44.0, 315.0, 0.4)
+spire_s3.Facets() -> battle.TakeFacets()
+spire_s3.Spheres() -> battle.TakeSpheres()
+# a tall auger to the north-east, and a nautilus to the south-west
+spawn GeometryProvider::Seashell spire_far_ne
+spire_far_ne.Create(10.0, 4.0, 5.0)
+spire_far_ne.SetForm(5.0, 3.0, 1.0)
+battle.AddScenery(140.0, 140.0, 0.0)
+spire_far_ne.Facets() -> battle.TakeFacets()
+spawn GeometryProvider::Seashell spire_far_sw
+spire_far_sw.Create(22.0, 12.0, 1.5)
+spire_far_sw.SetForm(0.6, 8.0, 0.7)
+battle.AddScenery(-150.0, -150.0, 200.0)
+spire_far_sw.Facets() -> battle.TakeFacets()
+
+# The floor: spawns round the middle, pads along the lanes sending a kart round,
+# springs to the side, boxes where the lanes cross.
+battle.AddSpawn(0.0, 52.0)
+battle.AddSpawn(0.0, -52.0)
+battle.AddSpawn(52.0, 0.0)
+battle.AddSpawn(-52.0, 0.0)
+battle.AddSpawn(30.0, 62.0)
+battle.AddSpawn(-30.0, -62.0)
+battle.AddSpawn(62.0, -30.0)
+battle.AddSpawn(-62.0, 30.0)
+battle.AddPad(0.0, 68.0, 270.0)
+battle.AddPad(68.0, 0.0, 180.0)
+battle.AddPad(0.0, -68.0, 90.0)
+battle.AddPad(-68.0, 0.0, 0.0)
+battle.AddSpring(26.0, -48.0)
+battle.AddSpring(-26.0, 48.0)
+battle.AddPickup(0.0, 36.0)
+battle.AddPickup(36.0, 0.0)
+battle.AddPickup(0.0, -36.0)
+battle.AddPickup(-36.0, 0.0)

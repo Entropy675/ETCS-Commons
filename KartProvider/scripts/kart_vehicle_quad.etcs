@@ -1,0 +1,36 @@
+#!/usr/bin/env etcs
+# THE QUAD: short and nimble -- the tightest turn there is, on a short base and a
+# quick wheel, leaning into its turns as its rider does; a light ram, a small target.
+#   run kart_vehicle_quad.etcs battle=<KartBattle>
+requires battle [KartBattle]
+battle.AddVehicle(quad)
+battle.Tune(top 24)
+battle.Tune(boost 32 18)
+battle.Tune(push 3 11 2.2)
+battle.Tune(brake 22)
+battle.Tune(reverse 5 6)
+battle.Tune(coast 0.6)
+battle.Tune(steer 0.6 0.55 1.2 3.2)
+battle.Tune(wheelbase 1.2)
+battle.Tune(grip 22 11)
+battle.Tune(slide 0.56 0.25)
+battle.Tune(tyres 4 0.6 0.5)
+battle.Tune(body 0.9 0.5 1.4)
+battle.Tune(tyre 0.5 0.26 0.04)
+battle.Tune(reach 0.85)
+battle.Tune(lean 0.3)
+battle.Tune(ram 15)
+# 0.9 across, 0.5 up, 1.4 along: a box at (x, y, z) sized (w, h, d) in metres is
+# x/0.9 y/0.5 z/1.4 w/0.9 h/0.5 d/1.4.
+# the frame and engine
+battle.Tune(box 0.0000 -0.2000 0.0000 0.6667 0.6000 0.8571)
+# the fenders over each pair of wheels
+battle.Tune(box 0.0000 0.2000 0.3929 1.1111 0.1600 0.3214)
+battle.Tune(box 0.0000 0.2000 -0.3929 1.1111 0.1600 0.3214)
+# the seat
+battle.Tune(box 0.0000 0.3000 -0.0714 0.3889 0.3000 0.4286)
+# the bars
+battle.Tune(box 0.0000 0.7000 0.2500 0.8889 0.1000 0.0357)
+# the rider: a body and a helmet
+battle.Tune(box 0.0000 1.1000 -0.0357 0.4444 1.0000 0.1786)
+battle.Tune(box 0.0000 1.8000 0.0000 0.2778 0.4400 0.1786)
