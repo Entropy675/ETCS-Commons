@@ -9,3 +9,5 @@ Makefile
 .ace_exports_kernel.map
 *.db
 *.db-*
+*.wasm
+WindowProvider/scripts/www/etcs.js
