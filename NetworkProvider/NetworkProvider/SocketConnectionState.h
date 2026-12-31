@@ -145,7 +145,7 @@ public:
     // told the idle window can close on its own schedule instead of being
     // surprised by a reset mid-request. Raised from 10: under keep-alive this
     // is now an IDLE window between requests, not a whole-request budget, and
-    // 10s would reap a connection between two of the chess client's own polls.
+    // 10s would reap a connection between two of a page's own polls.
     static constexpr int TIMEOUT_SECONDS = 30;
 private:
 

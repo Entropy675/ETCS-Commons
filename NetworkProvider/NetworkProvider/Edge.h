@@ -157,6 +157,9 @@ struct Credentials
     static Credentials of(int fd)
     {
         Credentials c;
+#if defined(__EMSCRIPTEN__)
+        (void)fd;
+#else
         sockaddr_storage at{};
         socklen_t        len = sizeof at;
         ucred            cr{};
@@ -164,6 +167,7 @@ struct Credentials
         if (::getsockname(fd, reinterpret_cast<sockaddr*>(&at), &len) == 0 && at.ss_family == AF_UNIX
             && ::getsockopt(fd, SOL_SOCKET, SO_PEERCRED, &cr, &clen) == 0)
         { c.known = true; c.uid = cr.uid; c.pid = cr.pid; }
+#endif
         return c;
     }
 };
@@ -267,7 +271,7 @@ public:
     // This side dials, and dials again whenever the link is lost, until the
     // edge is ended or the two turn out to be of different epochs. The first
     // try is not repeated: whoever asked for it is waiting on the answer.
-    void dial(const std::string& url, bool insecure)
+    void dial(const std::string& url, bool insecure, const std::function<std::string()>& cookie = {})
     {
         int  wait_ms = kFirstWaitMs;
         bool ever    = false;
@@ -275,7 +279,7 @@ public:
         {
             std::string in, why;
             bool parted = false;
-            auto wire = etcs_ws::dial(url, insecure, *bell_, why);
+            auto wire = etcs_ws::dial(url, insecure, *bell_, why, cookie ? cookie() : std::string());
             if (wire && greet(*wire, in, why, parted))
             {
                 ETCS_LOG("Edge", (ever ? "linked again to '" : "linked to '") << farName() << "' at " << url << ".");
@@ -344,7 +348,7 @@ public:
     int channel(const std::string& name)
     {
         int sv[2];
-        if (::socketpair(AF_UNIX, SOCK_STREAM | SOCK_CLOEXEC, 0, sv) != 0) return -1;
+        if (!etcs_ws::pair(sv)) return -1;
         etcs_ws::set_nonblocking(sv[1]);
         {
             std::lock_guard<std::mutex> l(mu_);
@@ -592,7 +596,7 @@ private:
                 polled.push_back({ c.fd, ev, 0 });
                 which.push_back(id);
             }
-            const int r = ::poll(polled.data(), polled.size(), w.more() ? 0 : kQuietMs);
+            const int r = ::poll(polled.data(), polled.size(), w.more() ? 0 : w.probes() ? kQuietMs : -1);
             if (r < 0 && errno != EINTR) break;
             if (r == 0 && !w.more())
             {
@@ -708,7 +712,7 @@ private:
                 if (!r.s.empty()) ETCS_LOG("Edge", "'" << farName() << "' refused a stream: " << r.s);
                 c.far_ends = c.far_gone = true;
                 // A producer here is writing to nobody: it is told now.
-                ::shutdown(c.fd, SHUT_RD);
+                etcs_ws::shut(c.fd, SHUT_RD);
                 c.ended = true;
                 fill(id, c);
                 return true;
@@ -735,7 +739,7 @@ private:
             c.taken = 0;
         }
         if (c.left() == 0 && c.far_gone) { drop(id); return; }
-        if (c.left() == 0 && c.far_ends && !c.shut) { ::shutdown(c.fd, SHUT_WR); c.shut = true; }
+        if (c.left() == 0 && c.far_ends && !c.shut) { etcs_ws::shut(c.fd, SHUT_WR); c.shut = true; }
     }
     // The end here is gone: what was on its way to it is dropped, and given
     // back, so the far side is not left waiting on credit.
@@ -786,6 +790,7 @@ private:
         r = reach(publisher_, name);
         ETCS::Entity* e = ETCS::etcs_resolve_rid_anywhere(&ETCS::getLoader(), r.rid);
         if (!e) { why = "nothing is published as '" + name + "'"; return nullptr; }
+        if (ETCS::MirrorBuffer::localFrame(e)) { why = "'" + name + "' is of the local frame"; return nullptr; }
         if (!Stages(*e).accept(who())) { why = "'" + name + "' does not take this side"; return nullptr; }
         return e;
     }
@@ -856,7 +861,8 @@ private:
         data.writeRaw(io.buf, io.written);
         {
             As as(this);
-            try { e->call(ETCS::Buffer(key.c_str()), data, span.ctx); }
+            // The far side is outside: a tree that keeps what enters keeps this too.
+            try { ETCS::Entity::callFromOutside(e, ETCS::Buffer(key.c_str()), data, span.ctx); }
             catch (const std::exception& x) { answer(id, false, std::string("it failed: ") + x.what()); return; }
         }
         // Looked up again: the verb may have been what deleted it, and then
@@ -876,7 +882,7 @@ private:
         std::string why;
         if (!node(name, at, why)) return no(why);
         int sv[2];
-        if (::socketpair(AF_UNIX, SOCK_STREAM | SOCK_CLOEXEC, 0, sv) != 0) return no("no descriptor left here");
+        if (!etcs_ws::pair(sv)) return no("no descriptor left here");
         etcs_ws::set_nonblocking(sv[1]);
         channels_[id].fd = sv[1];
         // The core's half: it reads the offer, asks whether that action is

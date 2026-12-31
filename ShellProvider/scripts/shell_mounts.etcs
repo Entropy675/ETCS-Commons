@@ -1,0 +1,18 @@
+#!/usr/bin/env etcs
+#IMPORT ACE_ROOT/modules
+
+# What a page with a terminal needs from its server, whatever else is there:
+#
+#   /shell/   the corner terminal, and a page that is only that
+#   /wasm/    the browser runtime, from the one place `ace wasm make` writes it
+#
+#     run ShellProvider/scripts/shell_mounts.etcs tree=tree
+
+requires tree [FileHtmlPage]
+tree.MountTree(shell ACE_ROOT/modules/ShellProvider/scripts/www)
+tree.MountTree(wasm ACE_ROOT/bin/wasm)
+
+# The canvas's standard set, by the names its scripts are run as at a prompt.
+tree.MountFile(RenderProvider/scripts/throbber.etcs ACE_ROOT/modules/RenderProvider/scripts/throbber.etcs)
+tree.MountFile(RenderProvider/scripts/logo.etcs ACE_ROOT/modules/RenderProvider/scripts/logo.etcs)
+tree.MountFile(RenderProvider/scripts/alert.etcs ACE_ROOT/modules/RenderProvider/scripts/alert.etcs)

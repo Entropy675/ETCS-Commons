@@ -49,7 +49,12 @@ private:
  *                          answers, and makes `lobby` its surface
  *   Host(@room @lobby ...) hosts that room under a fresh address there, and
  *                          lists it in the hall with the tags given
- *   Join(<name> @lobby @peer)  links that peer to the session of that name
+ *   Listed(0|1)            whether that listing carries `open`: whether anyone
+ *                          may find what is hosted here
+ *   Join(<name> @lobby @peer)  links that peer to the session of that name, or
+ *                          with no name to the one Seek named
+ *   Reach(@peer <path>)    links that peer to <path> on the first site's server,
+ *                          for a room that is not met through a hall
  *
  * The entities are the script's own: what a room publishes and what a guest
  * binds of it is no business of this.
@@ -58,6 +63,8 @@ private:
  * site's LinkHub. The sites are its children, tried in this order: this
  * machine's own, in case there is a server here to connect to, then those the
  * environment names (ETCS_HUBS, "<address> [insecure], ..."), then AddSite's.
+ * In a page the first is the server the page came from, and there is no
+ * environment.
  *
  * A hall forgets a name with the link it came over, so when the link to the
  * hall is lost and back, what is hosted is listed again.
@@ -74,6 +81,15 @@ public:
         name_ = n;
         return true;
     }
+    // Whom to join, for a script that is to join whoever it is told to.
+    bool Seek(const std::string& n)
+    {
+        if (!word(n)) return false;
+        std::lock_guard<std::mutex> lock(mu_);
+        sought_ = n;
+        return true;
+    }
+    std::string Sought() const { std::lock_guard<std::mutex> lock(mu_); return sought_; }
     // Made up the first time it is asked for, if none was given.
     std::string Name()
     {
@@ -112,6 +128,26 @@ public:
         said = "no hall answered";
         return false;
     }
+    // A room on a site's server by its path (a LinkHub's prefix and its name),
+    // tried on the sites in their turn: in a page, the server it came from.
+    bool Reach(ETCS::RID peer, const std::string& path, const ETCS::SignalContext& ctx, std::string& said)
+    {
+        Peer* p = etcs_link::as<Peer>(peer, "Peer");
+        if (!p || path.empty()) { said = "a Peer and a path are needed"; return false; }
+        p->SetName(Name());
+        for (const auto& [hub, insecure] : sites())
+        {
+            if (ctx.isInterrupted() || ctx.isTerminated()) { said = "interrupted"; return false; }
+            // A site is named by its hub, `<server>/link`.
+            const size_t cut = hub.rfind('/');
+            ETCS::Buffer at;
+            at << hub.substr(0, cut) + "/" + path;
+            if (insecure) at << std::string("insecure");
+            if (p->Open(at, ctx)) { said = path; return true; }
+        }
+        said = "no server answered at " + path;
+        return false;
+    }
     // `said`: the address it is hosted at.
     bool Host(ETCS::RID room, ETCS::RID lobby, const std::string& tags, const ETCS::SignalContext& ctx, std::string& said)
     {
@@ -127,14 +163,45 @@ public:
             insecure = insecure_;
             listing = me + " " + address + " " + tags;
         }
-        if (!list(lobby, listing, ctx)) { said = "the hall does not take '" + me + "'"; return false; }
+        {
+            std::lock_guard<std::mutex> lock(mu_);
+            lobby_ = lobby; hosted_ = me + " " + address; tags_ = tags;
+        }
+        if (!list(lobby, listing, ctx))
+        {
+            std::lock_guard<std::mutex> lock(mu_);
+            hosted_.clear();   // nothing is hosted: Listed has nothing to say of it
+            said = "the hall does not take '" + me + "'";
+            return false;
+        }
         r->SetName(me);
         r->HostVia(address, insecure);
         said = address;
         // Listed again on every later opening of the hall's link.
         if (auto e = hallEdge(lobby))
-            e->onOpened([lobby, listing] { list(lobby, listing, ETCS::SignalContext{}); });
+            e->onOpened([self = getRID()]
+            {
+                const ETCS::LifetimeHold live = ETCS::etcs_hold_rid_anywhere(&ETCS::getLoader(), self);
+                if (!live) return;
+                if (Session* s = etcs_link::as<Session>(self, "Session")) s->relist(ETCS::SignalContext{});
+            });
         return true;
+    }
+    // What is hosted here is on the public list (the tag `open`) or off it. The
+    // hall forgets how full a name is when it is listed again, so whoever counts
+    // the seats says them after. False while nothing is hosted.
+    bool Listed(bool listed, const ETCS::SignalContext& ctx)
+    {
+        {
+            std::lock_guard<std::mutex> lock(mu_);
+            if (hosted_.empty()) return false;
+            std::string tags;
+            std::istringstream in(tags_);
+            for (std::string t; in >> t; ) if (t != "open") tags += t + " ";
+            if (listed) tags += "open";
+            tags_ = tags;
+        }
+        return relist(ctx);
     }
     bool Join(const std::string& name, ETCS::RID lobby, ETCS::RID peer, const ETCS::SignalContext& ctx, std::string& said)
     {
@@ -192,6 +259,26 @@ private:
         io >> ok;
         return ok;
     }
+    // The hosted name listed again, with the tags it has now: those changed, or a
+    // hall that forgot it. Tags that change while they are being said are said again.
+    bool relist(const ETCS::SignalContext& ctx)
+    {
+        for (;;)
+        {
+            ETCS::RID   lobby = 0;
+            std::string listing, tags;
+            {
+                std::lock_guard<std::mutex> lock(mu_);
+                if (hosted_.empty()) return false;
+                lobby = lobby_;
+                tags = tags_;
+                listing = hosted_ + " " + tags;
+            }
+            if (!list(lobby, listing, ctx)) return false;
+            std::lock_guard<std::mutex> lock(mu_);
+            if (tags == tags_) return true;
+        }
+    }
     static std::shared_ptr<etcs_link::Edge> hallEdge(ETCS::RID lobby)
     {
         std::shared_ptr<etcs_link::Edge> e;
@@ -211,8 +298,12 @@ private:
         if (!made_)
         {
             made_ = true;
+#if defined(__EMSCRIPTEN__)
+            add(etcs_ws::page_origin() + "/link", false);
+#else
             add("ws://127.0.0.1:8080/link", false);
             add("wss://127.0.0.1:8443/link", true);
+#endif
             const char* env = std::getenv("ETCS_HUBS");
             std::istringstream list(env ? env : "");
             for (std::string one; std::getline(list, one, ','); )
@@ -228,7 +319,9 @@ private:
     }
 
     mutable std::mutex mu_;
-    std::string        name_, hub_;
+    std::string        name_, hub_, sought_;
+    std::string        hosted_, tags_;     // what Host listed: "<name> <address>", and its tags
+    ETCS::RID          lobby_ = 0;
     bool               insecure_ = false;
     std::mutex         made_mu_;
     bool               made_ = false;      // the sites it starts with

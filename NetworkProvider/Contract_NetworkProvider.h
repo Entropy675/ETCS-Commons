@@ -1,9 +1,14 @@
 #ifndef NETWORKPROVIDER_CONTRACT__
 #if defined(__EMSCRIPTEN__)
-    //#define NETWORKPROVIDER_CONTRACT__
-    //#include "Web/WASMNetworkProviderType.h"
-    //typedef WASMNetworkProviderType NetworkProviderType;
-    // We don't support WASM globally yet... 
+    // A page dials and is never dialled, so it has the links and none of the
+    // servers.
+    #define NETWORKPROVIDER_CONTRACT__
+    #include "NetworkProvider/Room.h"
+    #include "NetworkProvider/Peer.h"
+    #include "NetworkProvider/Remote.h"
+    #include "NetworkProvider/Seal.h"
+    #include "NetworkProvider/Lobby.h"
+    #include "NetworkProvider/Session.h"
 #elif defined(_WIN32)
     //#define NETWORKPROVIDER_CONTRACT__
     //#include "Win/WinNetworkProviderType.h"
@@ -26,6 +31,9 @@
     #include "NetworkProvider/LinkHub.h"
     #include "NetworkProvider/Lobby.h"
     #include "NetworkProvider/Session.h"
+    #include "NetworkProvider/MailRelay.h"
+    #include "NetworkProvider/HttpsOrigin.h"
+    #include "NetworkProvider/DnsResolver.h"
 
     typedef MbedTLSContext TLSContext;
     typedef PicoHTTPParser HTTPParser;

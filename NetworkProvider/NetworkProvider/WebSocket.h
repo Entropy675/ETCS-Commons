@@ -2,7 +2,11 @@
 #define NETWORKPROVIDER_WEBSOCKET_H__
 #include "../../../ontology.h"
 #include "Bodies.h"
+#if defined(__EMSCRIPTEN__)
+#include "../Web/PageSocket.h"
+#else
 #include "TLSServerContext.h"
+#endif
 
 #include <algorithm>
 #include <cerrno>
@@ -23,17 +27,20 @@
 #include <sys/un.h>
 #include <unistd.h>
 
+#if !defined(__EMSCRIPTEN__)
 #include "mbedtls/base64.h"
 #include "mbedtls/error.h"
 #include "mbedtls/ssl.h"
 #include "mbedtls/x509_crt.h"
 #include "psa/crypto.h"
+#endif
 
 /*
  * THE WIRE UNDER A LINK: bytes both ways between two runtimes, over
  *
  *   ws:// wss://   a WebSocket, dialled here or upgraded on this server --
- *                  the one kind of socket a browser and a proxy also carry
+ *                  the one kind of socket a browser and a proxy also carry.
+ *                  In a page the browser does the frames (Web/PageSocket.h)
  *   unix:<path>    a socket file on this machine
  *
  * What rides on it is a byte stream: where one WebSocket message ends and the
@@ -52,6 +59,10 @@ namespace etcs_ws
 inline bool random_bytes(void* out, size_t n)
 {
     auto* p = static_cast<uint8_t*>(out);
+#if defined(__EMSCRIPTEN__)
+    for (; n > 256; p += 256, n -= 256) if (::getentropy(p, 256) != 0) return false;
+    return ::getentropy(p, n) == 0;
+#else
     while (n)
     {
         const ssize_t r = ::getrandom(p, n, 0);
@@ -59,13 +70,24 @@ inline bool random_bytes(void* out, size_t n)
         p += r; n -= static_cast<size_t>(r);
     }
     return true;
+#endif
 }
+
+#if !defined(__EMSCRIPTEN__)
+// Two connected descriptors, and the end of one direction of either.
+inline bool pair(int sv[2]) { return ::socketpair(AF_UNIX, SOCK_STREAM | SOCK_CLOEXEC, 0, sv) == 0; }
+inline void shut(int fd, int how) { ::shutdown(fd, how); }
+#endif
 
 inline void set_nonblocking(int fd)
 {
     const int fl = ::fcntl(fd, F_GETFL, 0);
     if (fl != -1) ::fcntl(fd, F_SETFL, fl | O_NONBLOCK);
 }
+
+// The largest frame written here, and the largest one taken.
+constexpr size_t kFrameOut = 64 * 1024;
+constexpr size_t kFrameIn  = 1024 * 1024;
 
 // ── A connected socket, plain or under TLS ──────────────────────────────────
 class Socket
@@ -98,11 +120,15 @@ public:
     }
     int write(const char* p, size_t n) override
     {
+#if defined(__EMSCRIPTEN__)
+        n = std::min(n, kFrameOut);          // one message for each write
+#endif
         const ssize_t w = ::send(fd_, p, n, MSG_NOSIGNAL);
         return w >= 0 ? static_cast<int>(w) : again() ? 0 : -1;
     }
 };
 
+#if !defined(__EMSCRIPTEN__)
 // Either end of a TLS session, through TLSServerContext's staged ciphertext.
 class TlsSocket : public Socket
 {
@@ -122,16 +148,26 @@ public:
         ::close(fd_);
     }
     TLSServerContext& tls() { return tls_; }
+    // After a read that said gone: did the far side say so under TLS? A
+    // connection that only went may have been cut by anyone on the way.
+    bool ended() const { return ended_; }
 
     int read(char* out, size_t cap) override
     {
         while (true)
         {
+            const size_t staged = tls_.CipherIn().unread();
             const int n = tls_.ReadPlain(reinterpret_cast<unsigned char*>(out), cap);
             if (!flush()) return -1;
             if (n > 0) return n;
             if (n == MBEDTLS_ERR_SSL_RECEIVED_NEW_SESSION_TICKET) continue;
+            if (n == MBEDTLS_ERR_SSL_PEER_CLOSE_NOTIFY) ended_ = true;
             if (!TLSServerContext::IsWouldBlock(n)) return -1;
+            // A record that carries no data, a session ticket, is taken and
+            // answered "would block" with what came behind it still staged.
+            // The socket has no more to say about that, so it is read now.
+            const size_t left = tls_.CipherIn().unread();
+            if (left > 0 && left < staged) continue;
             const int got = feed();
             if (got <= 0) return got;
         }
@@ -197,14 +233,12 @@ private:
     }
     std::vector<char> in_, out_;
     TLSServerContext  tls_;
+    bool              ended_ = false;
 };
+#endif
 
 // ── WebSocket frames (RFC 6455) ─────────────────────────────────────────────
 enum Op : uint8_t { Cont = 0x0, Text = 0x1, Binary = 0x2, Close = 0x8, Ping = 0x9, Pong = 0xA };
-
-// The largest frame written here, and the largest one taken.
-constexpr size_t kFrameOut = 64 * 1024;
-constexpr size_t kFrameIn  = 1024 * 1024;
 
 inline void encode(std::string& out, uint8_t op, const char* p, size_t n, bool mask)
 {
@@ -264,6 +298,7 @@ private:
     size_t      at_ = 0;
 };
 
+#if !defined(__EMSCRIPTEN__)
 // Sec-WebSocket-Accept: what a server answers a client's key with.
 inline std::string accept_key(std::string_view key)
 {
@@ -276,6 +311,7 @@ inline std::string accept_key(std::string_view key)
     mbedtls_base64_encode(b64, sizeof b64, &len, d, n);
     return std::string(reinterpret_cast<char*>(b64), len);
 }
+#endif
 
 // ── The wire ────────────────────────────────────────────────────────────────
 class Wire
@@ -331,6 +367,10 @@ public:
         return open;
     }
     bool more() const { return more_; }
+    // Whether silence says anything here: only where the far side can be asked
+    // for a word. Of a socket file the kernel says when it is over, and of a
+    // page's WebSocket the browser does.
+    bool probes() const { return as_ != Speaks::Bytes; }
     // Asks the far side to say something: nothing has come for a while.
     void probe() { if (as_ != Speaks::Bytes) encode(out_, Ping, "", 0, as_ == Speaks::Client); }
     void bye()   { if (as_ != Speaks::Bytes) { encode(out_, Close, "\x03\xe8", 2, as_ == Speaks::Client); flush(); } }
@@ -365,6 +405,10 @@ private:
     bool                    more_ = false;
 };
 
+// How long the network is given to answer each step of a dial. A step, not
+// the whole: a far side that keeps answering is never cut off.
+constexpr int kStepMs = 10000;
+
 // ── ws[s]://host[:port]/path ────────────────────────────────────────────────
 struct Url
 {
@@ -393,6 +437,18 @@ struct Url
     }
 };
 
+#if defined(__EMSCRIPTEN__)
+// A wire to `url`. The certificate is the browser's business.
+// The browser sends its own cookies; `cookie` is for the native dial.
+inline std::unique_ptr<Wire> dial(const std::string& url, bool, etcs_link::Bell& bell, std::string& err,
+                                  const std::string& = std::string())
+{
+    Url u;
+    if (!Url::parse(url, u)) { err = "not a ws:// or wss:// address: " + url; return nullptr; }
+    const int fd = connect_page(url, bell, err);
+    return fd < 0 ? nullptr : std::make_unique<Wire>(std::make_unique<PlainSocket>(fd), Wire::Speaks::Bytes);
+}
+#else
 // A client's TLS config: the system's trust anchors, or none for `insecure`,
 // which is for a development server's own certificate.
 struct ClientTls
@@ -415,10 +471,6 @@ struct ClientTls
         return true;
     }
 };
-
-// How long the network is given to answer each step of a dial. A step, not
-// the whole: a far side that keeps answering is never cut off.
-constexpr int kStepMs = 10000;
 
 // Waits for one thing on a dial's socket, saying why when it does not come.
 inline bool awaited(etcs_link::Bell& bell, int fd, short ev, const char* what, std::string& err)
@@ -505,7 +557,9 @@ inline int listen_file(const std::string& path, std::string& err)
 }
 
 // A wire to `url`, dialled on this thread. Null with `err` saying why.
-inline std::unique_ptr<Wire> dial(const std::string& url, bool insecure, etcs_link::Bell& bell, std::string& err)
+// `cookie` goes as the upgrade's Cookie header.
+inline std::unique_ptr<Wire> dial(const std::string& url, bool insecure, etcs_link::Bell& bell, std::string& err,
+                                  const std::string& cookie = std::string())
 {
     if (url.compare(0, 5, "unix:") == 0)
     {
@@ -538,6 +592,7 @@ inline std::unique_ptr<Wire> dial(const std::string& url, bool insecure, etcs_li
     const std::string host = u.host.find(':') == std::string::npos ? u.host : "[" + u.host + "]";
     std::string req = "GET " + u.path + " HTTP/1.1\r\nHost: " + host + ":" + u.port
         + "\r\nUpgrade: websocket\r\nConnection: Upgrade\r\nSec-WebSocket-Key: " + k
+        + (cookie.empty() || cookie.find_first_of("\r\n") != std::string::npos ? std::string() : "\r\nCookie: " + cookie)
         + "\r\nSec-WebSocket-Version: 13\r\n\r\n";
     for (size_t at = 0; at < req.size() || s->owes(); )
     {
@@ -563,6 +618,7 @@ inline std::unique_ptr<Wire> dial(const std::string& url, bool insecure, etcs_li
     if (accept.empty() || head.find(accept) == std::string::npos) { err = "the server's upgrade answer is not one"; return nullptr; }
     return std::make_unique<Wire>(std::move(s), Wire::Speaks::Client);
 }
+#endif
 
 } // namespace etcs_ws
 

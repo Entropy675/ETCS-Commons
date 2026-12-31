@@ -1,0 +1,55 @@
+#!/usr/bin/env etcs
+#IMPORT ACE_ROOT/modules
+
+# THE /life/ PAGE'S RUNTIME: a board of this tab's own, a cell a pixel (the page
+# draws the canvas larger). The page's buttons and the terminal reach it as
+# `board`: board.Tool(gun), board.Pace(40), board.Stamp(20, 20, glider).
+
+spawn RenderProvider::Instance gpu
+gpu.Create()
+
+spawn WindowProvider::Window main
+main.Create(384, 216, ETCS life)
+main.spawn(RenderProvider::Surface view)
+view.Create(@gpu)
+
+spawn RenderProvider::CompositeDrawable2D screen
+screen.Create(384, 216)
+
+screen.spawn(RenderProvider::CompositeDrawable2D grid)
+grid.Create(384, 216)
+grid.SetRetain(1)
+grid.SetOrder(0)
+
+screen.spawn(RenderProvider::TextLabel count)
+count.Create(8)
+count.SetColor(0.91, 0.89, 0.84, 1.0)
+count.SetPosition(4, 4)
+count.SetOrder(5)
+
+# On another's board: whether the two sides hash to the same number.
+screen.spawn(RenderProvider::TextLabel match)
+match.Create(8)
+match.SetText( )
+match.SetColor(0.56, 0.75, 0.48, 1.0)
+match.SetPosition(4, 204)
+match.SetOrder(5)
+
+spawn LiveProvider::LiveBoard board
+board.Create(384, 216)
+board.Open(0)
+board.Grid(@grid, 0, 0, 1)
+board.BindCount(@count)
+board.BindMatch(@match)
+board.Pace(90)
+
+view.Clear(0.106, 0.110, 0.078, 1.0)
+view.Compose(@screen)
+view.BeforeFrame(@board Frame)
+detach RenderProvider/scripts/render_frames.etcs view=view
+detach LiveProvider/scripts/live_pointer.etcs window=main board=board
+detach LiveProvider/scripts/live_feed.etcs board=board grid=grid
+
+# With others: the page's own button names this and whom it follows, and runs
+# life_host.etcs or life_join.etcs (session.js).
+spawn NetworkProvider::Session session

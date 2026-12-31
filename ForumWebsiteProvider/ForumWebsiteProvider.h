@@ -7,13 +7,14 @@
 #include "Contract_ForumWebsiteProvider.h"
 
 // Contract_ForumWebsiteProvider.h pulls in ForumWebsiteProvider/ForumNode.h,
-// which pulls in ForumSelf.h and ForumThread.h in turn. Three types, three
-// roles, the same three ChessProvider has:
+// which pulls in the other three in turn. Four types, four roles:
 //
 //   ForumThread -- a conversation. Knows verbs, not URLs.
+//   ForumBoard  -- what was said: the threads, and each entry that changed one,
+//                  kept as an input.
 //   ForumSelf   -- a SELF. My edges, my record. Reached through my node.
-//   ForumNode   -- the host. Owns selves and threads, parses paths, routes,
-//                  and holds the one edge that leaves this module.
+//   ForumNode   -- the host. Owns the selves and the board, parses paths and
+//                  routes.
 //
 // The node is the centralization artifact: many selves makes it a server, one
 // self makes it a peer, and nothing else about the arrangement differs.
@@ -27,12 +28,11 @@
 //    or "~N" (resumed mid-line, concatenate). One mechanism for thread lists,
 //    thread bodies and post text alike.
 //
-// 2. THE DATABASE EDGE IS A RID, NOT A TYPE. Nothing here includes, links
-//    against, or names a DatabaseProvider type -- the connection is a bare RID
-//    handed in by the script and invoked by qualified action name through the
-//    loader's ridMap, which is the same mechanism HttpServer uses to reach a
-//    route target in another module. This module loads fine with no
-//    DatabaseProvider present; it just persists nothing.
+// 2. EVERY CHANGE IS AN ENTRY. A post, a new thread, a title, a lock, a removal
+//    and a reset enter the board as inputs (ForumBoard.h), whoever asks: a
+//    route, a script or the REPL. A script stores them and hands them over
+//    again on the board, with what does that for any other tree
+//    (scripts/forum_lobby.etcs). Nothing here names a store.
 //
 // Buffer API note: ETCS::Buffer reads with restAsString() and writes with
 // writeString(const char*), so every write below goes through .c_str().
@@ -49,7 +49,7 @@
 // durable hash chain is a permanent hole nobody can account for.
 //
 // A script that wants to post therefore has to say as whom. That is a real
-// difference from ChessGame::Move and it is the correct one.
+// difference from ChessGame::Act and it is the correct one.
 DEFINE_WORK_FUNC(ForumThread, Post)
 {
     (void)ctx;
@@ -129,10 +129,12 @@ DEFINE_WORK_FUNC(ForumThread, Reset)
     data.writeString(self.Reset() ? "reset" : "FAILED");
 }
 
+// This verb asks whether the thread is locked, not the trait's IsActive: a
+// fresh thread has not moved and answers "open" here.
 DEFINE_WORK_FUNC(ForumThread, IsActive)
 {
     (void)ctx;
-    data.writeString(self.IsActive() ? "open" : "locked");
+    data.writeString(self.Locked() ? "locked" : "open");
 }
 
 DEFINE_WORK_FUNC(ForumThread, Delete)
@@ -164,16 +166,21 @@ DEFINE_WORK_FUNC(ForumSelf, Delete)
     data.writeString(self.Delete() ? "deleted" : "FAILED");
 }
 
+// ── ForumBoard ────────────────────────────────────────────────────────────────
+// What it takes and what it holds are asked through the traits it claims, so a
+// board has one verb of its own.
+DEFINE_WORK_FUNC(ForumBoard, Delete)
+{
+    (void)ctx;
+    data.writeString(self.Delete() ? "deleted" : "FAILED");
+}
+
 // ── ForumNode ─────────────────────────────────────────────────────────────────
 // THE http entry point. One route registers against this pair (Request +
 // Filter) and everything else is resolved behind it by path.
 DEFINE_WORK_FUNC(ForumNode, Request)
 {
-    // Captured here rather than at construction, and on every request rather
-    // than once: a persisted write triggered later by reaping has no request of
-    // its own, so it runs under the last authority that actually asked for
-    // something. Same reasoning as HttpServer::Start capturing at Start.
-    self.SetRunContext(ctx);
+    (void)ctx;
     data.writeString(self.Request(data.restAsString()).c_str());
 }
 
@@ -181,7 +188,7 @@ DEFINE_WORK_FUNC(ForumNode, Request)
 // same call.
 DEFINE_WORK_FUNC(ForumNode, Index)
 {
-    self.SetRunContext(ctx);
+    (void)ctx;
     data.writeString(self.Index(data.restAsString()).c_str());
 }
 
@@ -189,18 +196,15 @@ DEFINE_WORK_FUNC(ForumNode, Index)
 // is the only enumeration of participants that exists.
 DEFINE_WORK_FUNC(ForumNode, Selves)
 {
-    self.SetRunContext(ctx);
+    (void)ctx;
     data.writeString(self.Selves(data.restAsString()).c_str());
 }
 
 // Recompute every content hash and every chain link from scratch and report
-// disagreements. Cheap enough to run from the shell, and the check that makes
-// the load path trustworthy: a row that came back off disk wrong, or a body
-// whose chunks reassembled short, shows up here rather than silently becoming
-// the new truth.
+// disagreements. Cheap enough to run from the shell.
 DEFINE_WORK_FUNC(ForumNode, Verify)
 {
-    self.SetRunContext(ctx);
+    (void)ctx;
     data.writeString(self.Verify(data.restAsString()).c_str());
 }
 
@@ -210,40 +214,6 @@ DEFINE_WORK_FUNC(ForumNode, Mount)
     std::string m = data.restAsString();
     if (!m.empty()) self.SetMount(m);
     data.writeString(self.MountPath().c_str());
-}
-
-// Db <rid> [<Action>] -- the ONE place a RID crosses into this module from
-// outside, explicit for exactly that reason. Everything else here is
-// parent/child.
-//
-// The action defaults to ExecuteRaw, which is LocalDatabase's own. Overridable
-// because the target only has to accept "a SQL statement in a Buffer" -- any
-// type offering that shape works, and this module deliberately does not know
-// which one it got.
-DEFINE_WORK_FUNC(ForumNode, Db)
-{
-    self.SetRunContext(ctx);
-    ETCS::RID   rid = 0;
-    std::string action;
-    data >> rid;
-    data >> action;
-    if (rid == 0)
-    {
-        ETCS_LOG("ForumNode::Db", "expected '<rid> [<Action>]' -- got: " << data.buf);
-        return;
-    }
-    self.SetDb(rid, action);
-    data.reset();
-    data << rid;
-}
-
-// Issue this module's schema over that edge. Separate statements, not one blob
-// handed to InitializeSchema: the blob would not fit a single Buffer, so the
-// same wire budget that shapes the read path shapes the DDL.
-DEFINE_WORK_FUNC(ForumNode, InitDb)
-{
-    self.SetRunContext(ctx);
-    data.writeString(self.InitDb().c_str());
 }
 
 // The subscriber ConnectionManager calls per accepted connection. Takes only
@@ -256,7 +226,7 @@ DEFINE_WORK_FUNC(ForumNode, InitDb)
 // first request that names one, and locked on the first post.
 DEFINE_WORK_FUNC(ForumNode, Accept)
 {
-    self.SetRunContext(ctx);
+    (void)ctx;
     ETCS_LOG("ForumNode", "Accept: connection joined, mount '" << self.MountPath() << "'");
     data.writeString(self.Index("").c_str());
 }
@@ -271,53 +241,6 @@ DEFINE_WORK_FUNC(ForumNode, Delete)
 {
     (void)ctx;
     data.writeString(self.Delete() ? "deleted" : "FAILED");
-}
-
-// LoadRows -- the consuming half of a pair with LocalDatabase's RowProduce.
-// The script wires them as a causal DAG:
-//
-//   db.RowProduce "SELECT * FROM forum_thread" -> forum.LoadRows
-//   db.RowProduce "SELECT * FROM forum_post"   -> forum.LoadRows
-//   db.RowProduce "SELECT * FROM forum_body"   -> forum.LoadRows
-//
-// That ORDER is a precondition: a body chunk whose post has not arrived is
-// dropped with a log rather than buffered, because buffering it would mean
-// holding unattributed content of unknown provenance in memory.
-//
-// RowProduce, not QueryProduce. QueryProduce emits SQL statements -- right for
-// database-to-database mirroring, where the consumer is another sqlite handle
-// that can execute them, and wrong for anything else, which then has to parse
-// SQL back into fields. RowProduce sends a column frame and then records, so
-// the mapping is by name and this module never sees a statement.
-//
-// Run Verify afterwards. That is what makes this path trustworthy rather than
-// merely convenient.
-DEFINE_STREAM_FUNC_CONSUME(ForumNode, LoadRows)
-{
-    (void)data;
-    self.SetRunContext(ctx);
-
-    int applied = 0, skipped = 0;
-    ETCS::Buffer frame;
-    while (stream.readRaw(frame))
-    {
-        if (ctx.isInterrupted() || ctx.isTerminated()) break;
-
-        const std::string stmt = frame.toString();
-        if (stmt.empty()) continue;
-
-        const std::string r = self.LoadRow(stmt);
-        if (r == "THREAD" || r == "POST" || r == "BODY") ++applied;
-        else
-        {
-            ++skipped;
-            if (r != "SKIP")
-                ETCS_LOG("ForumNode::LoadRows", r << " on: " << stmt.substr(0, 96));
-        }
-    }
-
-    ETCS_LOG("ForumNode::LoadRows", "load complete: " << applied
-             << " rows applied, " << skipped << " skipped. Run Verify.");
 }
 
 #endif // FORUMWEBSITEPROVIDER_H__

@@ -129,16 +129,31 @@ public:
     WIRE_TYPE_IDENTITY(Room);
     Room() : Publishes<Room>("room") {}
 
-    // A guest's connection, from wherever it came.
-    void Take(std::unique_ptr<etcs_ws::Wire> wire)
+    // A guest's connection, from wherever it came, and the account the hub
+    // that took it was told it is, if it asked (LinkHub.h).
+    void Take(std::unique_ptr<etcs_ws::Wire> wire, const std::string& account = std::string())
     {
         Link* l = addTag<Link>();
         if (!l) return;
+        l->SetAccount(account);
         l->Serve(getRID(), Name(), std::move(wire),
                  [room = getRID(), link = l->getRID()](const std::string& guest) { return admit(room, link, guest); });
     }
-    static void TakeAt(ETCS::RID room, std::unique_ptr<etcs_ws::Wire> wire)
-    { if (Room* r = etcs_link::as<Room>(room, "Room")) r->Take(std::move(wire)); }
+    static void TakeAt(ETCS::RID room, std::unique_ptr<etcs_ws::Wire> wire, const std::string& account = std::string())
+    { if (Room* r = etcs_link::as<Room>(room, "Room")) r->Take(std::move(wire), account); }
+
+    // The account of the guest of that name, or nothing.
+    std::string Whose(const std::string& guest)
+    {
+        std::string account;
+        etcs_link::each_child<Link>(getRID(), "Link", [&](Link& l)
+        {
+            if (!l.edge() || !l.edge()->isOpen() || l.edge()->farName() != guest) return true;
+            account = l.Account();
+            return false;
+        });
+        return account;
+    }
 
     bool ListenLocal(const std::string& path, std::string& err)
     {
@@ -264,6 +279,12 @@ public:
         size_t n = 0;
         ETCS_LOG("Room", "'" << Name() << "' RID:" << getRID());
         logExports("Room");
+        etcs_link::each_child<Link>(getRID(), "Link", [&](Link& l)
+        {
+            if (l.edge() && l.edge()->isOpen())
+                ETCS_LOG("Room", "  guest '" << l.edge()->farName() << "'" << (l.Account().empty() ? "" : " account " + l.Account()));
+            return true;
+        });
         etcs_link::each_child<Door>(getRID(), "Door", [&](Door& d)
         { ETCS_LOG("Room", "  takes guests at " << d.where()); return true; });
         each_proposal([&](Proposal& p)
@@ -331,6 +352,11 @@ private:
 
 inline bool Door::Listen(ETCS::RID room, const std::string& path, std::string& err)
 {
+#if defined(__EMSCRIPTEN__)
+    (void)room; (void)path;
+    err = "a page takes no connections: HostVia";
+    return false;
+#else
     const int fd = etcs_ws::listen_file(path, err);
     if (fd < 0) return false;
     where_ = "unix:" + path;
@@ -347,6 +373,7 @@ inline bool Door::Listen(ETCS::RID room, const std::string& path, std::string& e
         ::close(fd);
     });
     return true;
+#endif
 }
 
 inline void Door::Hosted(ETCS::RID room, const std::string& url, bool insecure)
@@ -371,13 +398,15 @@ inline void Door::Hosted(ETCS::RID room, const std::string& url, bool insecure)
                     for (size_t nl; (nl = in.find('\n')) != std::string::npos; in.erase(0, nl + 1))
                     {
                         std::string e;
-                        if (auto guest = etcs_ws::dial(url + "/accept/" + in.substr(0, nl), insecure, *bell, e))
-                            Room::TakeAt(room, std::move(guest));
+                        const std::string said = in.substr(0, nl);      // <id> [<account>]
+                        const size_t gap = said.find(' ');
+                        if (auto guest = etcs_ws::dial(url + "/accept/" + said.substr(0, gap), insecure, *bell, e))
+                            Room::TakeAt(room, std::move(guest), gap == std::string::npos ? std::string() : said.substr(gap + 1));
                         else ETCS_LOG("Room", "a guest at " << url << " was not reached: " << e);
                     }
                     if (!line->flush()) break;
                     const auto woke = line->more() ? Bell::Woke::Socket
-                        : bell->wait(line->fd(), static_cast<short>(POLLIN | (line->owes() ? POLLOUT : 0)), 20000);
+                        : bell->wait(line->fd(), static_cast<short>(POLLIN | (line->owes() ? POLLOUT : 0)), line->probes() ? 20000 : -1);
                     if (woke == Bell::Woke::Quiet) { if (++quiet == 2) break; line->probe(); continue; }
                     if (woke == Bell::Woke::Socket) { quiet = 0; open = line->take(in) && in.size() < 4096; }
                 }

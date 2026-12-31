@@ -30,10 +30,11 @@ public:
         html_content_.reset();
         css_content_.reset();
         js_content_.reset();
+        removeTag("active");
         return true;
     }
 
-    bool IsActiveConcrete() const { return true; }
+    bool IsActiveConcrete() const { return hasTag("active"); }
     bool IsFileBacked() const override { return false; }
 
     // The three assets, addressed by fixed path, each answered with a copy:
@@ -73,6 +74,9 @@ public:
                  << getRID() << " (" << conjugate_key << ")");
         return ETCS::DestroyEvent{conjugate_key.c_str(), this}();
     }
+
+protected:
+    void Moved() override { if (!hasTag("active")) addTag("active"); }
 };
 
 #endif // STATICHTMLPAGE_H__

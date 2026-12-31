@@ -4,6 +4,7 @@
 #include "SocketConnectionState.h"
 #include "TLSServerConfig.h"
 #include "TLSConnectionIO.h"
+#include "HttpsMoved.h"
 #include "ConnectionRecvLoop.h"
 #include "ConnRef.h"
 #include <sys/socket.h>
@@ -319,8 +320,7 @@ private:
 
             // Pure backoff, and deliberately not a decision: nothing about
             // how long this has spun is allowed to end the loop. Yields
-            // rather than spinning hot for the reason ChessGame's own wait
-            // documents -- this can run on a ThreadPool thread, and a hot
+            // rather than spinning hot -- this can run on a ThreadPool thread, and a hot
             // spin there starves the very completions being waited on, which
             // would turn a finite wait into a real deadlock.
             ETCS::LMAXSequentialSharedPage::relax(spin);
@@ -1358,7 +1358,7 @@ private:
                     ConnRef ref = ConnRef::Wrap(conn);
                     tls_handshakes_.fetch_sub(1, std::memory_order_acq_rel);
                     if (ok) { ref.disarm(); beginDispatch(conn); }
-                    else    { conn->Reset(); }   // ref releases
+                    else if (!answerPlain(conn)) { conn->Reset(); }   // ref releases
                 });
             if (settled) entry.disarm();
             return;
@@ -1366,6 +1366,46 @@ private:
 
         entry.disarm();     // beginDispatch takes the dispatch reference
         beginDispatch(conn);
+    }
+
+    // A handshake that failed because what came was a plain request: it is
+    // told the https address it meant, over the socket as it is, and the
+    // connection goes when that is sent. False when it was anything else.
+    //
+    // The bytes are still where the first receive put them: nothing has been
+    // staged over them. A request that didn't arrive in that one receive isn't
+    // answered.
+    bool answerPlain(SocketConnectionState* conn)
+    {
+        auto& in = conn->GetTLS().CipherIn();
+        const std::string_view got(in.ptr, in.len);
+        if (got.substr(0, 4) != "GET " && got.substr(0, 5) != "HEAD ") return false;
+        auto& parser = conn->GetParser();
+        if (!parser.FeedRaw(in.ptr, in.len) || parser.GetState() != PicoHTTPParser::State::Complete) return false;
+
+        const std::string said = etcs_http::to_https(parser.GetHeader("Host"),
+            std::string_view(parser.GetPath(), parser.GetPathLen()), 0);
+        auto out = conn->SendBuffer();
+        if (said.size() > out.size()) return false;
+        std::memcpy(out.data(), said.data(), said.size());
+
+        ETCS::IOSubmission sub;
+        sub.op         = ETCS::IOOp::Send;
+        sub.fd         = conn->GetClientFd();
+        sub.buffer     = out.data();
+        sub.buffer_len = said.size();
+        sub.priority   = static_cast<int>(ETCS::Priority::Medium);
+        sub.ctx        = accept_ctx_;
+        auto scope = std::make_shared<ETCS::ScopeTag>(this, "conn_io", accept_ctx_);
+        sub.callback = [conn, scope = std::move(scope)](ETCS::IOCompletion) mutable
+        {
+            ConnRef ref = ConnRef::Wrap(conn);
+            conn->Reset();
+        };
+        ConnRef work = ConnRef::Acquire(conn);
+        if (!conn->getThreadPool().submit(std::move(sub))) return false;
+        work.disarm();
+        return true;
     }
 
     // Whether ANY registered subscriber is filtered. This is the sole gate on
@@ -1431,7 +1471,7 @@ private:
     // already does.
     //
     // Why this has to exist at all: HttpServer::DispatchRoute's own
-    // route-level Filter call (chess, forum) already sees the path, because
+    // route-level Filter call (a forum's) already sees the path, because
     // by the time it runs, HttpServer::Serve's own recv has already read and
     // parsed the request. askFilter's own gate-level call, by contrast, has
     // always run at ACCEPT time -- before a single byte is read -- which is

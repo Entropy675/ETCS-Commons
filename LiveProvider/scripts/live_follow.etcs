@@ -1,0 +1,8 @@
+#!/usr/bin/env etcs
+#IMPORT ACE_ROOT/modules
+
+# THE SERVER'S BOARD, AS IT GOES, into this tab's copy.
+#   detach LiveProvider/scripts/live_follow.etcs far=<the server's> board=<LiveBoard>
+requires far
+requires board [LiveBoard]
+far.Inputs() -> board.Follow()

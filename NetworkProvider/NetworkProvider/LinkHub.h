@@ -189,6 +189,12 @@ private:
  *   /link/<room>/host          a host elsewhere, offering <room>
  *   /link/<room>/accept/<id>   that host, coming for guest <id>
  *
+ * WHO COMES IN. A hub with a desk named (Require) takes a guest only with a
+ * live session there: the desk's Enter is asked about the `etcs-in` cookie,
+ * and the account it answers goes to the room with the guest (Room::Whose).
+ * A page's cookie is used only from a page of this server. Each hub says for
+ * itself: one with no desk named takes anyone. A host is never asked.
+ *
  * Its Routes are its children, and so are the Splices it carries for hosts
  * elsewhere. A guest cannot tell which kind of room it came to.
  *
@@ -202,6 +208,16 @@ public:
     void SetPrefix(const std::string& p)
     { std::lock_guard<std::mutex> lock(mu_); prefix_ = p.empty() ? "link" : p; }
 
+    // Guests from here on hold a session `desk` knows. A desk that is gone lets
+    // no one in.
+    bool Require(ETCS::RID desk)
+    {
+        if (!ETCS::etcs_resolve_rid_anywhere(&ETCS::getLoader(), desk)) return false;
+        std::lock_guard<std::mutex> lock(mu_);
+        desk_ = desk;
+        return true;
+    }
+
     // `room` is hosted by that Room, here.
     bool Host(const std::string& name, ETCS::RID room)
     {
@@ -212,7 +228,7 @@ public:
 
     // The connection `c`, asking for `path`: taken off the server's hands for
     // good, or false and untouched.
-    bool Upgrade(SocketConnectionState& c, const std::string& path)
+    bool Upgrade(SocketConnectionState& c, const std::string& path, const ETCS::SignalContext& ctx)
     {
         const PicoHTTPParser& p = c.GetParser();
         const std::string key(p.GetHeader("Sec-WebSocket-Key"));
@@ -258,9 +274,11 @@ public:
         }
         const At at = route(name);
         if (!at.rid) return false;
+        std::string account;
+        if (!admitted(p, ctx, account)) { ETCS_LOG("LinkHub", "'" << name << "' takes no one who is not signed in."); return false; }
         if (at.here)
         {
-            if (auto wire = wireOf(c, key)) Room::TakeAt(at.here, std::move(wire));
+            if (auto wire = wireOf(c, key)) Room::TakeAt(at.here, std::move(wire), account);
             return left(c);
         }
         size_t waiting = 0;
@@ -273,9 +291,50 @@ public:
         if (!wire) { if (s) s->Delete(); return left(c); }
         s->Park(std::move(wire));
         etcs_link::each_child<Route>(getRID(), "Route", [&](Route& r)
-        { if (r.getRID() != at.rid) return true; r.Send(id); return false; });
+        { if (r.getRID() != at.rid) return true; r.Send(account.empty() ? id : id + " " + account); return false; });
         return true;
     }
+
+    // Whether this request may be a guest, and if a desk says so, whose.
+    bool admitted(const PicoHTTPParser& p, const ETCS::SignalContext& ctx, std::string& account)
+    {
+        ETCS::RID desk = 0;
+        { std::lock_guard<std::mutex> lock(mu_); desk = desk_; }
+        if (!desk) return true;
+
+        // A browser says where the page came from. Another site's page must not
+        // open a link with the cookie of this one.
+        const std::string_view origin = p.GetHeader("Origin");
+        if (!origin.empty())
+        {
+            const size_t at = origin.find("://");
+            if (at == std::string_view::npos || origin.substr(at + 3) != p.GetHeader("Host")) return false;
+        }
+        const std::string cookies = "; " + std::string(p.GetHeader("Cookie"));
+        const size_t at = cookies.find("; etcs-in=");
+        if (at == std::string::npos) return false;
+        const std::string_view hex = std::string_view(cookies).substr(at + 10, cookies.find(';', at + 10) - (at + 10));
+
+        ETCS::Buffer data;
+        if (hex.size() % 2 || hex.size() / 2 > ETCS::Buffer::bufsize) return false;
+        for (size_t i = 0; i < hex.size(); i += 2)
+        {
+            const int a = nibble(hex[i]), b = nibble(hex[i + 1]);
+            if (a < 0 || b < 0) return false;
+            const char byte = static_cast<char>(a * 16 + b);
+            data.writeRaw(&byte, 1);
+        }
+        ETCS::LifetimeHold held = ETCS::etcs_hold_rid_anywhere(&ETCS::getLoader(), desk);
+        if (!held) return false;
+        const std::string enter = held.get()->getSourceTag().toString() + ".Enter";
+        try { ETCS::Entity::callFromOutside(held.get(), ETCS::Buffer(enter.c_str()), data, ctx); }
+        catch (const std::exception& x) { ETCS_LOG("LinkHub", enter << " failed: " << x.what()); return false; }
+        const std::string said(data.buf, data.written);
+        if (said.compare(0, 3, "ok ") != 0 || !word(said.substr(3))) return false;
+        account = said.substr(3);
+        return true;
+    }
+    static int nibble(char c) { return c >= '0' && c <= '9' ? c - '0' : c >= 'a' && c <= 'f' ? c - 'a' + 10 : -1; }
 
     // How many rooms are answered for. The rest is said in the log.
     size_t Info()
@@ -361,6 +420,7 @@ private:
 
     std::mutex  mu_;
     std::string prefix_ = "link";
+    ETCS::RID   desk_ = 0;       // 0: anyone comes in
     std::mutex  taking_;      // two asking for one name at one moment
 };
 

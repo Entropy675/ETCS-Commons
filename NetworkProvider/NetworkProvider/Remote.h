@@ -40,13 +40,15 @@ public:
     WIRE_TYPE_IDENTITY(Remote);
 
     // The relation lands on one thing: the surface it is a child of.
-    ETCS::Buffer TargetsConcrete() const
+    ETCS::Buffer TargetsConcrete() const override
     { return getParent() ? getParent()->getSourceTag() : ETCS::Buffer(""); }
 
     bool Bind(const std::string& name, ETCS::RID via, const std::string& guest, const ETCS::SignalContext& ctx)
     {
         ETCS::Entity* surface = getParent();
         if (!surface) { ETCS_LOG("Remote", "Bind: nothing to bind -- spawn this under the surface."); return false; }
+        if (ETCS::MirrorBuffer::localFrame(surface))
+        { ETCS_LOG("Remote", "Bind: a " << surface->getSourceTag().toString() << " is of the local frame and does not cross."); return false; }
         Unbind();
         {
             std::lock_guard<std::mutex> lock(mu_);
@@ -59,7 +61,7 @@ public:
         return true;
     }
     // Asks the far side for the bind, on the link that is there now.
-    bool ApplyConcrete(ETCS::Entity& surface, ETCS::SignalContext ctx)
+    bool ApplyConcrete(ETCS::Entity& surface, ETCS::SignalContext ctx) override
     {
         std::string why, name;
         if (link(surface, ctx, name, why)) return true;
@@ -80,7 +82,7 @@ public:
         return e && e->isOpen();
     }
 
-    bool RemoteWorkConcrete(const ETCS::Buffer& action, ETCS::Buffer& data, const ETCS::SignalContext& ctx)
+    bool RemoteWorkConcrete(const ETCS::Buffer& action, ETCS::Buffer& data, const ETCS::SignalContext& ctx) override
     {
         ETCS::Entity& surface = *getParent();
         std::string why, name;
@@ -90,7 +92,7 @@ public:
         data.reset();
         return false;
     }
-    int RemoteStreamConcrete(const ETCS::Buffer& action, const ETCS::Buffer&, bool, const ETCS::SignalContext& ctx)
+    int RemoteStreamConcrete(const ETCS::Buffer& action, const ETCS::Buffer&, bool, const ETCS::SignalContext& ctx) override
     {
         std::string why, name;
         auto e = link(*getParent(), ctx, name, why);

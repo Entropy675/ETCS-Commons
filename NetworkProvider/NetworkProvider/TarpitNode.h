@@ -12,16 +12,16 @@
 #include <string>
 
 // TarpitNode — a self-registering gate-level filter, exactly the same shape
-// ChessNode/ChessGame already are for route-level filtering
-// (ChessProvider/ChessProvider/ChessNode.h): a script spawns one, points it
+// ForumNode already is for route-level filtering
+// (ForumWebsiteProvider/ForumWebsiteProvider/ForumNode.h): a script spawns one, points it
 // at a server via `web.add(HttpServer AddHandler) @tarpit Request @tarpit
 // Filter`, and from that point on HttpServer/ConnectionManager know nothing
 // about tarpits at all -- they only know a named Filter action and a gate-level consumer,
-// the same two things chess and forum have always used. No flag, no special
+// the same two things a forum uses. No flag, no special
 // case in the types that dispatch to it.
 //
 // WHY THIS TYPE EXISTS AT ALL, and why it could not simply be another
-// AddRoute-level filter like chess's own: a route-level filter
+// AddRoute-level filter like a forum's own: a route-level filter
 // (HttpServer::DispatchRoute) only ever runs for a request HttpServer::Serve
 // has ALREADY claimed, read, parsed and is about to answer -- so by the time
 // a route filter gets a look, this connection's fate (some HttpServer,
@@ -44,7 +44,7 @@
 //
 // AcceptsConcrete's probe is (manager_rid, conn_rid) -- askFilter's own
 // unchanged format, the same one every OTHER gate-level filter would get --
-// not a path string. A route-level filter (ChessNode::AcceptsConcrete) gets
+// not a path string. A route-level filter (ForumNode::AcceptsConcrete) gets
 // handed the path directly because HttpServer::DispatchRoute's own probe
 // format is different (it writes the path itself, per-request, because it
 // already has one in hand). This type resolves its own path by walking

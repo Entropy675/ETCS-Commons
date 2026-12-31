@@ -1,0 +1,10 @@
+#!/usr/bin/env etcs
+#IMPORT ACE_ROOT/modules
+
+# THE ACCOUNT PAGE, AS MOUNTS: inside whatever prefix the caller set.
+#
+#     run AccountProvider/scripts/account_mounts.etcs tree=tree
+
+requires tree [FileHtmlPage]
+
+tree.MountTree(. ACE_ROOT/modules/AccountProvider/scripts/www)

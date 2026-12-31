@@ -28,9 +28,9 @@ public:
     void SetCssFromFile(const ETCS::Buffer& filepath)  { LoadFileIntoBuffer(filepath, css_content_, "CSS"); }
     void SetJsFromFile(const ETCS::Buffer& filepath)   { LoadFileIntoBuffer(filepath, js_content_, "JS"); }
 
-    void SetHtmlRaw(const ETCS::NBuffer& overwrite) { html_content_ = overwrite; }
-    void SetCssRaw(const ETCS::NBuffer& overwrite)  { css_content_ = overwrite; }
-    void SetJsRaw(const ETCS::NBuffer& overwrite)   { js_content_ = overwrite; }
+    void SetHtmlRaw(const ETCS::NBuffer& overwrite) { put(html_content_, overwrite); }
+    void SetCssRaw(const ETCS::NBuffer& overwrite)  { put(css_content_, overwrite); }
+    void SetJsRaw(const ETCS::NBuffer& overwrite)   { put(js_content_, overwrite); }
 
     // ResolvedAsset -- {bytes, mime}: the one answer shape every page gives.
     // The server builds its whole HTTP response from this without knowing
@@ -40,9 +40,15 @@ public:
     // reading them for as long as it holds it, whatever becomes of the page: a
     // page that has new content makes new bytes. A page that rewrites its
     // content in place answers with a copy (FromBuffer).
+    //
+    // REDIRECT is the third answer, beside "here are the bytes" and "not mine":
+    // the page is at another path, and the client is sent there (301). A page's
+    // own relative urls resolve against the address it was asked for, so a
+    // directory's index has to be read at the spelling that ends in a slash.
     struct ResolvedAsset
     {
         bool                               matched = false;
+        std::string                        redirect;
         std::shared_ptr<const std::string> bytes;
         std::string                        mime_type = "application/octet-stream";
 
@@ -52,6 +58,12 @@ public:
             a.matched   = b != nullptr;
             a.bytes     = std::move(b);
             a.mime_type = std::move(mime);
+            return a;
+        }
+        static ResolvedAsset MovedTo(std::string path)
+        {
+            ResolvedAsset a;
+            a.redirect = std::move(path);
             return a;
         }
         template<size_t N>
@@ -81,6 +93,17 @@ public:
     virtual bool IsFileBacked() const = 0;
 
 protected:
+    // The page has moved since its first state. The leaf puts its "active" flag
+    // up, which its IsActive reads and its Reset takes down: only the leaf is an
+    // entity.
+    virtual void Moved() = 0;
+
+    void put(ETCS::NBuffer& into, const ETCS::NBuffer& from)
+    {
+        into = from;
+        if (into.written) Moved();
+    }
+
     ETCS::NBuffer html_content_;
     ETCS::NBuffer css_content_;
     ETCS::NBuffer js_content_;
@@ -135,6 +158,7 @@ protected:
         if (file.read(target_buffer.buf, size)) {
             target_buffer.written = static_cast<size_t>(size);
             target_buffer.buf[target_buffer.written] = '\0';
+            if (size) Moved();
             ETCS_LOG("HtmlPage", "Successfully loaded " << size << " bytes of " << asset_type);
         } else {
             ETCS_LOG("HtmlPage", "Stream read failed for: " << canonicalTarget.string());

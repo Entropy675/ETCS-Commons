@@ -1,6 +1,6 @@
-#ifndef FORUMSELF_H__
-#define FORUMSELF_H__
-#include "ForumThread.h"
+#ifndef FORUMWEBSITEPROVIDER_FORUMSELF_H__
+#define FORUMWEBSITEPROVIDER_FORUMSELF_H__
+#include "ForumBoard.h"
 
 class ForumNode;
 
@@ -8,8 +8,7 @@ class ForumNode;
 // Not a server-wide user table. A self is one identity's own view: the threads
 // that identity holds an edge to, and that identity's own record.
 //
-// Same P2P shape ChessLobby carries, brought forward for the same reason. In
-// the eventual model every participant runs their own node and their own copy
+// The shape a peer has, brought forward. In the eventual model every participant runs their own node and their own copy
 // of the threads they follow, and a thread is an EDGE joining selves, each
 // replaying the same posts locally and arriving at the same head. Right now
 // every edge resolves to one shared ForumThread. The transition changes what
@@ -17,21 +16,14 @@ class ForumNode;
 // post stream), not the arrangement of types -- and the hash chain is already
 // the thing that makes those replays checkable against each other.
 //
-// ── Where the forum DIVERGES from chess, and it matters ──────────────────────
-// ChessLobby's comment says a history belongs to a self, so losing the session
-// loses the history, and that is honest for chess. It is NOT honest here, and
-// the asymmetry is the reason this module needs a database at all:
+// ── The record is not a self's ───────────────────────────────────────────────
+// A thread OUTLIVES every self that touched it: one whose participants have all
+// gone home is still a thread, and still the thing anyone else came for. So a
+// self expiring drops the SELF -- the session, the edges, the local counters --
+// and touches no thread. That is why a forum has a board, which is kept
+// (ForumBoard.h), and selves, which are not.
 //
-//   In chess the artifact dies with the players. A finished game is a record on
-//   a self, and when the self expires the record is meaningfully gone.
-//
-//   In a forum the artifact OUTLIVES every self that touched it. A thread whose
-//   participants have all gone home is still a thread, and still the thing
-//   anyone else came for. So a self expiring drops the SELF -- the session, the
-//   edges, the local counters -- and touches no thread.
-//
-// That is why the node persists threads and does not persist selves. A self is
-// a session; a thread is the record.
+// A self is a session; a thread is the record.
 class ForumSelf :
     public LifecycleBase<ForumSelf>,
     public GateBase<ForumSelf>
@@ -122,7 +114,7 @@ private:
     // Posting LOCKS the name, exactly as a chess result does. Not enforcement --
     // there is no authority here to enforce against, since the identity is a
     // client-supplied token -- but a declaration the client honours by
-    // disabling its own rename, and the seed of real persistence once an ACE
+    // disabling its own rename, and the seed of a real identity once an ACE
     // key signs the identity instead.
     //
     // It means something slightly stronger here than in chess, because the post
@@ -171,4 +163,4 @@ private:
     std::vector<std::pair<std::string, ForumThread*>> edges_;
 };
 
-#endif // FORUMSELF_H__
+#endif // FORUMWEBSITEPROVIDER_FORUMSELF_H__

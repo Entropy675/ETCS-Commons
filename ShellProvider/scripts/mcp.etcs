@@ -1,0 +1,17 @@
+#!/usr/bin/env etcs
+
+# This runtime's terminal, for a language model: an MCP server over standard
+# input and output, with two tools, `run` and `prompt`. For the interactive etcs,
+# the one with a prompt.
+#
+# Whoever starts it keeps descriptor 3 for the answers, because what the runtime
+# prints while it loads is on standard output before the first line here runs:
+#
+#     sh -c 'exec ./etcs mcp.etcs 3>&1 >&2'
+#
+# What the model's lines may call by name is what `lines` is bound here, under
+# that name: lines.Bind(board, @board)
+
+spawn ShellProvider::Shell lines
+lines.Create()
+lines.Mcp(3)

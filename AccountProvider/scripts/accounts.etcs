@@ -1,0 +1,24 @@
+#!/usr/bin/env etcs
+#IMPORT ACE_ROOT/modules
+# Accounts for one site, the host's side and a person's in one process. Run it
+# at a terminal: it asks for a password. The invitation is written and waits
+# for whatever sends mail, so the sign-in at the end is refused (0).
+
+# the host
+spawn DatabaseProvider::LocalDatabase rows
+rows.Connect(accounts.db)
+spawn AccountProvider::Accounts accounts
+accounts.Use(@rows)
+accounts.Open(example.org)
+accounts.spawn(AccountProvider::Desk desk)
+accounts.Invite('ann@example.org')
+accounts.NextLetter()
+accounts.Count()
+
+# a person
+spawn ShellProvider::SecretPrompt typed
+spawn AccountProvider::Member me
+me.At(@desk example.org)
+typed.Ask(password)
+me.SignIn('ann@example.org' @typed)
+typed.IsActive()

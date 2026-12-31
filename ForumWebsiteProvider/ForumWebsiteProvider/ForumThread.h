@@ -1,5 +1,5 @@
-#ifndef FORUMTHREAD_H__
-#define FORUMTHREAD_H__
+#ifndef FORUMWEBSITEPROVIDER_FORUMTHREAD_H__
+#define FORUMWEBSITEPROVIDER_FORUMTHREAD_H__
 #include "../../../ontology.h"
 
 #include <vector>
@@ -12,12 +12,13 @@
 #include <unordered_map>
 
 class ForumThread;
+class ForumBoard;
 class ForumSelf;
 class ForumNode;
+struct ForumEntry;
 
 // ── Serialization ─────────────────────────────────────────────────────────────
-// Same reasoning as ChessProvider's, and for the same reason it is not merely a
-// safety property: a thread IS an ordered sequence, so two posts arriving at
+// Not merely a safety property: a thread IS an ordered sequence, so two posts arriving at
 // once need a globally agreed sequence, not merely a non-corrupting interleave.
 // A mutex would give the second; only a single ordering thread gives the first,
 // and the hash chain below makes the difference observable -- two peers that
@@ -25,29 +26,37 @@ class ForumNode;
 //
 // The mechanism is that the ordering thread is a SINGLE thread. Nothing reached
 // from on_event needs a lock, which is why every *Locked body has no
-// synchronisation of its own, and why a thread can call straight into its node
-// to persist a post with no handshake.
+// synchronisation of its own.
 
 struct ForumInEvent
 {
     enum class Kind : uint8_t {
         // ForumThread targets
-        Read, Post, Title, Lock, Tomb, Status, Head, Verb,
+        Read, Status, Head,
+        // ForumBoard targets: one entry, applied, and its Delete
+        Entry, Unboard,
         // ForumNode targets
-        NodeRequest, NodeIndex, NodeSelves, NodeNew, NodeLoadRow, NodeFlush
+        NodeRequest, NodeIndex, NodeSelves, NodeVerify, NodeEnter, NodeSaid
     };
 
     Kind        kind;
-    void*       target = nullptr;   // ForumThread* or ForumNode*, per kind
+    void*       target = nullptr;   // ForumThread*, ForumBoard* or ForumNode*, per kind
 
-    const char* arg = nullptr;      // path / body / title / cursor / row
+    const char* arg = nullptr;      // path / cursor / what an entry was answered
     const char* tok = nullptr;      // who, when the caller knows
+
+    const ForumEntry* entry   = nullptr;   // Entry, NodeSaid
+    bool*             changed = nullptr;   // Entry: whether it changed the board
 
     std::string*       result_out = nullptr;
     ETCS::Answer<bool>* done      = nullptr;
+
+    // Released after the result is written: whoever waits loads the flag and
+    // then reads the result.
+    void answer(const std::string& said) { *result_out = said; done->store(true, std::memory_order_release); }
 };
 
-// Only the POINTER rides the ring, exactly as in ChessProvider: LBuffer is 32
+// Only the POINTER rides the ring: LBuffer is 32
 // bytes and enqueueing the payload type directly memcpys the whole struct
 // through that slot.
 struct ForumInEventPtr { ForumInEvent* ptr; };
@@ -98,12 +107,15 @@ struct ForumOpEvent
     std::string        arg;
     std::string        tok;
 
+    const ForumEntry*  entry;
+
     std::string        result;
+    bool               changed = false;
     ETCS::Answer<bool> done{false};
 
     ForumOpEvent(ForumStream* st, ForumInEvent::Kind k, void* t,
-                 std::string a = "", std::string s = "")
-        : stream(st), kind(k), target(t), arg(std::move(a)), tok(std::move(s)) {}
+                 std::string a = "", std::string s = "", const ForumEntry* e = nullptr)
+        : stream(st), kind(k), target(t), arg(std::move(a)), tok(std::move(s)), entry(e) {}
 
     std::string operator()();
 };
@@ -129,6 +141,8 @@ inline std::string ForumOpEvent::operator()()
     in.target     = target;
     in.arg        = arg.c_str();
     in.tok        = tok.c_str();
+    in.entry      = entry;
+    in.changed    = &changed;
     in.result_out = &result;
     in.done       = &done;
 
@@ -273,19 +287,29 @@ struct ForumPost
     std::string body;              // cleared on tombstone
     uint64_t    chash = 0;
     uint64_t    ihash = 0;
+    uint64_t    place = 0;         // of the entry that posted it, among the board's inputs
+
+    // Taken down, or about to be: a replay is given a post whose text is gone
+    // from the store before it comes to the entry that took it down.
+    bool gone() const { return tomb || body.empty(); }
 };
 
 // ── ForumThread ───────────────────────────────────────────────────────────────
-// The shared artifact, and the direct analogue of ChessGame: it knows verbs,
+// The shared artifact: it knows verbs,
 // not URLs. The node parses paths and calls verbLocked, so the same thread can
 // be driven by an HTTP route today and by a replayed post stream from a peer
 // later, with one entry point so the two cannot diverge.
 //
-// Bases: EphemeralBase (a thread can be reset, and has a real notion of being
-// closed), LifecycleBase, GateBase (Accepts: which request paths are its own).
-// It has no open/closed axis of its own beyond `locked_`, which is a property
-// of the conversation rather than of a resource handle, so its skin stands
-// open (see OpenConcrete).
+// Bases: EphemeralBase (a thread can be reset), LifecycleBase, GateBase
+// (Accepts: which request paths are its own), ObservableBase and RecordBase (its
+// posts are values: ontology/Record.h).
+//
+// Two flags, two questions:
+//   active  it has moved since its first state (Ephemeral's IsActive): somebody
+//           posted. Reset takes it down. A title does not count, Reset leaves it.
+//   locked  it takes no more posts. That is a property of the conversation
+//           rather than of a resource handle, so its skin stands open (see
+//           OpenConcrete).
 //
 // Identity is a client-generated TOKEN in the path, not a connection: the
 // server answers Connection: close, so nothing on the wire outlives a fetch.
@@ -297,9 +321,12 @@ struct ForumPost
 class ForumThread :
     public EphemeralBase<ForumThread>,
     public LifecycleBase<ForumThread>,
-    public GateBase<ForumThread>
+    public GateBase<ForumThread>,
+    public ObservableBase<ForumThread>,
+    public RecordBase<ForumThread>
 {
     friend struct ForumStream;
+    friend class  ForumBoard;
     friend class  ForumSelf;
     friend class  ForumNode;
 
@@ -314,23 +341,20 @@ public:
 
     // ── Public surface: every one of these serializes ─────────────────────
     std::string Read(const std::string& cur = "") const   { return op(Kind::Read, cur); }
-    std::string PostBody(const std::string& body,
-                         const std::string& tok = "")     { return op(Kind::Post, body, tok); }
-    std::string SetTitle(const std::string& t,
-                         const std::string& tok = "")     { return op(Kind::Title, t, tok); }
-    std::string LockThread(const std::string& tok = "")   { return op(Kind::Lock, "", tok); }
-    std::string Tombstone(const std::string& seq,
-                          const std::string& tok = "")    { return op(Kind::Tomb, seq, tok); }
+    // What changes the thread is an entry on its board, whoever asks for it
+    // (ForumBoard.h). `body` and `title` are percent-encoded, as in a path.
+    std::string PostBody(const std::string& body, const std::string& tok = "");
+    std::string SetTitle(const std::string& title, const std::string& tok = "");
+    std::string LockThread(const std::string& tok = "");
+    std::string Tombstone(const std::string& seq, const std::string& tok = "");
     std::string StatusLine() const                        { return op(Kind::Status); }
     std::string HeadHash() const                          { return op(Kind::Head); }
 
     // ── EphemeralBase / LifecycleBase ─────────────────────────────────────
-    bool ResetConcrete() { return op(Kind::Verb, "reset") != "BUSY"; }
+    bool ResetConcrete();
 
-    // Reads the cached flag rather than recomputing, same as ChessGame: a plain
-    // bool read races benignly with a post landing, worst case a caller sees
-    // the previous answer one request early.
-    bool IsActiveConcrete() const { return !locked_; }
+    bool IsActiveConcrete() const { return hasTag("active"); }
+    bool Locked() const           { return hasTag("locked"); }
 
     bool DeleteConcrete()
     {
@@ -380,6 +404,20 @@ public:
         if (!found) { io.reset(); return false; }
         io.writeString(thread_key_.c_str());
         return true;
+    }
+
+    // ── RecordBase ────────────────────────────────────────────────────────
+    // What entries can change. The key is one of them: it is the board that
+    // hands them out. Whether it is locked is a flag, so it is in the state hash
+    // and not here. Who is reading now is in neither. A body stands in the hash
+    // by its own hash, because it can be gone from a replay before it is taken
+    // down.
+    void ValuesConcrete(ETCS::Values& v)
+    {
+        v("key", thread_key_)("title", title_)("op", op_)("next_seq", next_seq_);
+        v.each("post", posts_, [](ETCS::Values& p, ForumPost& at)
+        { p("seq", at.seq)("made", at.made)("tomb", at.tomb)("author", at.author)
+           ("chash", at.chash)("ihash", at.ihash)("place", at.place).aside("body", at.body); });
     }
 
     const std::string& ThreadKey() const    { return thread_key_; }
@@ -434,20 +472,32 @@ public:
         return out;
     }
 
-private:
-    // A body is capped and flattened to ONE line. Both are wire facts rather
-    // than editorial ones: the rendering below is line-oriented and the window
-    // cuts on newlines, so an embedded newline would make a record's line count
-    // unbounded in a second dimension for no gain at this size. Longer posts
-    // are a chunking problem, and chunking already exists -- it is the cursor.
-    static constexpr size_t kMaxBody  = 512;
-    static constexpr size_t kMaxTitle = 96;
+    // A title or a body is ONE line. The rendering below is line-oriented and
+    // the window cuts on newlines, so an embedded newline would make a record's
+    // line count unbounded in a second dimension. Control characters become
+    // spaces rather than being dropped, so the byte count a client sees matches
+    // what it sent.
+    static std::string flatten(const std::string& in, size_t cap = std::string::npos)
+    {
+        std::string out;
+        for (char c : in)
+        {
+            if (out.size() >= cap) break;
+            out.push_back((static_cast<unsigned char>(c) < 0x20 || c == 0x7F) ? ' ' : c);
+        }
+        // Trailing whitespace only; leading is the poster's business.
+        while (!out.empty() && out.back() == ' ') out.pop_back();
+        return out;
+    }
 
+private:
     // Defined at the bottom of ForumNode.h -- it needs the node complete.
     // A thread with no node has no ordering domain and therefore no safe way to
     // run any verb, so every one of them returns "NO NODE" rather than
     // executing unsynchronised.
     ForumStream* streamOf() const;
+
+    std::string change(ForumEntry e);
 
     std::string op(Kind k, const std::string& arg = "",
                    const std::string& tok = "") const
@@ -458,22 +508,6 @@ private:
     // ── Everything below runs ONLY on the ordering thread ─────────────────
     // Single thread, therefore no synchronisation. Nothing here may call op():
     // that would enqueue behind itself and never complete.
-
-    static std::string flattenLocked(const std::string& in, size_t cap)
-    {
-        std::string out;
-        out.reserve(in.size() < cap ? in.size() : cap);
-        for (char c : in)
-        {
-            if (out.size() >= cap) break;
-            // Control characters become spaces rather than being dropped, so
-            // the byte count a client sees matches what it sent minus nothing.
-            out.push_back((static_cast<unsigned char>(c) < 0x20 || c == 0x7F) ? ' ' : c);
-        }
-        // Trailing whitespace only; leading is the poster's business.
-        while (!out.empty() && out.back() == ' ') out.pop_back();
-        return out;
-    }
 
     uint64_t headLocked() const
     { return posts_.empty() ? 0ULL : posts_.back().ihash; }
@@ -500,44 +534,42 @@ private:
         return n;
     }
 
-    // Defined at the bottom of ForumNode.h: it needs the node complete, and it
-    // is a plain function call rather than an event precisely because both
-    // types live on this same ordering thread.
-    void persistPostLocked(const ForumPost& p);
-    void persistHeaderLocked();
-
     bool resetLocked()
     {
         posts_.clear();
-        readers_.clear();
-        locked_ = false;
+        removeTag("locked");
+        removeTag("active");
         op_.clear();
         next_seq_ = 1;
-        touchLocked("");
         return true;
     }
 
-    // The one place a post is created, and therefore the one place the chain is
-    // extended. Everything about ordering, authorship and hashing is here so
-    // that a replayed post from a peer can enter through the same door.
-    std::string appendLocked(const std::string& raw, const std::string& tok)
-    {
-        if (locked_)     return "LOCKED";
-        if (tok.empty()) return "NO IDENTITY";   // unlike chess, a post is always attributed
+    // Each of the four below sets `changed` when it did something, and only
+    // then: an entry that changed nothing is not kept, so it must leave nothing
+    // behind either.
 
-        const std::string body = flattenLocked(percentDecode(raw), kMaxBody);
-        if (body.empty()) return "EMPTY";
+    // The one place a post is created, and therefore the one place the chain is
+    // extended. Everything about ordering, authorship and hashing is here, so
+    // a post that is replayed enters through the same door. `made` is said by
+    // the entry: a clock read here would give a replay another time.
+    std::string appendLocked(const std::string& body, uint64_t chash, const std::string& tok, int64_t made,
+                             uint64_t place, bool& changed)
+    {
+        if (Locked())     return "LOCKED";
+        if (tok.empty())  return "NO IDENTITY";   // unlike chess, a post is always attributed
+        if (chash == ForumHash::of("")) return "EMPTY";
 
         ForumPost p;
         p.seq    = next_seq_++;
-        p.made   = static_cast<int64_t>(std::time(nullptr));
+        p.made   = made;
         p.author = tok;
         p.body   = body;
-        p.chash  = ForumHash::of(body);
+        p.chash  = chash;
+        p.place  = place;
 
         // The chain. Fields are joined with 0x1F (unit separator) rather than a
         // printable delimiter so no field value can forge a boundary -- 0x1F is
-        // exactly what flattenLocked has already removed from every body.
+        // exactly what no entry's text or name holds (ForumEntry::from).
         std::string pre = ForumHash::hex16(headLocked());
         pre += '\x1F'; pre += std::to_string(p.seq);
         pre += '\x1F'; pre += p.author;
@@ -553,9 +585,10 @@ private:
         }
 
         posts_.push_back(p);
-        touchLocked(tok);
-        persistPostLocked(p);
-
+        // Blocks on the MODULE's ordering thread, which is not this one and
+        // never waits for it. Once per thread: the flag is asked first.
+        if (!hasTag("active")) addTag("active");
+        changed = true;
         return "OK " + std::to_string(p.seq) + " " + ForumHash::hex16(p.ihash);
     }
 
@@ -564,7 +597,7 @@ private:
     // tell that content of a known hash used to be here. Erasing the record
     // instead would make the head change with no evidence of why, which is the
     // exact failure the chain exists to expose.
-    std::string tombLocked(const std::string& seq_s, const std::string& tok)
+    std::string tombLocked(const std::string& seq_s, const std::string& tok, uint64_t& place, bool& changed)
     {
         if (tok.empty()) return "NO IDENTITY";
         const size_t want = ForumWire::parseCursor(seq_s);
@@ -581,8 +614,8 @@ private:
             if (tok != p.author && tok != op_) return "NOT YOURS";
             p.tomb = true;
             p.body.clear();
-            touchLocked(tok);
-            persistPostLocked(p);
+            place = p.place;
+            changed = true;
             ETCS_LOG("ForumThread", "tombstone on '" << thread_key_ << "' seq "
                      << p.seq << " chash " << ForumHash::hex16(p.chash));
             return "TOMB " + std::to_string(p.seq) + " " + ForumHash::hex16(p.chash);
@@ -590,27 +623,24 @@ private:
         return "NOT FOUND";
     }
 
-    std::string titleLocked(const std::string& t, const std::string& tok)
+    std::string titleLocked(const std::string& want, const std::string& tok, bool& changed)
     {
-        const std::string want = flattenLocked(percentDecode(t), kMaxTitle);
         if (want.empty()) return title_.empty() ? "-" : title_;
         // Settable by the op, or by anyone while the thread has no op yet --
         // which is the window between creation and the first post.
         if (!op_.empty() && tok != op_) return "NOT YOURS";
-        title_ = want;
-        touchLocked(tok);
-        persistHeaderLocked();
+        title_  = want;
+        changed = true;
         return title_;
     }
 
-    std::string lockLocked(const std::string& tok)
+    std::string lockLocked(const std::string& tok, bool& changed)
     {
         if (op_.empty())        return "NO OP";
         if (tok != op_)         return "NOT YOURS";
-        locked_ = !locked_;
-        touchLocked(tok);
-        persistHeaderLocked();
-        return locked_ ? "locked" : "open";
+        if (!removeTag("locked")) addTag("locked");
+        changed = true;
+        return Locked() ? "locked" : "open";
     }
 
     // "<tkey> <title|-> <op|-> open|locked <n> <head16> <readers>"
@@ -621,7 +651,7 @@ private:
         std::string s = thread_key_;
         s += " " + (title_.empty() ? std::string("-") : title_);
         s += " " + (op_.empty()    ? std::string("-") : op_);
-        s += locked_ ? " locked" : " open";
+        s += Locked() ? " locked" : " open";
         s += " " + std::to_string(posts_.size());
         s += " " + ForumHash::hex16(headLocked());
         s += " " + std::to_string(liveReadersLocked(60));
@@ -640,10 +670,9 @@ private:
     //
     // Per-node ordering bounds the blast radius to one node; it does not fix
     // the quadratic. The fix is to cache the rendering and invalidate it on
-    // mutation (there are exactly four mutators: appendLocked, tombLocked,
-    // titleLocked, lockLocked), which is cheap but is a correctness surface of
-    // its own and is deliberately not being added in the same change as the
-    // ordering restructure.
+    // mutation (every one of them is an entry, applied in
+    // ForumBoard::applyLocked), which is cheap but is a correctness surface of
+    // its own.
     std::string renderLocked() const
     {
         std::string out = "#" + statusLocked() + "\n";
@@ -655,7 +684,7 @@ private:
             out += " " + ForumHash::hex16(p.chash);
             out += " " + ForumHash::hex16(p.ihash);
             out += " ";
-            out += p.tomb ? "!tomb" : p.body;
+            out += p.gone() ? "!tomb" : p.body;
             out += "\n";
         }
         return out;
@@ -667,40 +696,34 @@ private:
         return ForumWire::window(renderLocked(), ForumWire::parseCursor(cursor));
     }
 
-    // The verb surface. The node parses paths and calls this; the thread does
-    // not know what a URL looks like.
+    // The verbs that only read. The node parses paths and calls this; the
+    // thread does not know what a URL looks like. The ones that change it come
+    // as entries, through the board.
     std::string verbLocked(const std::string& tok, const std::string& verb,
                            const std::string& arg)
     {
         touchLocked(tok);
 
         if (verb.empty() || verb == "read") return readLocked(arg, tok);
-        if (verb == "post")   return appendLocked(arg, tok);
-        if (verb == "title")  return titleLocked(arg, tok);
-        if (verb == "lock")   return lockLocked(tok);
-        if (verb == "tomb")   return tombLocked(arg, tok);
         if (verb == "status") return statusLocked();
         if (verb == "head")   return ForumHash::hex16(headLocked());
-        if (verb == "reset")  { resetLocked(); return statusLocked(); }
         return "NOT FOUND";
     }
 
     std::string thread_key_;                 // equivalence class ("" = unclaimed)
     std::string title_;
     std::string op_;                         // first poster; "" until one lands
-    bool        locked_   = false;
     unsigned    next_seq_ = 1;
 
     std::vector<ForumPost> posts_;
 
-    // Set by ForumNode::createThreadLocked. Null for a standalone thread spawned
-    // with no node in front of it, which simply persists nothing -- there is no
-    // node to hold the database edge.
-    ForumNode* node_ = nullptr;
+    // Set by ForumBoard::createThreadLocked. Null for a standalone thread
+    // spawned with no board, which answers "NO NODE" to every verb.
+    ForumBoard* board_ = nullptr;
 
     Clock::time_point seen_ = Clock::now();
     std::unordered_map<std::string, Clock::time_point> readers_;   // token -> heartbeat
 };
 
-#endif // FORUMTHREAD_H__
+#endif // FORUMWEBSITEPROVIDER_FORUMTHREAD_H__
 

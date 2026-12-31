@@ -1,0 +1,10 @@
+#!/usr/bin/env etcs
+#IMPORT ACE_ROOT/modules
+
+# Each letter, as it is written, to the relay (account_mail.etcs). It runs until
+# it is stopped.
+
+requires accounts [Accounts]
+requires mail [MailRelay]
+
+accounts.Letters() -> mail.Post()

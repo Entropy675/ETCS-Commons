@@ -8,6 +8,8 @@
 #include <unordered_map>
 #include <filesystem>
 #include <fstream>
+#include <mutex>
+#include <shared_mutex>
 #include <system_error>
 #include <cctype>
 
@@ -46,8 +48,9 @@
 //
 // Three ways a File-kind leaf gets into the tree, and the difference is
 // only WHO CHOSE THE NAME: LoadFromDisk takes the names a directory
-// already has, MountFile takes one name you give it for one file you
-// name, and InitAsFile is what both of them call. A mount is therefore
+// already has (MountTree is that under a path you give it), MountFile
+// takes one name you give it for one file you name, and InitAsFile is
+// what both of them call. A mount is therefore
 // not a fourth kind of thing — Kind::Mount above is the only genuinely
 // different one, because it is the only one that re-reads.
 //
@@ -90,6 +93,7 @@ public:
         content_.reset();
         mime_type_.clear();
         mount_rid_ = 0;
+        removeTag("active");
         return true;
     }
     
@@ -105,7 +109,7 @@ public:
         return ETCS::DestroyEvent{conjugate_key.c_str(), this}();
     }
     
-    bool IsActiveConcrete() const { return true; }
+    bool IsActiveConcrete() const { return hasTag("active"); }
     bool IsFileBacked() const override { return kind_ == Kind::File; }
 
     // --- Node identity ---
@@ -126,6 +130,7 @@ public:
         segment_name_ = segment_name;
         content_      = std::make_shared<const std::string>(std::move(bytes));
         mime_type_    = std::move(mime);
+        Moved();
     }
 
     // --- Construction: mount leaf (serves an external StaticHtmlPage's
@@ -138,6 +143,7 @@ public:
         kind_         = Kind::Mount;
         segment_name_ = segment_name;
         mount_rid_    = target_rid;
+        Moved();
     }
 
     // --- Local synthesized content, owned directly by THIS node -- e.g.
@@ -147,7 +153,7 @@ public:
     // its own existing SetHtmlRaw/SetCssRaw/SetJsRaw work functions.
     StaticHtmlPage* EnsureFallbackPage()
     {
-        if (!fallback_page_) fallback_page_ = addTag<StaticHtmlPage>();
+        if (!fallback_page_) { fallback_page_ = addTag<StaticHtmlPage>(); Moved(); }
         return fallback_page_;
     }
     StaticHtmlPage* GetFallbackPage() const { return fallback_page_; }
@@ -169,6 +175,21 @@ public:
     }
     const std::string& GetDefaultExtension() const { return default_extension_; }
 
+    /*
+     * WHERE THE NEXT MOUNTS GO, said once by the caller rather than on every
+     * line. A module keeps the list of what its page needs in its own script,
+     * written as if the page were at the root; whoever serves it decides where
+     * it lives:
+     *
+     *     tree.SetMountPrefix(paint)
+     *     run PaintProvider/scripts/paint_mounts.etcs tree=tree
+     *     tree.SetMountPrefix()
+     *
+     * State on the tree for the length of the run, because `run` hands a script
+     * entities and not words.
+     */
+    void SetMountPrefix(const std::string& prefix) { mount_prefix_ = segmentsOf(prefix); }
+
     // --- Register a mount child directly, not from disk -- the
     // programmatic counterpart to a directory entry LoadFromDisk would
     // have created, for mounting an externally-owned StaticHtmlPage at a
@@ -179,7 +200,7 @@ public:
     {
         FileHtmlPage* child = addTag<FileHtmlPage>();
         child->InitAsMount(segment_name, target_rid);
-        children_by_name_[segment_name] = child;
+        publish(segment_name, child);
         return child;
     }
 
@@ -212,24 +233,14 @@ public:
     // re-mount, which is the trade for not re-reading on every request.
     bool MountFile(const std::string& url_path, const std::string& disk_path)
     {
-        std::vector<std::string> segments;
-        size_t start = 0;
-        while (start <= url_path.size())
-        {
-            size_t slash = url_path.find('/', start);
-            std::string seg = (slash == std::string::npos)
-                ? url_path.substr(start)
-                : url_path.substr(start, slash - start);
-            if (!seg.empty()) segments.push_back(seg);
-            if (slash == std::string::npos) break;
-            start = slash + 1;
-        }
+        std::vector<std::string> segments = segmentsOf(url_path);
         if (segments.empty())
         {
             ETCS_LOG("FileHtmlPage", "MountFile: empty url path for '"
                      << disk_path << "' -- nothing mounted.");
             return false;
         }
+        segments.insert(segments.begin(), mount_prefix_.begin(), mount_prefix_.end());
 
         // READ FIRST, mutate second. A failed open must not leave new Directory
         // nodes behind on a path that will never resolve -- ListPaths would then
@@ -245,53 +256,59 @@ public:
         std::string bytes((std::istreambuf_iterator<char>(in)),
                            std::istreambuf_iterator<char>());
 
-        FileHtmlPage* node = this;
-        for (size_t i = 0; i + 1 < segments.size(); ++i)
-        {
-            auto it = node->children_by_name_.find(segments[i]);
-            if (it != node->children_by_name_.end())
-            {
-                // Refused rather than descended into: a File or a Mount has no
-                // children Resolve would ever consult on the way past it, so
-                // hanging a leaf under one mounts something unreachable and
-                // reports success.
-                if (it->second->kind_ != Kind::Directory)
-                {
-                    ETCS_LOG("FileHtmlPage", "MountFile: '" << segments[i]
-                             << "' on the way to '" << url_path
-                             << "' is not a directory -- nothing mounted.");
-                    return false;
-                }
-                node = it->second;
-                continue;
-            }
-            FileHtmlPage* dir = node->addTag<FileHtmlPage>();
-            dir->kind_         = Kind::Directory;
-            dir->segment_name_ = segments[i];
-            node->children_by_name_[segments[i]] = dir;
-            node = dir;
-        }
+        const std::string leaf = segments.back();
+        segments.pop_back();
+        FileHtmlPage* node = directoryAt(segments, "MountFile", url_path);
+        if (!node) return false;
 
         // MIME from the DISK name, not the url name, because the url name is
         // the part a caller is free to invent: mounting index.html at "shell"
         // still serves text/html.
-        const std::string& leaf = segments.back();
+        //
         // Said out loud rather than silently won: the displaced node stays
         // attached as a typed child and only leaves the name index, so a mount
         // that shadows a real file looks like it worked and the file looks like
         // it vanished. Same overwrite LoadFromDisk's own index does, made visible.
-        if (node->children_by_name_.count(leaf))
+        if (node->childNamed(leaf))
             ETCS_LOG("FileHtmlPage", "MountFile: '" << url_path
                      << "' replaces an entry already at that path.");
 
         FileHtmlPage* child = node->addTag<FileHtmlPage>();
         child->InitAsFile(leaf, std::move(bytes), MimeForExtension(disk_path));
-        node->children_by_name_[leaf] = child;
+        node->publish(leaf, child);
 
         ETCS_LOG("FileHtmlPage", "MountFile: '" << disk_path << "' -> '/" << url_path
                  << "' (" << child->content_->size() << " bytes, " << child->mime_type_
                  << ") under RID:" << getRID());
         return true;
+    }
+
+    // --- Serve a whole DIRECTORY at one url path ---
+    //
+    // LoadFromDisk answers a directory's names at THIS node's own level; this
+    // answers them under a path, which is what a second self-contained page
+    // needs: one with its own index.html, its own scripts beside it, and only
+    // relative urls, so it doesn't learn where it was put. A directory already
+    // at that path is added to. Returns how many entries it took.
+    size_t MountTree(const std::string& url_path, const std::string& disk_path)
+    {
+        std::vector<std::string> segments = segmentsOf(url_path);
+        segments.insert(segments.begin(), mount_prefix_.begin(), mount_prefix_.end());
+        std::error_code ec;
+        if (!std::filesystem::is_directory(disk_path, ec))
+        {
+            ETCS_LOG("FileHtmlPage", "MountTree: '" << disk_path
+                     << "' is not a directory -- nothing mounted at '" << url_path << "'.");
+            return 0;
+        }
+        FileHtmlPage* node = directoryAt(segments, "MountTree", url_path);
+        if (!node) return 0;
+        const size_t taken = node->LoadFromDisk(disk_path);
+        std::string at = "/";
+        for (const auto& s : segments) at += s + "/";
+        ETCS_LOG("FileHtmlPage", "MountTree: '" << disk_path << "' -> '" << at << "' ("
+                 << taken << " entries) under RID:" << getRID());
+        return taken;
     }
 
     // --- Tree construction from disk ---
@@ -304,22 +321,27 @@ public:
     // Buffer/TBuffer<N> has, since none of this ever needs to cross a
     // wire boundary; it's read once at load time and served directly out
     // of process memory for the module's whole lifetime. Symlinks and
-    // other special entries are skipped rather than guessed at.
-    void LoadFromDisk(const std::string& disk_path)
+    // other special entries are skipped rather than guessed at. Returns how
+    // many entries it took.
+    size_t LoadFromDisk(const std::string& disk_path)
     {
         kind_ = Kind::Directory;
 
         namespace fs = std::filesystem;
         std::error_code ec;
-        for (const auto& entry : fs::directory_iterator(disk_path, ec))
+        // Checked before the loop: an iterator that failed to open equals end,
+        // so inside it a directory that isn't there would say nothing.
+        fs::directory_iterator entries(disk_path, ec);
+        if (ec)
         {
-            if (ec)
-            {
-                ETCS_LOG("FileHtmlPage", "LoadFromDisk: directory_iterator error on '"
-                         << disk_path << "': " << ec.message());
-                break;
-            }
+            ETCS_LOG("FileHtmlPage", "LoadFromDisk: cannot read '" << disk_path << "': "
+                     << ec.message() << " -- nothing loaded.");
+            return 0;
+        }
 
+        size_t taken = 0;
+        for (const auto& entry : entries)
+        {
             const std::string name = entry.path().filename().string();
             FileHtmlPage* child = addTag<FileHtmlPage>();
 
@@ -346,8 +368,10 @@ public:
                 continue; // symlink / special file -- skip rather than guess intent
             }
 
-            children_by_name_[name] = child;
+            publish(name, child);
+            ++taken;
         }
+        return taken;
     }
 
     // --- Path resolution ---
@@ -359,27 +383,15 @@ public:
     {
         HtmlPage::ResolvedAsset result;
 
-        std::vector<std::string> segments;
-        size_t start = 0;
-        while (start <= request_path.size())
-        {
-            size_t slash = request_path.find('/', start);
-            std::string seg = (slash == std::string::npos)
-                ? request_path.substr(start)
-                : request_path.substr(start, slash - start);
-            if (!seg.empty()) segments.push_back(seg);
-            if (slash == std::string::npos) break;
-            start = slash + 1;
-        }
+        const std::vector<std::string> segments = segmentsOf(request_path);
 
         const FileHtmlPage* node = this;
         size_t i = 0;
         for (; i < segments.size(); ++i)
         {
             if (node->kind_ == Kind::Mount) break;
-            auto it = node->children_by_name_.find(segments[i]);
-            if (it == node->children_by_name_.end()
-                && !default_extension_.empty())
+            const FileHtmlPage* next = node->childNamed(segments[i]);
+            if (!next && !default_extension_.empty())
             {
                 // Bare name missed -- try the configured default extension
                 // once. Only when the segment does not already end with it,
@@ -389,11 +401,10 @@ public:
                 const bool already =
                     seg.size() >= ext.size()
                     && seg.compare(seg.size() - ext.size(), ext.size(), ext) == 0;
-                if (!already)
-                    it = node->children_by_name_.find(seg + ext);
+                if (!already) next = node->childNamed(seg + ext);
             }
-            if (it == node->children_by_name_.end()) return result; // not found
-            node = it->second;
+            if (!next) return result; // not found
+            node = next;
         }
 
         if (node->kind_ == Kind::Mount)
@@ -421,10 +432,21 @@ public:
         const std::string index_name = default_extension_.empty()
             ? std::string(kIndexFile)
             : ("index" + default_extension_);
-        auto idx_it = node->children_by_name_.find(index_name);
-        if (idx_it != node->children_by_name_.end() && idx_it->second->kind_ == Kind::File)
+        const FileHtmlPage* index = node->childNamed(index_name);
+        const bool has_index = index && index->kind_ == Kind::File;
+
+        // Asked for without its slash, a directory that has an answer sends the
+        // client to the slashed spelling (ResolvedAsset::redirect). Built from
+        // the segments that matched, never from the request's own text.
+        if ((has_index || node->fallback_page_) && !segments.empty() && request_path.back() != '/')
         {
-            return HtmlPage::ResolvedAsset::Of(idx_it->second->content_, idx_it->second->mime_type_);
+            std::string at = "/";
+            for (const auto& s : segments) at += s + "/";
+            return HtmlPage::ResolvedAsset::MovedTo(std::move(at));
+        }
+        if (has_index)
+        {
+            return HtmlPage::ResolvedAsset::Of(index->content_, index->mime_type_);
         }
         if (node->fallback_page_)
         {
@@ -451,6 +473,50 @@ public:
     }
 
 private:
+    // "a/b/c" as its names; empty ones and "." are dropped, so "/a//b/" is
+    // {a, b} and "." is this node.
+    static std::vector<std::string> segmentsOf(const std::string& path)
+    {
+        std::vector<std::string> out;
+        size_t start = 0;
+        while (start <= path.size())
+        {
+            const size_t slash = std::min(path.find('/', start), path.size());
+            std::string  seg   = path.substr(start, slash - start);
+            if (!seg.empty() && seg != ".") out.push_back(std::move(seg));
+            start = slash + 1;
+        }
+        return out;
+    }
+
+    // The directory at that path, made where it isn't there yet. Null when a
+    // file or a mount is on the way: nothing under one is ever looked up.
+    FileHtmlPage* directoryAt(const std::vector<std::string>& segments,
+                              const char* verb, const std::string& url_path)
+    {
+        kind_ = Kind::Directory;
+        FileHtmlPage* node = this;
+        for (const auto& seg : segments)
+        {
+            if (FileHtmlPage* there = node->childNamed(seg))
+            {
+                if (there->kind_ != Kind::Directory)
+                {
+                    ETCS_LOG("FileHtmlPage", verb << ": '" << seg << "' on the way to '" << url_path
+                             << "' is not a directory -- nothing mounted.");
+                    return nullptr;
+                }
+                node = there;
+                continue;
+            }
+            FileHtmlPage* dir = node->addTag<FileHtmlPage>();
+            dir->InitAsDirectory(seg);
+            node->publish(seg, dir);
+            node = dir;
+        }
+        return node;
+    }
+
     Kind        kind_ = Kind::Directory;
     std::string segment_name_;
 
@@ -474,11 +540,36 @@ private:
     // never file content, so there's no reason to route it through this
     // entity's own local_arena_ the way Entity's own tags/typed_children_
     // maps do for their actual payload.
+    //
+    // A tree is mounted into while it serves: a lobby's script brings its page
+    // after the server is up. So a child is finished before it gets its name
+    // (publish), and the names are read under their lock.
     std::unordered_map<std::string, FileHtmlPage*> children_by_name_;
+    mutable std::shared_mutex                      names_mutex_;
+
+    FileHtmlPage* childNamed(const std::string& name) const
+    {
+        std::shared_lock<std::shared_mutex> lock(names_mutex_);
+        auto it = children_by_name_.find(name);
+        return it == children_by_name_.end() ? nullptr : it->second;
+    }
+    void publish(const std::string& name, FileHtmlPage* child)
+    {
+        {
+            std::unique_lock<std::shared_mutex> lock(names_mutex_);
+            children_by_name_[name] = child;
+        }
+        Moved();
+    }
+
+    void Moved() override { if (!hasTag("active")) addTag("active"); }
 
     // Tree-root only (see SetDefaultExtension): optional suffix tried when
     // a path segment misses its exact-name child. Empty = exact-name only.
     std::string default_extension_;
+
+    // In front of every MountFile and MountTree path (SetMountPrefix).
+    std::vector<std::string> mount_prefix_;
 
     // Directory-kind: local, synthesized fallback content -- see
     // EnsureFallbackPage()'s own comment.
@@ -519,6 +610,7 @@ private:
 
             case Kind::Directory:
             {
+                std::shared_lock<std::shared_mutex> lock(names_mutex_);
                 auto idx_it = children_by_name_.find(kIndexFile);
                 bool has_index = idx_it != children_by_name_.end()
                                && idx_it->second->kind_ == Kind::File;

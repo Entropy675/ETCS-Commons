@@ -1,0 +1,28 @@
+#!/usr/bin/env etcs
+#IMPORT ACE_ROOT/modules
+
+# ── SENDING THE LETTERS, over your mail relay ────────────────────────────────
+#
+#     run AccountProvider/scripts/account_mail.etcs accounts=accounts
+#
+# The relay is Namecheap's Private Email, whose user name is the whole address:
+# put the mailbox's own address in both places below. It asks for that
+# mailbox's password at the terminal; the password is held Private, in memory
+# only. smtps:// is TLS from the start (port 465), smtp:// must be given
+# STARTTLS (port 587).
+#
+# After a wrong password, run it again: it asks anew, and what was not sent
+# goes then.
+
+requires accounts [Accounts]
+
+ensure ShellProvider::SecretPrompt mail_password
+mail_password.Reset()
+mail_password.Ask(mail_password)
+
+ensure NetworkProvider::MailRelay mail
+mail.Close()
+mail.SetSender(no-reply@example.org Anticurrent Entropy)
+mail.Open(smtps://mail.privateemail.com no-reply@example.org @mail_password)
+
+detach account_letters.etcs accounts=accounts mail=mail

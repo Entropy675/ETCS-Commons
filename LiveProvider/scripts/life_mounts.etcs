@@ -1,0 +1,18 @@
+#!/usr/bin/env etcs
+#IMPORT ACE_ROOT/modules
+
+# THE /life/ PAGE, AS MOUNTS: a board of one's own, in the tab.
+#
+#     run LiveProvider/scripts/life_mounts.etcs tree=tree
+
+requires tree [FileHtmlPage]
+
+tree.MountTree(. ACE_ROOT/modules/LiveProvider/scripts/life)
+tree.MountFile(LiveProvider/scripts/live_follow.etcs ACE_ROOT/modules/LiveProvider/scripts/live_follow.etcs)
+tree.MountFile(LiveProvider/scripts/live_emit.etcs ACE_ROOT/modules/LiveProvider/scripts/live_emit.etcs)
+tree.MountFile(LiveProvider/scripts/live_pointer.etcs ACE_ROOT/modules/LiveProvider/scripts/live_pointer.etcs)
+tree.MountFile(LiveProvider/scripts/live_feed.etcs ACE_ROOT/modules/LiveProvider/scripts/live_feed.etcs)
+tree.MountFile(LiveProvider/scripts/life_host.etcs ACE_ROOT/modules/LiveProvider/scripts/life_host.etcs)
+tree.MountFile(LiveProvider/scripts/life_join.etcs ACE_ROOT/modules/LiveProvider/scripts/life_join.etcs)
+tree.MountFile(RenderProvider/scripts/render_frames.etcs ACE_ROOT/modules/RenderProvider/scripts/render_frames.etcs)
+tree.MountFile(session.js ACE_ROOT/modules/NetworkProvider/scripts/www/session.js)

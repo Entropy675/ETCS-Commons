@@ -5,6 +5,7 @@
 #include "StaticHtmlPage.h"
 #include "FileHtmlPage.h"
 #include "LinkHub.h"
+#include <optional>
 #include <string>
 #include <vector>
 
@@ -154,7 +155,7 @@ public:
     //
     // Re-declaring the port it is ALREADY on stays a quiet success, because
     // that is not a state change. Traces that re-bind to a running server do
-    // exactly this -- chess_web.etcs opens with `SetPort 8080` whether or not
+    // exactly this -- forum_web.etcs opens with `SetPort 8080` whether or not
     // it minted the server it just found -- and turning a genuine no-op into
     // a warning would train people to ignore the warning.
     bool SetPort(int port)
@@ -252,6 +253,17 @@ public:
 
     void SetRunContext(const ETCS::SignalContext& ctx) { run_ctx_ = ctx; }
 
+    // Every request is answered with its https address on `port`, and nothing
+    // else is served (HttpsMoved.h). What stands on port 80 beside a TLS
+    // server. 0 serves again.
+    bool ToHttps(int port)
+    {
+        if (port < 0 || port > 65535) return false;
+        https_port_ = port;
+        return true;
+    }
+    int HttpsPort() const { return https_port_; }
+
     void AddHeader(const std::string& key, const std::string& value)
     {
         if (key.empty()) return;
@@ -327,44 +339,28 @@ public:
     // A route target is out-of-tree, so it is addressed weakly by RID and
     // re-resolved per request rather than cached as a pointer.
     //
-    // getLoader(), NOT EventNode::getInstance(): from module-compiled code the
-    // latter is THIS module's own per-DSO singleton, whose ridMap holds only
-    // the types THIS module exports. A route target in another module is
-    // invisible there -- resolution returns null, the route is skipped, and the
-    // request 404s with nothing logged to say why. The loader's own EventNode
-    // is the only map that sees every module: registerLoader absorbs each
-    // module's RIDLists into it under "Module:Tag" keys as that module loads.
-    // Cross-module routing is the entire point of a route, so the loader's map
-    // is the correct one to ask.
+    // Call an entity a route names, in a scope on it, as a stream call stands in
+    // one: a Delete of it tells the call to stop and goes on when it has. False
+    // when it is gone or going. The frame is the way in, until the scope is there.
     //
-    // RIDs are runtime-unique, so at most one list can hold a given one and the
-    // first hit is the only hit.
-    static ETCS::Entity* resolveRID(ETCS::RID rid)
+    // A route to Delete stands in none, or it would wait for itself.
+    //
+    // By the loader's node (getLoader): a route may name any module's entity.
+    static bool callOn(ETCS::RID rid, const std::string& action, ETCS::Buffer& io,
+                       const ETCS::SignalContext& ctx)
     {
-        if (rid == 0) return nullptr;
-        /*
- * THE LOADER'S VIEW, THROUGH THE ACCESSOR RATHER THAN BY HAND.
- *
- * This used to iterate ETCS::getLoader().ridMap directly. That map is the
- * loader's OWN lists; a module's lists reach it through the mirror, so the
- * hand-written loop stopped finding anything the moment the mirror existed --
- * a registered subscriber that "no longer resolved" at dispatch and got
- * self-healed out of its own list. The same three lines were copied into four
- * modules, and none of them noticed. See etcs_resolve_rid_anywhere (Entity.h).
- */
-        return ETCS::etcs_resolve_rid_anywhere(&ETCS::getLoader(), rid);
-    }
-
-    // "<SourceTag>.<Action>". getSourceTag() returns by VALUE, so the temporary
-    // is held in a named local rather than having .c_str() dangle off the call.
-    static ETCS::Buffer qualifiedAction(ETCS::Entity* target, const std::string& action)
-    {
-        const ETCS::Buffer tag_buf = target->getSourceTag();
-        ETCS::Buffer out;
-        out.write(tag_buf.c_str());
-        out.write(".");
-        out.write(action.c_str());
-        return out;
+        ETCS::Entity* on = nullptr;
+        std::optional<ETCS::ScopeTag> scope;
+        {
+            std::optional<ETCS::Entity::EdgeFrame> in;
+            if (const ETCS::LifetimeHold live = ETCS::etcs_hold_rid_anywhere(&ETCS::getLoader(), rid))
+                in.emplace(on = live.get());
+            if (!in || !*in) return false;
+            if (action != "Delete") scope.emplace(on, action.c_str(), ctx);
+        }
+        on->call(ETCS::Buffer((on->getSourceTag().toString() + "." + action).c_str()), io,
+                 scope ? scope->ctx() : ctx);
+        return true;
     }
 
     // Ask the routes, in order: filtered first (registration order), then
@@ -384,28 +380,20 @@ public:
             {
                 if (r.filtered() != (pass == 0)) continue;
 
-                ETCS::Entity* target = resolveRID(r.rid);
-                if (!target)
-                {
-                    ETCS_LOG("HttpServer", "route target RID:" << r.rid
-                             << " no longer resolves -- skipping (path '" << path << "')");
-                    continue;
-                }
-
                 if (r.filtered())
                 {
-                    ETCS::Entity* f = resolveRID(r.filter_rid);
-                    if (!f)
-                    {
-                        ETCS_LOG("HttpServer", "route filter RID:" << r.filter_rid
-                                 << " no longer resolves -- declining.");
-                        continue;
-                    }
                     // Descriptor in, equivalence key out; empty == declined.
                     ETCS::Buffer probe;
                     probe.writeString(path.c_str());
-                    ETCS::Buffer faction = qualifiedAction(f, r.filter_action);
-                    try { f->call(faction, probe, ctx); }
+                    try
+                    {
+                        if (!callOn(r.filter_rid, r.filter_action, probe, ctx))
+                        {
+                            ETCS_LOG("HttpServer", "route filter RID:" << r.filter_rid
+                                     << " no longer resolves -- declining.");
+                            continue;
+                        }
+                    }
                     catch (const std::exception& ex)
                     {
                         ETCS_LOG("HttpServer", "route filter RID:" << r.filter_rid
@@ -429,8 +417,15 @@ public:
 
                 ETCS::Buffer payload;
                 payload.writeString(path.c_str());
-                ETCS::Buffer action = qualifiedAction(target, r.action);
-                try { target->call(action, payload, ctx); }
+                try
+                {
+                    if (!callOn(r.rid, r.action, payload, ctx))
+                    {
+                        ETCS_LOG("HttpServer", "route target RID:" << r.rid
+                                 << " no longer resolves -- skipping (path '" << path << "')");
+                        continue;
+                    }
+                }
                 catch (const std::exception& ex)
                 {
                     ETCS_LOG("HttpServer", "route RID:" << r.rid << " ." << r.action
@@ -461,14 +456,14 @@ public:
             if (!page) continue;
 
             HtmlPage::ResolvedAsset asset = page->Resolve(path);
-            if (asset.matched) return asset;
+            if (asset.matched || !asset.redirect.empty()) return asset;
         }
         return HtmlPage::ResolvedAsset{};
     }
 
     // A WebSocket upgrade, offered to each LinkHub under this server. True
     // when one took the connection: there is nothing left to answer it on.
-    bool Upgrade(SocketConnectionState& c, const std::string& path) const
+    bool Upgrade(SocketConnectionState& c, const std::string& path, const ETCS::SignalContext& ctx) const
     {
         std::vector<std::pair<ETCS::Buffer, ETCS::RID>> children;
         getTypedChildren(children);
@@ -476,7 +471,7 @@ public:
         for (auto& [tag, rid] : children)
         {
             ETCS::Entity* child = tag == kHub ? getTypedChild(tag, rid) : nullptr;
-            if (child && static_cast<LinkHub*>(child->getTrueType())->Upgrade(c, path)) return true;
+            if (child && static_cast<LinkHub*>(child->getTrueType())->Upgrade(c, path, ctx)) return true;
         }
         return false;
     }
@@ -523,6 +518,7 @@ private:
         bool filtered() const { return filter_rid != 0 && !filter_action.empty(); }
     };
     int                  port_    = 8080;
+    int                  https_port_ = 0;
     bool                 started_ = false;
     ConnectionManager*   manager_ = nullptr;
 

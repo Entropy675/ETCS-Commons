@@ -3,16 +3,14 @@
 
 #include "../../../ontology.h"
 #include "../sqlite/sqlite3.h"
+#include "PersistDir.h"
 #include <atomic>
 #include <cstddef>
 #include <cstdint>
 #include <iostream>
+#include <map>
+#include <mutex>
 #include <string>
-
-#if defined(__EMSCRIPTEN__)
-#include <emscripten.h>
-#include <emscripten/threading.h>
-#endif
 
 // ONE VALUE, EITHER DIRECTION. What a caller binds into a statement and what a
 // row hands back, in the five kinds SQL has. Pointers are borrowed, never
@@ -67,11 +65,10 @@ struct DatabaseValue
  * runtime's own filesystem, and the file under it is as local as one on a
  * disk: MEMFS answers open/read/write/fcntl the way a kernel does, and sqlite
  * neither knows nor cares what backs the descriptor. What the browser cannot
- * do is keep those bytes across a reload on its own -- MEMFS is memory -- so
- * the page mounts IDBFS on a directory (/persist) and the ONE thing this leaf
- * adds there is saying WHEN the file is settled (persist_if_settled). Not a
- * Web/ platform header, because nothing about the engine differs; a second
- * class would be this one with an #ifdef moved.
+ * do is keep those bytes across a reload on its own, so one directory is kept
+ * for it (PersistDir.h), and this leaf says WHEN the file is settled
+ * (persist_if_settled). Not a Web/ platform header, because nothing about the
+ * engine differs; a second class would be this one with an #ifdef moved.
  */
 class SqliteLocalDatabase : 
     public ForeignBase<SqliteLocalDatabase>, public GateBase<SqliteLocalDatabase>,
@@ -101,6 +98,7 @@ class SqliteLocalDatabase :
         // Use the assignment operator you defined: Buffer& operator=(const Buffer& other)
         // This copies buf, written, and read_offset correctly.
         dbPath = db_info; 
+        if (!persist_dir::ready(dbPath.c_str())) return false;
 
         // Use the explicit operator const char*() or c_str()
         int rc = sqlite3_open(dbPath.c_str(), (sqlite3**)&db);
@@ -126,8 +124,8 @@ class SqliteLocalDatabase :
         sqlite3_close((sqlite3*)db);
         db = nullptr;
         connected = false;
-        dbPath.clear(); // Ensure no leakage of config as per your comment
         persist();      // the last write may still be only in memory (see persist_if_settled)
+        dbPath.clear(); // Ensure no leakage of config as per your comment
         return true;
     }
 
@@ -425,18 +423,58 @@ class SqliteLocalDatabase :
 
     bool IsInTransaction() const { return in_transaction; }
 
-    // RAII transaction scope — calls rollback on destruction if not committed
+    // RAII transaction scope — rolls back on destruction what it began and did
+    // not commit. `began` is BeginTransaction's answer: when it is false the
+    // open transaction is somebody else's, and this neither commits nor ends it.
     struct TransactionGuard
     {
         SqliteLocalDatabase& db;
+        const bool began;
         bool committed = false;
 
-        TransactionGuard(SqliteLocalDatabase& db) : db(db) { db.BeginTransaction(); }
-        ~TransactionGuard() { if (!committed) db.Rollback(); }
-        bool commit() { committed = true; return db.Commit(); }
+        TransactionGuard(SqliteLocalDatabase& db) : db(db), began(db.BeginTransaction()) {}
+        ~TransactionGuard() { if (began && !committed) db.Rollback(); }
+        bool commit() { return committed = began && db.Commit(); }
     };
 
     TransactionGuard Transaction() { return TransactionGuard(*this); }
+
+    // The turn to write. There is one transaction to a connection, so whatever
+    // in this provider makes one on its own holds this through it, and so do the
+    // verbs that end one. RowConsume holds it for a whole stream: a wait for it
+    // ends on a release or when the waiter is told to stop, and both cross.
+    // False: told while it waited, and nothing is held.
+    class Turn
+    {
+    public:
+        Turn(SqliteLocalDatabase& db, const ETCS::SignalContext& told) : m_db(db)
+        {
+            if ((m_held = m_db.m_writing.try_lock())) return;
+            for (;;)
+            {
+                const uint32_t seen = ETCS::Crossings().load(std::memory_order_acquire);
+                if (told.isInterrupted() || told.isTerminated()) return;
+                if ((m_held = m_db.m_writing.try_lock())) return;
+                ETCS::WaitCrossing(seen);
+            }
+        }
+        ~Turn()
+        {
+            if (!m_held) return;
+            m_db.m_writing.unlock();
+            ETCS::Cross();
+        }
+        Turn(const Turn&) = delete;
+        Turn& operator=(const Turn&) = delete;
+        explicit operator bool() const { return m_held; }
+    private:
+        SqliteLocalDatabase& m_db;
+        bool m_held = false;
+    };
+
+    // The trees this is the store of by Kept, and that no Keep has taken over
+    // yet, by their top. Under a Turn.
+    std::map<uint64_t, ETCS::RunKept>& StoodOn() { return m_stood_on; }
 
 protected:
     // What the Database family held for its leaves; this type's now.
@@ -445,6 +483,8 @@ protected:
     ETCS::Buffer schemaGenerator;
     bool connected = false;
     std::atomic<bool> in_transaction{false};
+    std::recursive_mutex m_writing;
+    std::map<uint64_t, ETCS::RunKept> m_stood_on;
 
 private:
     /*
@@ -458,12 +498,8 @@ private:
      * the engine covers both and also a BEGIN..COMMIT that arrived in one
      * ExecuteRaw, which the base's in_transaction flag never sees.
      *
-     * Native: nothing to do, the kernel owns the bytes. Browser: MEMFS owns
-     * them and forgets on reload, so the page is told to copy the IDBFS mount
-     * to IndexedDB (window.etcsPersist, scripts/www/index.html). Via
-     * MAIN_THREAD_EM_ASM because the caller is whatever thread ran the verb
-     * and FS.syncfs lives on the page's main thread; the page coalesces, so
-     * a burst of statements is one IndexedDB transaction, not one each.
+     * A burst of statements is one write to the browser's store, not one each
+     * (persist_dir::written).
      */
     void persist_if_settled()
     {
@@ -471,15 +507,7 @@ private:
         if (sqlite3_get_autocommit((sqlite3*)db)) persist();
     }
 
-    void persist()
-    {
-#if defined(__EMSCRIPTEN__)
-        MAIN_THREAD_EM_ASM({
-            if (typeof window !== 'undefined' && typeof window.etcsPersist === 'function')
-                window.etcsPersist();
-        });
-#endif
-    }
+    void persist() { if (persist_dir::holds(dbPath.c_str())) persist_dir::written(); }
 
 };
 

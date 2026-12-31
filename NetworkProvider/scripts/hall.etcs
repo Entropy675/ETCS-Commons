@@ -1,0 +1,22 @@
+#!/usr/bin/env etcs
+#IMPORT ACE_ROOT/modules
+
+# ── WHERE GAMES MEET, on this server ─────────────────────────────────────────
+#
+#     run NetworkProvider/scripts/hall.etcs web=web
+#
+# Links are taken at /link/<room>, by the hub `links` if the site has made it
+# already (it then says who comes in: LinkHub.h). The hall is the room
+# everyone knows: a
+# host elsewhere says there what it is called and where it is, and a guest
+# looks it up (NetworkProvider/Session.h). A name goes with the link it came
+# over. What passes between a guest and its host is sealed between those two.
+
+requires web [HttpServer]
+
+web.ensure(NetworkProvider::LinkHub links)
+spawn NetworkProvider::Lobby names
+spawn NetworkProvider::Room hall
+hall.SetName(hall)
+hall.Publish(hall @names Advertise Withdraw Seats Resolve Find)
+hall.Host(@links hall)

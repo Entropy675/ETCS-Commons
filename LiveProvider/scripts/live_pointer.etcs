@@ -1,0 +1,7 @@
+#!/usr/bin/env etcs
+# The canvas's presses, into the board. Detached: a stream edge blocks the
+# thread that states it.
+#   detach LiveProvider/scripts/live_pointer.etcs window=main board=board
+requires window [Window]
+requires board [LiveBoard]
+window.ProducePointer() -> board.ConsumePointer()

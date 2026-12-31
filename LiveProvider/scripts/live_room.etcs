@@ -1,0 +1,25 @@
+#!/usr/bin/env etcs
+#IMPORT ACE_ROOT/modules
+
+# THE BOARD, on this server: this copy, and the link a tab follows it over.
+#
+#     run LiveProvider/scripts/live_room.etcs web=web
+#
+# Links are taken at /meet/board, on a hub of its own: nobody signs in for it.
+# What a tab may do is follow the board (Inputs) and press it (Take), and
+# nothing else is published.
+
+requires web [HttpServer]
+
+web.spawn(NetworkProvider::LinkHub meet)
+meet.SetPrefix(meet)
+spawn LiveProvider::LiveBoard live_board
+live_board.Create(160, 88)
+live_board.Open(1)
+spawn NetworkProvider::Room live_room
+live_room.SetName(board)
+live_room.Publish(board @live_board Inputs Take)
+live_room.Host(@meet board)
+
+# A slow beat: a generation every two seconds, while anybody follows.
+detach LiveProvider/scripts/live_beat.etcs board=live_board

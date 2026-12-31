@@ -6,8 +6,8 @@
 # gate keeps running. The server outlives this script because the ENTITY
 # holds the accept scope, not because the trace is still executing.
 #
-# For the full site over TLS -- landing page, file tree, chess and forum
-# lobbies -- see run_tls_website.etcs. This file is the smoke test: the
+# For the full site over TLS -- landing page, file tree, the apps and the
+# forum -- see run_tls_website.etcs. This file is the smoke test: the
 # smallest trace that proves termination works, plus the checks worth
 # running against it.
 #

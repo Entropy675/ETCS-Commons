@@ -102,14 +102,19 @@ public:
             },
             [rid = getRID()] { etcs_link::destroy("NetworkProvider:Link", rid); });
     }
-    void Dial(ETCS::RID publisher, const std::string& name, const std::string& url, bool insecure)
+    // `cookie` answers the Cookie header for a dial, asked before each.
+    void Dial(ETCS::RID publisher, const std::string& name, const std::string& url, bool insecure,
+              std::function<std::string()> cookie = {})
     {
         edge_ = std::make_shared<etcs_link::Edge>(publisher, name);
         Establish();
         etcs_link::Body::start(body_, this, "Link", edge_->bell(),
-            [edge = edge_, url, insecure] { edge->dial(url, insecure); });
+            [edge = edge_, url, insecure, cookie = std::move(cookie)] { edge->dial(url, insecure, cookie); });
     }
     const std::shared_ptr<etcs_link::Edge>& edge() const { return edge_; }
+    // Of a guest that was taken: the account it came in with. Set before Serve.
+    void SetAccount(const std::string& a) { account_ = a; }
+    const std::string& Account() const { return account_; }
 
     const std::shared_ptr<etcs_link::Body>& body() const { return body_; }
 
@@ -123,6 +128,7 @@ public:
 private:
     std::shared_ptr<etcs_link::Edge> edge_;
     std::shared_ptr<etcs_link::Body> body_;
+    std::string                      account_;
 };
 
 #endif // NETWORKPROVIDER_LINK_H__

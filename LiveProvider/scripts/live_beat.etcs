@@ -1,0 +1,6 @@
+#!/usr/bin/env etcs
+# The server board's clock: a generation every `ms`, for as long as this runs.
+# Detached, since it stays in the call. Change the number to change the pace.
+#   detach LiveProvider/scripts/live_beat.etcs board=live_board
+requires board [LiveBoard]
+board.Beat(2000)

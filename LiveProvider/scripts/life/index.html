@@ -1,0 +1,55 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<link rel="icon" type="image/svg+xml" href="/favicon/favicon.svg">
+<title>Life</title>
+<link rel="stylesheet" href="/site.css">
+<style>
+  main { max-width:1180px; margin:0 auto; padding:14px 12px 72px; }
+  .row { display:flex; flex-wrap:wrap; align-items:center; gap:6px; margin:0 0 10px; }
+  .row button, .row input { padding:4px 10px; color:var(--fg); background:var(--panel); border:1px solid var(--line); border-radius:4px; font:inherit; font-size:12px; }
+  .row button { cursor:pointer; }
+  .row button:hover { border-color:var(--accent); color:var(--accent); }
+  .row .gap { width:12px; }
+  form#with { display:flex; flex-wrap:wrap; gap:6px; margin-left:auto; }
+  canvas#canvas { display:block; width:100% !important; height:auto !important; aspect-ratio:16 / 9; image-rendering:pixelated;
+                  border:1px solid var(--line); border-radius:4px; background:var(--bg) url(/shell/loading.gif) center / 10% auto no-repeat; cursor:crosshair; touch-action:none; }
+  p { color:var(--dim); font-size:13px; }
+</style>
+</head>
+<body>
+<header class="bar">
+  <a class="brand" href="/">ANTICURRENT ENTROPY</a>
+  <nav><a href="/">The shared board</a><a href="/account/">Sign in</a></nav>
+</header>
+<main>
+  <div class="row">
+    <button data-call="board.Tool draw">draw</button>
+    <button data-call="board.Tool glider">glider</button>
+    <button data-call="board.Tool spaceship">spaceship</button>
+    <button data-call="board.Tool gun">gun</button>
+    <button data-call="board.Tool seed">seed</button>
+    <button data-call="board.Tool soup">soup</button>
+    <button data-call="board.Tool erase">erase</button>
+    <span class="gap"></span>
+    <button data-call="board.Pace 90">play</button>
+    <button data-call="board.Pace 0">pause</button>
+    <button data-call="board.Step">step</button>
+    <button data-call="board.Pace 30">faster</button>
+    <button data-call="board.Pace 400">slower</button>
+    <button data-call="board.Scatter">scatter</button>
+    <button data-call="board.Wipe">wipe</button>
+    <form id="with"></form>
+  </div>
+  <canvas id="canvas" width="384" height="216" oncontextmenu="return false">A board of life. It needs JavaScript and WebAssembly.</canvas>
+  <p>Your own board: 82,944 cells, worked out in this tab. Press or drag on it. A cell's colour is how long it has
+     lived, red when new and violet when old. Sign in to share it by a short code: whoever gives the same code
+     gets the board as it is, then only the presses and the ticks cross, and both sides check that they match.
+     It stays up while the first person's tab is open and in front.</p>
+</main>
+<script src="session.js" data-game="board" data-code data-host="LiveProvider/scripts/life_host.etcs" data-join="LiveProvider/scripts/life_join.etcs"></script>
+<script src="/shell/terminal.js" data-run="life.etcs" data-holds="48"></script>
+</body>
+</html>

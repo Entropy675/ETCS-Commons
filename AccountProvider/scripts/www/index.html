@@ -1,0 +1,77 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<link rel="icon" type="image/svg+xml" href="/favicon/favicon.svg">
+<link rel="apple-touch-icon" href="/favicon/apple-touch-icon.png">
+<link rel="manifest" href="/favicon/site.webmanifest">
+<title>Your account</title>
+<link rel="stylesheet" href="/site.css">
+<style>
+  main { max-width:27rem; padding-top:40px; font-size:14px; }
+  h1 { font-size:1.5rem; }
+  h2 { margin:2rem 0 .75rem; }
+  section { padding:20px; background:var(--panel); border:1px solid var(--line); border-radius:8px; }
+  label { display:block; margin:.8rem 0; color:var(--dim); font-size:14px; }
+  input { display:block; width:100%; margin-top:4px; padding:.55rem .7rem; font:inherit; color:var(--fg); background:var(--bg); border:1px solid var(--line); border-radius:5px; }
+  input:focus { outline:none; border-color:var(--accent); }
+  button { margin:.35rem .35rem 0 0; padding:.55rem .95rem; font:inherit; font-size:14px; color:var(--fg); background:transparent; border:1px solid var(--line); border-radius:5px; cursor:pointer; transition:border-color .15s ease, color .15s ease; }
+  button:hover { border-color:var(--accent); color:var(--accent); }
+  button:disabled { opacity:.45; cursor:progress; }
+  form > button:first-of-type { background:var(--accent); border-color:var(--accent); color:#1c1c1a; }
+  #status { min-height:1.5em; color:var(--accent); }
+</style>
+</head>
+<body>
+<header class="bar">
+  <a class="brand" href="/"><img src="/favicon/logo-mark-tall.svg" alt="">ANTICURRENT ENTROPY</a>
+  <nav><a href="/#running">Running here</a><a href="/whitepaper.html">Whitepaper</a></nav>
+</header>
+<main>
+<noscript>Signing in runs in your browser, so it needs JavaScript and WebAssembly.</noscript>
+<h1>Your account</h1>
+<p id="status" role="status"></p>
+
+<section id="out">
+  <form>
+    <label>Email <input id="address" type="email" autocomplete="username"></label>
+    <label>Password, 10 characters or more <input type="password" data-secret="password" autocomplete="current-password"></label>
+    <button data-do="SignIn">Sign in</button>
+    <label>Code from your mail, for a new account or a new password <input type="text" data-secret="code" autocomplete="one-time-code" autocapitalize="off" spellcheck="false"></label>
+    <button type="button" data-do="SignUp">Create account</button>
+    <button type="button" data-do="NewPassword">Set new password</button>
+    <button type="button" data-do="Forgot">Forgot it: send a code</button>
+  </form>
+</section>
+
+<section id="signed" hidden>
+  <p>Signed in as <b id="who"></b></p>
+  <p id="modules"></p>
+  <button type="button" data-do="SignOut">Sign out</button>
+  <button type="button" data-do="EndOthers">Sign out everywhere else</button>
+
+  <h2>Change password</h2>
+  <form>
+    <label>Current password <input type="password" data-secret="now" autocomplete="current-password"></label>
+    <label>New password <input type="password" data-secret="next" autocomplete="new-password"></label>
+    <button data-do="ChangePassword">Change password</button>
+  </form>
+
+  <h2>Change address</h2>
+  <form>
+    <label>New address <input id="moved" type="email"></label>
+    <label>Password <input type="password" data-secret="confirm" autocomplete="current-password"></label>
+    <button data-do="NewAddress">Send a code there</button>
+  </form>
+  <form>
+    <label>Code from the new address <input type="text" data-secret="movecode" autocomplete="one-time-code" autocapitalize="off" spellcheck="false"></label>
+    <button data-do="ConfirmAddress">Confirm</button>
+  </form>
+</section>
+
+</main>
+<script src="/shell/terminal.js" data-run="account.etcs" data-holds="64"></script>
+<script src="account.js"></script>
+</body>
+</html>

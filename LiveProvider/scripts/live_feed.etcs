@@ -1,0 +1,6 @@
+#!/usr/bin/env etcs
+# The board's cells, to the node that shows them.
+#   detach LiveProvider/scripts/live_feed.etcs board=<LiveBoard> grid=<CompositeDrawable2D>
+requires board [LiveBoard]
+requires grid [CompositeDrawable2D]
+board.ProducePixels() -> grid.ConsumePixels()

@@ -1,0 +1,17 @@
+#!/usr/bin/env etcs
+#IMPORT ACE_ROOT/modules
+
+# HOST THIS TAB'S BOARD, and be followed: the link names it.
+#
+#     run LiveProvider/scripts/life_host.etcs board=board session=session
+
+requires board [LiveBoard]
+requires session [Session]
+
+ensure NetworkProvider::Peer hall_peer
+ensure NetworkProvider::Lobby hall
+session.Hall(@hall_peer @hall)
+
+ensure NetworkProvider::Room room
+room.Publish(board @board Inputs Take)
+session.Host(@room @hall life)

@@ -12,7 +12,11 @@
 #include <utility>
 
 #include <poll.h>
+#if defined(__EMSCRIPTEN__)
+#include <vector>
+#else
 #include <sys/eventfd.h>
+#endif
 #include <unistd.h>
 
 /*
@@ -31,8 +35,14 @@ namespace etcs_link
 class Bell
 {
 public:
-    Bell() : fd_(::eventfd(0, EFD_NONBLOCK | EFD_CLOEXEC)) {}
+#if defined(__EMSCRIPTEN__)
+    // No eventfd there. A pipe is waited on the same way.
+    Bell() { int p[2]; if (::pipe(p) == 0) { fd_ = p[0]; rung_ = p[1]; } }
+    ~Bell() { if (fd_ >= 0) { ::close(fd_); ::close(rung_); } }
+#else
+    Bell() : fd_(::eventfd(0, EFD_NONBLOCK | EFD_CLOEXEC)), rung_(fd_) {}
     ~Bell() { if (fd_ >= 0) ::close(fd_); }
+#endif
     Bell(const Bell&)            = delete;
     Bell& operator=(const Bell&) = delete;
 
@@ -40,7 +50,7 @@ public:
     void ring()
     {
         const uint64_t one = 1;
-        while (::write(fd_, &one, sizeof one) < 0 && errno == EINTR) {}
+        while (::write(rung_, &one, sizeof one) < 0 && errno == EINTR) {}
     }
     // Rung for good: every wait on this bell from now on answers Stopped.
     void stop() { stopped_.store(true, std::memory_order_release); ring(); }
@@ -48,7 +58,11 @@ public:
     void hush()
     {
         uint64_t n = 0;
+#if defined(__EMSCRIPTEN__)
+        while (::read(fd_, &n, sizeof n) > 0) {}      // a pipe keeps every ring
+#else
         while (::read(fd_, &n, sizeof n) < 0 && errno == EINTR) {}
+#endif
     }
 
     enum class Woke { Socket, Rung, Stopped, Quiet };
@@ -56,23 +70,91 @@ public:
     // is on the network's own patience -- `quiet_ms` pass with neither.
     Woke wait(int fd, short events, int quiet_ms = -1)
     {
-        pollfd p[2] = { { fd, events, 0 }, { fd_, POLLIN, 0 } };
+        // With no `fd` only the bell is asked about: a page's poll answers for
+        // a descriptor that is none, where the kernel passes over it.
+        pollfd p[2] = { { fd_, POLLIN, 0 }, { fd, events, 0 } };
         while (true)
         {
             if (stopped()) return Woke::Stopped;
-            const int r = ::poll(p, 2, quiet_ms);
+            const int r = ::poll(p, fd < 0 ? 1 : 2, quiet_ms);
             if (r < 0 && errno == EINTR) continue;
             if (r == 0) return Woke::Quiet;
-            if (p[1].revents) { hush(); if (stopped()) return Woke::Stopped; if (!p[0].revents) return Woke::Rung; }
+            if (p[0].revents) { hush(); if (stopped()) return Woke::Stopped; if (!p[1].revents) return Woke::Rung; }
             return Woke::Socket;
         }
     }
 
 private:
-    int               fd_;
+    int               fd_   = -1;     // waited on
+    int               rung_ = -1;     // written to
     std::atomic<bool> stopped_{ false };
 };
 
+#if defined(__EMSCRIPTEN__)
+// The same promise where the pool takes no ops. A raise is a crossing there as
+// anywhere, so one thread of this module's waits for those, and at each looks
+// at what the live Watches hold.
+class Watch
+{
+public:
+    Watch(const ETCS::SignalContext& ctx, std::shared_ptr<Bell> bell) : ctx_(ctx), bell_(std::move(bell))
+    { All::get().add(this); }
+    ~Watch() { drop(); }
+    Watch(const Watch&)            = delete;
+    Watch& operator=(const Watch&) = delete;
+    void drop() { All::get().drop(this); }
+
+private:
+    class All
+    {
+    public:
+        static All& get() { static All a; return a; }
+        void add(Watch* w)
+        {
+            std::lock_guard<std::mutex> lock(mu_);
+            if (w->raised()) { w->bell_->stop(); return; }
+            live_.push_back(w);
+            if (!thread_.joinable()) thread_ = std::thread([this] { look(); });
+        }
+        void drop(Watch* w)
+        {
+            std::lock_guard<std::mutex> lock(mu_);
+            for (size_t i = 0; i < live_.size(); ++i)
+                if (live_[i] == w) { live_.erase(live_.begin() + static_cast<long>(i)); w->bell_->stop(); return; }
+        }
+        ~All()
+        {
+            { std::lock_guard<std::mutex> lock(mu_); over_ = true; }
+            ETCS::Cross();
+            if (thread_.joinable()) thread_.join();
+        }
+    private:
+        void look()
+        {
+            for (;;)
+            {
+                const uint32_t seen = ETCS::Crossings().load(std::memory_order_acquire);
+                {
+                    std::lock_guard<std::mutex> lock(mu_);
+                    if (over_) return;
+                    for (size_t i = live_.size(); i-- > 0; )
+                        if (live_[i]->raised())
+                        { live_[i]->bell_->stop(); live_.erase(live_.begin() + static_cast<long>(i)); }
+                }
+                ETCS::WaitCrossing(seen);
+            }
+        }
+        std::mutex          mu_;
+        std::vector<Watch*> live_;
+        std::thread         thread_;
+        bool                over_ = false;
+    };
+    bool raised() const { return ctx_.isInterrupted() || ctx_.isTerminated(); }
+
+    const ETCS::SignalContext ctx_;
+    std::shared_ptr<Bell>     bell_;
+};
+#else
 // Stops `bell` once `ctx` is raised, for as long as this is held. An op of the
 // pool's on the bell itself, which is never ready for no events at all: a raise
 // ends it, where it ends every op (ThreadPool::cancel_signalled_io).
@@ -101,6 +183,7 @@ private:
     void end(int r) override { bell_->stop(); IOWait::end(r); }
     std::shared_ptr<Bell> bell_;
 };
+#endif
 
 class Bodies
 {

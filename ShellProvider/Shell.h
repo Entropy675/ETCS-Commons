@@ -6,6 +6,7 @@
 
 #include <atomic>
 #include <cstdlib>
+#include <map>
 #include <mutex>
 #include <sstream>
 #include <string>
@@ -33,9 +34,7 @@
  * what survives the fork" -- applied to the thing that actually has backends.
  */
 #if defined(_WIN32) || defined(WIN32)
-    // A WinTerminal would land here. Its absence is declared rather than
-    // implied, so adding one is a file.
-    #error "ShellProvider has no Windows terminal yet; see Shell.h"
+#include "Win/WinTerminal.h"
 #elif defined(__EMSCRIPTEN__)
 #include "Web/WebTerminal.h"
 #else
@@ -122,7 +121,7 @@ public:
      * them, marked as a closure's outer edge (SignalContext::closure_root) and
      * parented to the process root.
      *
-     * ONE BLOCK FROM THE ROOT ARENA, NEVER FREED, and that is what the mark
+     * A BLOCK FROM THE ROOT ARENA, NEVER FREED, and that is what the mark
      * owes (core/SignalContext.h). A script this shell runs is handed this
      * context's ADDRESS, and a job that script detaches parents its own chain
      * to it and can run on after the script has returned. A copy on RunScript's
@@ -243,8 +242,11 @@ public:
      * An interrupt ends it at its next line (ends_on_signal). It is nobody's
      * detached child, so no root above it would stop it, and Execute sweeps
      * what it made.
+     *
+     * With `keep` the names it introduced are bound here afterwards, so the
+     * next lines can go on with them.
      */
-    bool RunText(const std::string& text)
+    bool RunText(const std::string& text, bool keep = false)
     {
         return Execute("lines", false, [&](ETCS::ExecutionContext& ctx, ETCS::ExecuteStatus& status)
         {
@@ -265,11 +267,43 @@ public:
             const bool ok = ETCS::run_script(in, "lines", ctx, &status);
             // What it was passed is not its own to be swept with it.
             for (ETCS::RID rid : passed) ctx.owned_.erase(rid);
+            if (keep)
+                for (const auto& [name, b] : ctx.names)
+                {
+                    const std::string rid = std::to_string(b.rid);
+                    Bind(ETCS::Buffer(name.c_str()), rid.c_str(), rid.size());
+                }
             return ok;
         });
     }
 
     int LastStatus() const { return m_last_status; }
+
+    // ── Runs put back (ShellProvider.h, Resume) ───────────────────────────
+
+    // Which kept run a tree goes on with, how many of its inputs are in it, the
+    // chain over them, and where the Record it came back from was taken. Run 0
+    // is a new one. `own`: not all of the run is back, so what enters now goes
+    // into a run of its own.
+    struct KeptRun { uint64_t run = 0, places = 0, chain = 0, recorded = 0; bool own = false; };
+
+    void PutBack(ETCS::RID top, KeptRun run)
+    {
+        std::lock_guard<std::mutex> lock(m_closureMutex);
+        m_put_back[top] = run;
+    }
+    KeptRun ResumedAt(ETCS::RID top) const
+    {
+        std::lock_guard<std::mutex> lock(m_closureMutex);
+        const auto at = m_put_back.find(top);
+        return at == m_put_back.end() ? KeptRun{} : at->second;
+    }
+
+    // The run that is coming in won't be put in whole: it began with other
+    // scripts, or something of it is not what was kept. What sends it may be asleep
+    // until it is (Follow).
+    void RunRefused() { m_run_refused.store(true, std::memory_order_release); ETCS::Cross(); }
+    bool WasRunRefused() const { return m_run_refused.load(std::memory_order_acquire); }
 
 private:
     template <typename F>
@@ -278,12 +312,20 @@ private:
         if (this->Halted()) return false;
         m_script = ETCS::Buffer(path.c_str());
 
+        // Told to stop since the last run ended: that was for what the run left
+        // going, which reads it there still. This one has signals of its own.
+        Authority* last = m_authority.load(std::memory_order_acquire);
+        if (last && (ETCS::SignalContext::raised(&last->interrupt) || ETCS::SignalContext::raised(&last->terminate))
+            && !this->hasTag(ETCS::Buffer("active_scope_Run")))
+            m_authority.compare_exchange_strong(last, nullptr, std::memory_order_acq_rel);
+
         // By address, not a copy: see Signals() on why it has to be stable.
         ETCS::SignalContext& sig = this->Signals();
         const ETCS::ScopeTag scope(this, "Run", sig);
         const Running        running(this);
         ETCS::ExecutionContext ctx(this, &sig);
         ctx.is_root = root;
+        ctx.parent  = this->getRID();
 
         ETCS::ExecuteStatus status = ETCS::ExecuteStatus::Ok;
         const bool ok = run(ctx, status);
@@ -437,6 +479,8 @@ private:
     std::atomic<Authority*> m_authority{nullptr};
     mutable std::mutex      m_closureMutex;
     std::vector<Binding>    m_closure;
+    std::map<ETCS::RID, KeptRun> m_put_back;
+    std::atomic<bool> m_run_refused{false};
 
     ETCS::Buffer m_script{""};
     int          m_last_status = 0;

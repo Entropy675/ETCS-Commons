@@ -1,0 +1,32 @@
+#!/usr/bin/env etcs
+#IMPORT ACE_ROOT/modules
+
+# ── KEEPING A NAME AT NAMECHEAP POINTED HERE ─────────────────────────────────
+#
+# Change the names first. The record must exist at Namecheap, as an "A + Dynamic
+# DNS Record", and the host and the domain are written as they are there. It asks
+# at the terminal for the Dynamic DNS password, which is held Private, in memory
+# only. The name server is the domain's own: `dig NS example.org` lists them.
+#
+# Nothing here looks again by itself. The socket file lets a timer of this user's
+# ask for one Update (ddns_update.etcs), and nothing else.
+
+ensure ShellProvider::SecretPrompt ddns_password
+ddns_password.Reset()
+ddns_password.Ask(dynamic DNS password)
+
+ensure NetworkProvider::HttpsOrigin registrar
+registrar.Secret(password @ddns_password)
+registrar.Open(https://dynamicdns.park-your-domain.com)
+
+ensure NetworkProvider::DnsResolver names
+names.Open(dns://dns1.registrar-servers.com)
+
+ensure DDNSProvider::Namecheap home
+home.Open('@' example.org @registrar @names)
+home.Update()
+
+ensure NetworkProvider::Room ddns
+ddns.SetName(ddns)
+ddns.Publish(home @home Update)
+ddns.ListenLocal(/run/user/1000/ddns.sock)

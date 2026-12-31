@@ -1,12 +1,13 @@
 #include "DatabaseProvider.h"
 
 
-ETCS_MODULE_EXPORT_MAIN(DatabaseProvider, "LocalDatabase") // "LocalDatabase RemoteDatabase" once the postgres leaf lands
+ETCS_MODULE_EXPORT_MAIN(DatabaseProvider, "LocalDatabase BlobRecord") // "LocalDatabase RemoteDatabase" once the postgres leaf lands
+ETCS_WEB_TAKES("kb=6100")
 // Make sure to create your tag types exported functions in the DatabaseProvider.h included above, with one of: 
 //  - DEFINE_WORK_FUNC_TYPED(Type, FuncName, (Type, VarName),(Type, VarName), ...)
 //  - DEFINE_WORK_FUNC(Type, FuncName)
-//  - DEFINE_STREAM_FUNC_PRODUCE(Type, FuncName)
-//  - DEFINE_STREAM_FUNC_CONSUME(Type, FuncName)
+//  - DEFINE_STREAM_FUNC_PRODUCE(Type, FuncName, Frame)
+//  - DEFINE_STREAM_FUNC_CONSUME(Type, FuncName, Frame)
 
 // Then declare your tag type here with an action map decleration, use either: 
 //  - ETCS_TAG_BLOCK_HYBRID(tag_name, (WorkFunc1, WorkFunc2, ...), (StreamFunc1, StreamFunc2, ...))
@@ -27,9 +28,12 @@ ETCS_MODULE_EXPORT_MAIN(DatabaseProvider, "LocalDatabase") // "LocalDatabase Rem
 // locality is not part of what a database owes.
 ETCS_TAG_BLOCK_HYBRID(
     LocalDatabase, 
-    (Delete, Connect, Disconnect, ExecuteRaw, Query, InitializeSchema, BeginTransaction, ExecuteTransaction, Commit, Rollback), 
-    (QueryProduce, RowProduce, RowConsume)
+    (Delete, Connect, Disconnect, ExecuteRaw, Query, InitializeSchema, BeginTransaction, ExecuteTransaction, Commit, Rollback, DropRecords), 
+    (QueryProduce, RowProduce, RowConsume, Keep, Kept)
 )
+
+// One stored thing, a child of the database it is stored in.
+ETCS_TAG_BLOCK_HYBRID(BlobRecord, (Label, Find, Opens, Open, Report, Delete), (Fill, Read))
 
 /*
  * The postgres tag, when its leaf exists (Contract_DatabaseProvider.h).

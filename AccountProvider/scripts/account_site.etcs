@@ -1,0 +1,35 @@
+#!/usr/bin/env etcs
+#IMPORT ACE_ROOT/modules
+
+# ── ACCOUNTS, on this server ─────────────────────────────────────────────────
+#
+#     web.spawn(NetworkProvider::LinkHub links)
+#     spawn AccountProvider::Accounts accounts
+#     run AccountProvider/scripts/account_site.etcs web=web accounts=accounts links=links
+#     accounts.Open(<the name in a visitor's address bar, without a port>)
+#
+# The rows are accounts.db where the server stands. The desk takes links at
+# /desk/accounts and publishes only a person's requests: Invite and the rest of
+# the host's verbs are typed here. From here on the rooms on `links` take only
+# those who are signed in (LinkHub.h); a room for anyone goes on a hub of its
+# own, under another prefix. The name given to Open is part of every key,
+# so changing it later ends every password.
+#
+# Nothing here sends mail. Letters wait until account_mail.etcs is run.
+
+requires web [HttpServer]
+requires accounts [Accounts]
+requires links [LinkHub]
+
+spawn DatabaseProvider::LocalDatabase account_rows
+account_rows.Connect(accounts.db)
+accounts.Use(@account_rows)
+accounts.spawn(AccountProvider::Desk desk)
+
+web.spawn(NetworkProvider::LinkHub desks)
+desks.SetPrefix(desk)
+spawn NetworkProvider::Room account_room
+account_room.SetName(accounts)
+account_room.Publish(desk @desk SignUp SignIn SignOut EndKey Renew Forgot NewPassword ChangePassword NewAddress ConfirmAddress Owned)
+account_room.Host(@desks accounts)
+links.Require(@desk)

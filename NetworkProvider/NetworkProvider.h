@@ -8,6 +8,7 @@
 #include <string>
 #include <vector>
 
+#if !defined(__EMSCRIPTEN__)   // the servers, which a page has none of
 // ---------------------------------------------------------------------------
 // Internal helper — a pair inside one call, for a chain that drives Parse
 // directly and not through the entity call() interface. Written in full and then
@@ -53,6 +54,16 @@ DEFINE_WORK_FUNC(HttpServer, SetPort)
         ETCS_LOG("HttpServer::SetPort", "port=" << port << " on RID:" << self.getRID());
     // Refusal is logged by SetPort itself, with the reason -- not repeated
     // here. The result goes back through data so a trace can see it.
+    data.reset();
+    data << ok;
+}
+
+DEFINE_WORK_FUNC(HttpServer, ToHttps)
+{
+    (void)ctx;
+    int port = 443;
+    data >> port;
+    const bool ok = self.ToHttps(port);
     data.reset();
     data << ok;
 }
@@ -353,6 +364,11 @@ DEFINE_WORK_FUNC(HttpServer, Serve)
 
         std::string path(c->GetParser().GetPath(), c->GetParser().GetPathLen());
 
+        // A server told ToHttps says where else to ask, with the whole target,
+        // and looks nothing up.
+        const std::string moved = self.HttpsPort()
+            ? etcs_http::to_https(c->GetParser().GetHeader("Host"), path, self.HttpsPort()) : std::string();
+
         // A query string is part of the request TARGET, not the path.
         // picohttpparser hands back the target verbatim, so "/?as=alice"
         // arrives here as the path and matches neither a route nor a page
@@ -374,15 +390,15 @@ DEFINE_WORK_FUNC(HttpServer, Serve)
 
         // An upgrade a LinkHub takes ends this connection's life as one that
         // is answered: its socket is a link's from here (LinkHub.h).
-        if (self.Upgrade(*c, path)) return;
+        if (moved.empty() && self.Upgrade(*c, path, ctx)) return;
 
         // Routes first, pages second. A route is a live entity answering a
         // path; a page is stored content.
         ETCS::Buffer route_body;
         HtmlPage::ResolvedAsset asset;
-        const bool routed = self.DispatchRoute(path, route_body, ctx);
-        if (routed) asset = HtmlPage::ResolvedAsset::FromBuffer(route_body, "text/plain");
-        else        asset = self.ResolvePath(path);
+        const bool routed = moved.empty() && self.DispatchRoute(path, route_body, ctx);
+        if (routed)             asset = HtmlPage::ResolvedAsset::FromBuffer(route_body, "text/plain");
+        else if (moved.empty()) asset = self.ResolvePath(path);
 
         // STORED CONTENT IS NAMED BY ITS BYTES. A page or a file goes out with
         // its ETag and `no-cache`: the client keeps its copy, asks each time
@@ -414,7 +430,7 @@ DEFINE_WORK_FUNC(HttpServer, Serve)
         // per request is what filled the client's ephemeral port range
         // with TIME-WAIT and stalled connect() -- the visible symptom was
         // a hung page against an idle server with an empty backlog.
-        const bool keep = c->GetParser().isPersistentConnection() && c->CanKeepAlive();
+        const bool keep = moved.empty() && c->GetParser().isPersistentConnection() && c->CanKeepAlive();
         const char* conn_hdr = keep ? "keep-alive" : "close";
         ETCS_LOG("HttpServer::Serve", "keepalive: minor_ver=" << c->GetParser().GetMinorVer()
              << " num_headers=" << c->GetParser().GetNumHeaders()
@@ -424,12 +440,26 @@ DEFINE_WORK_FUNC(HttpServer, Serve)
              << " keep=" << keep);
 
         int send_len = 0;
-        if (not_modified)
+        if (!moved.empty())
+        {
+            send_len = static_cast<int>(std::min(moved.size(), c->SendBuffer().size()));
+            std::memcpy(c->SendBuffer().data(), moved.data(), send_len);
+        }
+        else if (not_modified)
         {
             const int n = snprintf(c->SendBuffer().data(), c->SendBuffer().size(),
                 "HTTP/1.1 304 Not Modified\r\nConnection: %s\r\nKeep-Alive: timeout=%d\r\n%s%s\r\n",
                 conn_hdr, SocketConnectionState::TIMEOUT_SECONDS,
                 caching_hdr.c_str(), custom_headers_str.c_str());
+            send_len = (n < 0) ? 0 : (int)std::min((size_t)n, c->SendBuffer().size() - 1);
+        }
+        else if (!asset.redirect.empty())
+        {
+            const int n = snprintf(c->SendBuffer().data(), c->SendBuffer().size(),
+                "HTTP/1.1 301 Moved Permanently\r\nLocation: %s\r\nConnection: %s\r\n"
+                "Keep-Alive: timeout=%d\r\nContent-Length: 0\r\n%s\r\n",
+                asset.redirect.c_str(), conn_hdr, SocketConnectionState::TIMEOUT_SECONDS,
+                custom_headers_str.c_str());
             send_len = (n < 0) ? 0 : (int)std::min((size_t)n, c->SendBuffer().size() - 1);
         }
         else if (asset.matched)
@@ -526,7 +556,7 @@ DEFINE_WORK_FUNC(HttpServer, Serve)
 
         ETCS_LOG("HttpServer::Serve", "Serving: "
                  << std::string(c->GetParser().GetMethod(), c->GetParser().GetMethodLen())
-                 << " " << path << " (" << (not_modified ? "304" : asset.matched ? "200" : "404") << ")");
+                 << " " << path << " (" << (!moved.empty() ? "to https" : not_modified ? "304" : asset.matched ? "200" : asset.redirect.empty() ? "404" : "301") << ")");
 
         // SEND UNTIL IT IS ALL GONE. A TCP send returns how many bytes the
         // socket ACCEPTED, not how many were asked for -- for a large
@@ -876,7 +906,7 @@ DEFINE_WORK_FUNC(HTTPParser, Delete)
     ETCS::DestroyEvent{conjugate_key.c_str(), &self}();
 }
 
-DEFINE_STREAM_FUNC_CONSUME(HTTPParser, ConsumeRequest)
+DEFINE_STREAM_FUNC_CONSUME(HTTPParser, ConsumeRequest, Bytes)
 {
     (void)data;
     self.SetMode(PicoHTTPParser::Mode::Request);
@@ -894,7 +924,7 @@ DEFINE_STREAM_FUNC_CONSUME(HTTPParser, ConsumeRequest)
     }
 }
 
-DEFINE_STREAM_FUNC_PRODUCE(HTTPParser, ProduceResponse)
+DEFINE_STREAM_FUNC_PRODUCE(HTTPParser, ProduceResponse, Bytes)
 {
     (void)self;
     const char* body     = data.buf;
@@ -1045,7 +1075,7 @@ DEFINE_WORK_FUNC(TLSContext, Close)
     self.ResetConcrete();
 }
 
-DEFINE_STREAM_FUNC_PRODUCE(TLSContext, SendData)
+DEFINE_STREAM_FUNC_PRODUCE(TLSContext, SendData, Bytes)
 {
     if (self.GetState() != MbedTLSContext::State::Ready &&
         self.GetState() != MbedTLSContext::State::Decrypting)
@@ -1069,7 +1099,7 @@ DEFINE_STREAM_FUNC_PRODUCE(TLSContext, SendData)
     stream.closeWrite();
 }
 
-DEFINE_STREAM_FUNC_CONSUME(TLSContext, ReceiveData)
+DEFINE_STREAM_FUNC_CONSUME(TLSContext, ReceiveData, Bytes)
 {
     (void)data; (void)self;
     HTTPParser http;
@@ -1168,8 +1198,8 @@ DEFINE_WORK_FUNC(StaticHtmlPage, Delete)
 DEFINE_WORK_FUNC(FileHtmlPage, LoadFromDisk)
 {
     (void)ctx;
-    self.LoadFromDisk(data.toString());
-    ETCS_LOG("FileHtmlPage::LoadFromDisk", "Loaded '" << data.toString()
+    const size_t taken = self.LoadFromDisk(data.toString());
+    ETCS_LOG("FileHtmlPage::LoadFromDisk", "Loaded " << taken << " entries of '" << data.toString()
              << "' into RID:" << self.getRID());
 }
 
@@ -1210,6 +1240,27 @@ DEFINE_WORK_FUNC(FileHtmlPage, MountFile)
     self.MountFile(url_path, disk_path);
 }
 
+// MountTree <url path> <directory>: that directory's files under that path.
+DEFINE_WORK_FUNC(FileHtmlPage, MountTree)
+{
+    (void)ctx;
+    std::string url_path;
+    std::string disk_path;
+    data >> url_path;
+    data >> disk_path;
+    self.MountTree(url_path, disk_path);
+}
+
+// SetMountPrefix <url path>: where MountFile and MountTree put things from now
+// on; with no argument, at the root again.
+DEFINE_WORK_FUNC(FileHtmlPage, SetMountPrefix)
+{
+    (void)ctx;
+    std::string prefix;
+    if (data) data >> prefix;
+    self.SetMountPrefix(prefix);
+}
+
 DEFINE_WORK_FUNC(FileHtmlPage, EnsureFallback)
 {
     (void)ctx;
@@ -1247,8 +1298,8 @@ DEFINE_WORK_FUNC(FileHtmlPage, Delete)
 
 // ===========================================================================
 // TarpitNode — a self-registering filter (Gate_::Accepts) + gate-level consumer, the same
-// two-action shape ChessNode/ChessGame already use for route-level
-// filtering (ChessProvider.h's own Filter/Request pair). Registered via
+// two-action shape ForumNode already uses for route-level filtering
+// (ForumWebsiteProvider.h's own Filter/Request pair). Registered via
 // HttpServer::AddHandler's optional filter arguments (forwarded straight to
 // ConnectionManager::RegisterConsumer), never wired specially into
 // HttpServer or ConnectionManager themselves -- see TarpitNode.h's own top
@@ -1308,6 +1359,8 @@ DEFINE_WORK_FUNC(TarpitNode, Delete)
     (void)data; (void)ctx;
     self.Delete();
 }
+
+#endif // !__EMSCRIPTEN__
 
 // ===========================================================================
 // Links between runtimes -- Room (the host's end), Peer (the end that dials),
@@ -1373,8 +1426,13 @@ DEFINE_WORK_FUNC(Room, Host)
     ETCS::RID   hub = 0;
     std::string name;
     data >> hub >> name;
+#if defined(__EMSCRIPTEN__)
+    (void)self;
+    const bool ok = false;         // a page has no LinkHub: HostVia
+#else
     LinkHub*   h  = etcs_link::as<LinkHub>(hub, "LinkHub");
     const bool ok = h && h->Host(name, self.getRID());
+#endif
     if (!ok) ETCS_LOG("Room::Host", "RID:" << hub << " does not take '" << name << "': not a LinkHub, or the name is taken.");
     answer(data, ok);
 }
@@ -1402,7 +1460,7 @@ DEFINE_WORK_FUNC(Room, ListenLocal)
 
 // <any Proposal>.Script(<name>) -> room.Propose() -- offers that script to the
 // host under that name, and waits until it is accepted or rejected.
-DEFINE_STREAM_FUNC_CONSUME(Room, Propose)
+DEFINE_STREAM_FUNC_CONSUME(Room, Propose, ScriptLines)
 {
     (void)data;
     std::string name, why;
@@ -1445,7 +1503,7 @@ DEFINE_WORK_FUNC(Room, Standing)
 }
 // Script <guest> <name> | <name> -- an accepted proposal's lines, or one of
 // this runtime's own, for a Shell to run. Nothing for one not accepted.
-DEFINE_STREAM_FUNC_PRODUCE(Room, Script)
+DEFINE_STREAM_FUNC_PRODUCE(Room, Script, ScriptLines)
 {
     (void)data; (void)ctx;
     ETCS::Buffer which = stream.getConfig();
@@ -1471,7 +1529,7 @@ DEFINE_WORK_FUNC(Proposal, Close)  { (void)ctx; answer(data, self.Close()); }
 DEFINE_WORK_FUNC(Proposal, IsOpen) { (void)ctx; answer(data, self.IsOpen()); }
 DEFINE_WORK_FUNC(Proposal, Delete) { (void)data; (void)ctx; self.Delete(); }
 // Its lines to be run, once it is accepted.
-DEFINE_STREAM_FUNC_PRODUCE(Proposal, Script)
+DEFINE_STREAM_FUNC_PRODUCE(Proposal, Script, ScriptLines)
 {
     (void)data; (void)ctx;
     if (self.IsOpen()) etcs_link::write_script(stream, self.Lines());
@@ -1479,7 +1537,7 @@ DEFINE_STREAM_FUNC_PRODUCE(Proposal, Script)
 }
 // Its lines to be looked at, accepted or not. Each is a comment, so that this
 // streamed into a Shell runs nothing.
-DEFINE_STREAM_FUNC_PRODUCE(Proposal, Show)
+DEFINE_STREAM_FUNC_PRODUCE(Proposal, Show, ScriptLines)
 {
     (void)data; (void)ctx;
     std::vector<std::string> lines = self.Lines();
@@ -1495,6 +1553,9 @@ DEFINE_WORK_FUNC(Room, Drop)
     answer(data, self.Drop(guest));
 }
 
+// Whose <guest> -- the account that guest came in with, or nothing.
+DEFINE_WORK_FUNC(Room, Whose)
+{ (void)ctx; std::string g; data >> g; const std::string a = self.Whose(g); data.reset(); data.writeString(a.c_str()); }
 DEFINE_WORK_FUNC(Room, Info)   { (void)ctx; answer(data, static_cast<int>(self.Info())); }
 DEFINE_WORK_FUNC(Room, Delete) { (void)data; (void)ctx; self.Delete(); }
 
@@ -1507,6 +1568,9 @@ DEFINE_WORK_FUNC(Peer, SetName)
     answer(data, self.Name());
 }
 
+// As <member rid> -- links opened from here on say who they are: the member's
+// Token for the address dialled, as the page's cookie would (LinkHub.h).
+DEFINE_WORK_FUNC(Peer, As)     { (void)ctx; ETCS::RID m = 0; data >> m; answer(data, self.As(m)); }
 // Open <address> [insecure] -- links it, waiting until it is or cannot be.
 DEFINE_WORK_FUNC(Peer, Open)   { answer(data, self.Open(ETCS::Buffer(data), ctx)); }
 DEFINE_WORK_FUNC(Peer, Close)  { (void)ctx; answer(data, self.Close()); }
@@ -1552,6 +1616,7 @@ DEFINE_WORK_FUNC(Seal, Close)  { (void)ctx; answer(data, self.Close()); }
 DEFINE_WORK_FUNC(Seal, IsOpen) { (void)ctx; answer(data, self.IsOpen()); }
 DEFINE_WORK_FUNC(Seal, Delete) { (void)data; (void)ctx; self.Delete(); }
 
+#if !defined(__EMSCRIPTEN__)
 // Open <uid>
 DEFINE_WORK_FUNC(KernelWitness, Open)   { (void)ctx; answer(data, self.Open(ETCS::Buffer(data))); }
 DEFINE_WORK_FUNC(KernelWitness, Close)  { (void)ctx; answer(data, self.Close()); }
@@ -1567,10 +1632,77 @@ DEFINE_WORK_FUNC(LinkHub, SetPrefix)
     self.SetPrefix(prefix);
     answer(data, true);
 }
+// Require <desk rid> -- guests hold a session there, or are not taken.
+DEFINE_WORK_FUNC(LinkHub, Require)
+{ (void)ctx; ETCS::RID desk = 0; data >> desk; answer(data, self.Require(desk)); }
 DEFINE_WORK_FUNC(LinkHub, Info)   { (void)ctx; answer(data, static_cast<int>(self.Info())); }
 DEFINE_WORK_FUNC(LinkHub, Delete) { (void)data; (void)ctx; self.Delete(); }
 DEFINE_WORK_FUNC(Route, Delete)   { (void)data; (void)ctx; self.Delete(); }
 DEFINE_WORK_FUNC(Splice, Delete)  { (void)data; (void)ctx; self.Delete(); }
+
+// SetSender <address> <name...>
+DEFINE_WORK_FUNC(MailRelay, SetSender)
+{
+    (void)ctx;
+    std::string address;
+    data >> address;
+    std::string name = data.restAsString();
+    name.erase(0, name.find_first_not_of(' '));
+    while (!name.empty() && (name.back() == ' ' || name.back() == '\n')) name.pop_back();
+    answer(data, self.SetSender(address, name));
+}
+DEFINE_WORK_FUNC(MailRelay, Trust)  { (void)ctx; std::string pem; data >> pem; answer(data, self.Trust(pem)); }
+// Open <url> [<user> <Private holding the password>]
+DEFINE_WORK_FUNC(MailRelay, Open)   { (void)ctx; answer(data, self.Open(ETCS::Buffer(data))); }
+DEFINE_WORK_FUNC(MailRelay, Close)  { (void)ctx; answer(data, self.Close()); }
+DEFINE_WORK_FUNC(MailRelay, IsOpen) { (void)ctx; answer(data, self.IsOpen()); }
+DEFINE_WORK_FUNC(MailRelay, Delete) { (void)data; (void)ctx; self.Delete(); }
+
+// accounts.Letters() -> mail.Post() -- one letter's RID to a frame, sent one at
+// a time, until the stream ends.
+DEFINE_STREAM_FUNC_CONSUME(MailRelay, Post, LetterRid)
+{
+    (void)data;
+    while (!ctx.isInterrupted() && !ctx.isTerminated())
+    {
+        ETCS::Buffer frame;
+        if (!stream.readRaw(frame)) break;
+        ETCS::RID letter = 0;
+        frame >> letter;
+        if (letter) self.Post(letter, ctx);
+    }
+}
+
+DEFINE_WORK_FUNC(HttpsOrigin, Trust)  { (void)ctx; std::string pem; data >> pem; answer(data, self.Trust(pem)); }
+// Secret <name> <Private that holds it>
+DEFINE_WORK_FUNC(HttpsOrigin, Secret)
+{
+    (void)ctx;
+    std::string name;
+    ETCS::RID   held = 0;
+    data >> name >> held;
+    answer(data, self.Secret(name, held));
+}
+// Header <name> <value>
+DEFINE_WORK_FUNC(HttpsOrigin, Header)
+{
+    (void)ctx;
+    std::string name, value;
+    data >> name >> value;
+    answer(data, self.Header(name, value));
+}
+// Open <https://host[:port]>
+DEFINE_WORK_FUNC(HttpsOrigin, Open)   { (void)ctx; answer(data, self.Open(ETCS::Buffer(data))); }
+DEFINE_WORK_FUNC(HttpsOrigin, Close)  { (void)ctx; answer(data, self.Close()); }
+DEFINE_WORK_FUNC(HttpsOrigin, IsOpen) { (void)ctx; answer(data, self.IsOpen()); }
+DEFINE_WORK_FUNC(HttpsOrigin, Delete) { (void)data; (void)ctx; self.Delete(); }
+
+// Open <dns://server[:port]>
+DEFINE_WORK_FUNC(DnsResolver, Open)   { (void)ctx; answer(data, self.Open(ETCS::Buffer(data))); }
+DEFINE_WORK_FUNC(DnsResolver, Close)  { (void)ctx; answer(data, self.Close()); }
+DEFINE_WORK_FUNC(DnsResolver, IsOpen) { (void)ctx; answer(data, self.IsOpen()); }
+DEFINE_WORK_FUNC(DnsResolver, Delete) { (void)data; (void)ctx; self.Delete(); }
+#endif // !__EMSCRIPTEN__
 
 // Advertise <name> <address> [<tag> ...]
 DEFINE_WORK_FUNC(Lobby, Advertise)
@@ -1640,6 +1772,14 @@ DEFINE_WORK_FUNC(Session, SetName)
     answer(data, self.SetName(name));
 }
 DEFINE_WORK_FUNC(Session, Name) { (void)ctx; answer(data, self.Name()); }
+// Seek <name> -- whom a Join that names nobody joins.
+DEFINE_WORK_FUNC(Session, Seek)
+{
+    (void)ctx;
+    std::string name;
+    data >> name;
+    answer(data, self.Seek(name));
+}
 // AddSite <address> [insecure] -- another server to look for a hall on.
 DEFINE_WORK_FUNC(Session, AddSite)
 {
@@ -1671,16 +1811,37 @@ DEFINE_WORK_FUNC(Session, Host)
     data.reset();
     if (ok) data << said;
 }
-// Join <name> <lobby rid> <peer rid>
+// Listed <0|1> -- whether what Host listed is on the public list.
+DEFINE_WORK_FUNC(Session, Listed)
+{
+    int listed = 0;
+    data >> listed;
+    answer(data, self.Listed(listed != 0, ctx));
+}
+// Join [<name>] <lobby rid> <peer rid>
 DEFINE_WORK_FUNC(Session, Join)
 {
-    std::string name, said;
-    ETCS::RID   lobby = 0, peer = 0;
-    data >> name >> lobby >> peer;
+    std::vector<std::string> w = words(data);
+    if (w.size() == 2) w.insert(w.begin(), self.Sought());
+    w.resize(3);
+    const std::string name = w[0];
+    const ETCS::RID   lobby = std::strtoull(w[1].c_str(), nullptr, 10), peer = std::strtoull(w[2].c_str(), nullptr, 10);
+    std::string said;
     const bool ok = self.Join(name, lobby, peer, ctx, said);
     ETCS_LOG("Session::Join", said);
     answer(data, ok);
 }
+// Reach <peer> <path> -- a room on the server this runtime came from, by its path.
+DEFINE_WORK_FUNC(Session, Reach)
+{
+    std::vector<std::string> w = words(data);
+    w.resize(2);
+    std::string said;
+    const bool ok = self.Reach(std::strtoull(w[0].c_str(), nullptr, 10), w[1], ctx, said);
+    ETCS_LOG("Session::Reach", said);
+    answer(data, ok);
+}
+
 DEFINE_WORK_FUNC(Session, Delete) { (void)data; (void)ctx; self.Delete(); }
 DEFINE_WORK_FUNC(Site, Delete)    { (void)data; (void)ctx; self.Delete(); }
 

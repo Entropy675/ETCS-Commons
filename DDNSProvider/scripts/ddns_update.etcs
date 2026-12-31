@@ -1,0 +1,16 @@
+#!/usr/bin/env etcs
+#IMPORT ACE_ROOT/modules
+
+# One Update, asked of the runtime that ran ddns.etcs. This is what the host's
+# timer runs, every five minutes with a line of cron's:
+#
+#     */5 * * * * cd /path/to/ETCS/bin && ./etcs ../modules/DDNSProvider/scripts/ddns_update.etcs
+
+spawn NetworkProvider::Peer there
+there.SetName(timer)
+there.Open(unix:/run/user/1000/ddns.sock)
+
+spawn DDNSProvider::Namecheap home
+home.spawn(NetworkProvider::Remote far)
+far.Bind(home @there)
+home.Update()

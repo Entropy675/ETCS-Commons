@@ -3,9 +3,8 @@
 /*
  * THE SAME ENGINE IN THE BROWSER, over the same interface: a path. sqlite is
  * portable C over a filesystem, and emscripten gives it one -- MEMFS by default,
- * IDBFS where the page mounts it (PaintProvider's page mounts /persist there, and
- * syncs it to IndexedDB), so a database at a path is durable across reloads with
- * no engine of its own for the web. That is the whole reason there is no
+ * IDBFS under /persist (OS/PersistDir.h), so a database at a path there is
+ * durable across reloads with no engine of its own for the web. That is the whole reason there is no
  * Web/ leaf: the Sqlite one IS the web one. THREADSAFE=1 and no load-extension
  * (manifests/DatabaseProvider.json) are what the side module needs of it.
  */
@@ -32,6 +31,10 @@
      * between them, and that is the first time it has had to.
      */
     typedef SqliteLocalDatabase LocalDatabase;
+
+    // What is stored in one, and how: not an engine's, so not under OS/.
+    #include "RunStore.h"
+    #include "BlobRecord.h"
 
     /*
      * The postgres leaf goes here, exported alongside rather than instead of:

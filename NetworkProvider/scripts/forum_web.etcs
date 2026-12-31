@@ -1,13 +1,18 @@
 #!/usr/bin/env etcs
 #IMPORT ACE_ROOT/modules
 
+# The forum on a web server: its page and the route the page asks. Under the
+# site `ensure` finds the server and the tree already there; alone it makes them.
+#
+#   /forum.html   the page, from the module it belongs to
+#   /forum/...    the node handed in
+
 requires forum
 ensure NetworkProvider::HttpServer web
 web.SetPort(8080)
 
 web.ensure(NetworkProvider::FileHtmlPage tree)
-tree.LoadFromDisk(./www)
-tree.ListPaths()
+tree.MountFile(forum.html ACE_ROOT/modules/ForumWebsiteProvider/scripts/www/forum.html)
 
 web.AddRoute(@forum Request @forum Filter)
 web.Start()

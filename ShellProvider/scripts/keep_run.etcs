@@ -1,0 +1,14 @@
+#!/usr/bin/env etcs
+#IMPORT ACE_ROOT/modules
+
+# Keep what enters `top` and what is under it, each input as it lands, with a
+# Record of it after every 256 of them. To be detached: it goes on until the
+# script that detached it ends.
+#
+# `store` is a LocalDatabase with nothing else on it that opens transactions.
+
+requires sh [Shell]
+requires top [Environmental]
+requires store [LocalDatabase]
+
+sh.Record(@top, 256) -> store.Keep()

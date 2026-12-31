@@ -1,0 +1,18 @@
+#!/usr/bin/env etcs
+#IMPORT ACE_ROOT/modules
+
+# THE ACCOUNT PAGE'S RUNTIME: the person's side, and a surface of the server's
+# desk. account.js types the rest: where the server is, and each request.
+
+spawn NetworkProvider::Peer peer
+spawn AccountProvider::Desk desk
+desk.spawn(NetworkProvider::Remote rdesk)
+spawn AccountProvider::Member me
+
+# What a password or a code is held in, from the page's field to the request.
+spawn ShellProvider::SecretPrompt secret
+spawn ShellProvider::SecretPrompt other
+spawn ShellProvider::SecretPrompt mailed
+
+# Last: the page takes back a kept session on this (account.js).
+me.Announce()

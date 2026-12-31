@@ -1,0 +1,58 @@
+/* The corner terminal (terminal.js). The site's own palette, stated here
+   because a page may not have it. */
+#etcs { --light:#e8e2d5; --sel:#c9b458; --ink:#1c1c1a; --bg:#14150f; --panel:#1b1c14; --line:#3b3d31; --dim:#8d907c;
+        position:fixed; right:0; bottom:0; z-index:50;
+        font:13px/1.45 ui-monospace,SFMono-Regular,Menlo,Consolas,monospace; color:var(--light); }
+#etcs * { box-sizing:border-box; }
+#etcs [hidden] { display:none; }
+#etcs button { font:inherit; color:var(--sel); background:var(--panel); border:1px solid var(--line); cursor:pointer; }
+#etcs button:hover, #etcs button:focus-visible { border-color:var(--sel); outline:none; }
+
+#etcs-open { position:absolute; right:14px; bottom:14px; padding:6px 12px; letter-spacing:.12em; white-space:nowrap; }
+#etcs-state { color:var(--dim); letter-spacing:0; }
+#etcs-state:empty { display:none; }
+
+#etcs-panel { position:absolute; right:14px; bottom:56px; width:min(640px, calc(100vw - 28px)); height:min(420px, calc(100vh - 90px));
+              display:flex; flex-direction:column; background:var(--bg); border:1px solid var(--line); }
+#etcs-panel > header { display:flex; flex-wrap:nowrap; align-items:center; gap:10px; padding:6px 10px; color:var(--sel); letter-spacing:.12em;
+                       background:var(--panel); border-bottom:1px solid var(--line); }
+#etcs-panel > header b { font-weight:normal; }
+#etcs-panel > header span { min-width:0; color:var(--dim); font-size:11px; letter-spacing:0; }
+#etcs-view { margin-left:auto; flex:none; white-space:nowrap; font-size:11px !important; letter-spacing:0; padding:1px 8px; }
+#etcs-close { flex:none; border:0 !important; font-size:18px !important; line-height:1; padding:0 4px; }
+#etcs-out { flex:1; min-height:0; overflow-y:auto; overscroll-behavior:contain; padding:8px 10px; white-space:pre-wrap; overflow-wrap:anywhere; }
+#etcs-keys { display:none; flex-wrap:wrap; gap:6px; max-height:30%; overflow-y:auto; overscroll-behavior:contain; padding:8px 10px; border-top:1px solid var(--line); }
+.etcs-buttons #etcs-keys:not(:empty) { display:flex; max-height:45%; }
+.etcs-buttons:not(.etcs-words) #etcs-keys:not(:empty) + #etcs-form { display:none; }
+#etcs-form { display:flex; gap:8px; align-items:baseline; margin:0; padding:6px 10px; border-top:1px solid var(--line); background:var(--panel); }
+#etcs-form label { color:var(--sel); }
+#etcs-line { flex:1; min-width:0; font:inherit; color:var(--light); background:transparent; border:0; outline:none; padding:0; }
+
+/* The runtime's colours, the standard eight and their bright forms, in this
+   palette's shades. */
+#etcs-out .b { font-weight:600; }
+#etcs-out .c0 { color:#3b3d31; } #etcs-out .c1 { color:#c45c4a; } #etcs-out .c2 { color:#7a9a5a; } #etcs-out .c3 { color:#c9b458; }
+#etcs-out .c4 { color:#6f8aa8; } #etcs-out .c5 { color:#a97bb5; } #etcs-out .c6 { color:#6fa8a0; } #etcs-out .c7 { color:#e8e2d5; }
+#etcs-out .c8 { color:#5c5f4d; } #etcs-out .c9 { color:#e07a63; } #etcs-out .c10 { color:#9dc47a; } #etcs-out .c11 { color:#e5cf7a; }
+#etcs-out .c12 { color:#8fb0d4; } #etcs-out .c13 { color:#cf9ada; } #etcs-out .c14 { color:#8fd0c6; } #etcs-out .c15 { color:#f5f1e6; }
+
+/* All of the screen (terminal.js says where). 16px, or Safari zooms in on the
+   line; 44px, or a finger misses. */
+.etcs-full #etcs-panel { position:fixed; inset:var(--etcs-top) 0 auto; width:auto; height:var(--etcs-height); border:0; }
+.etcs-full #etcs-panel > header { align-items:center; }
+.etcs-full #etcs-close { width:44px; height:44px; font-size:26px !important; }
+.etcs-full #etcs-view { min-height:44px; }
+/* A phone is narrow: the line says ETCS itself, and then it fits on one. */
+@media (max-width: 480px) {
+  #etcs-panel > header { gap:6px; padding-right:2px; }
+  #etcs-panel > header b { display:none; }
+}
+.etcs-full #etcs-line { font-size:16px; height:36px; }
+.etcs-full #etcs-keys button { min-height:44px; padding:0 14px; }
+.etcs-full #etcs-open { min-height:44px; }
+html:has(.etcs-full #etcs-panel:not([hidden])) { overflow:hidden; }
+
+/* A page that is the terminal (index.html beside this). */
+.etcs-page #etcs { position:static; }
+.etcs-page #etcs-open, .etcs-page #etcs-close { display:none; }
+.etcs-page #etcs-panel { position:fixed; inset:0; width:auto; height:auto; border:0; }

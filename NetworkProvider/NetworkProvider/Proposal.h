@@ -122,7 +122,7 @@ public:
         return true;
     }
 
-    bool OpenConcrete(const ETCS::Buffer&)
+    bool OpenConcrete(const ETCS::Buffer&) override
     {
         if (etcs_link::Edge::caller()) return false;
         if (open_.exchange(true)) return true;
@@ -131,13 +131,13 @@ public:
         return true;
     }
     // Takes the acceptance back. What has run has run.
-    bool CloseConcrete()
+    bool CloseConcrete() override
     {
         if (etcs_link::Edge::caller()) return false;
         if (open_.exchange(false)) removeTag(ETCS::Buffer("accepted"));
         return true;
     }
-    bool IsOpenConcrete() const { return open_.load(); }
+    bool IsOpenConcrete() const override { return open_.load(); }
 
     void ReleaseConcrete() { if (decided_) decided_->stop(); }
     bool DeleteConcrete() override

@@ -59,5 +59,6 @@
  * frame in lsh::read_line names the terminal, which is the half that differs.
  */
 #include "Shell.h"
+#include "SecretPrompt.h"
 
 #endif // SHELLPROVIDER_CONTRACT__

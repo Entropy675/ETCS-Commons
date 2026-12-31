@@ -1,0 +1,8 @@
+#!/usr/bin/env etcs
+#IMPORT ACE_ROOT/modules
+
+# THIS TAB'S PRESSES, to the server's board, for as long as this runs.
+#   detach LiveProvider/scripts/live_emit.etcs board=<LiveBoard> far=<the server's>
+requires board [LiveBoard]
+requires far
+board.Emit() -> far.Take()

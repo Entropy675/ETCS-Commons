@@ -1,9 +1,9 @@
 #include "ShellProvider.h"
 
-// One tag. BASIC because a shell owns no continuous pump of its own: Run
-// blocks for the length of a script and returns, and nothing here starts a
-// loop.
-ETCS_MODULE_EXPORT_MAIN(ShellProvider, "Shell")
+// Neither owns a pump of its own: Run blocks for the length of a script and
+// returns, and nothing here starts a loop.
+ETCS_MODULE_EXPORT_MAIN(ShellProvider, "Shell SecretPrompt")
+ETCS_WEB_TAKES("kb=1800")
 
 /*
  * ── The console, as four ordinary actions ───────────────────────────────────
@@ -59,8 +59,8 @@ DEFINE_WORK_FUNC(Shell, ReadLine)
     if (!lsh::owns_console(self.getRID()) || self.Halted()) return;
     if (ctx.isInterrupted() || ctx.isTerminated()) { data.writeString("-"); return; }
 
-    const std::string line = lsh::read_line(prompt, ctx);
-    if (ctx.isInterrupted() || ctx.isTerminated()) { data.writeString("-"); return; }
+    std::string line;
+    if (!lsh::read_line(prompt, ctx, line)) { data.writeString("-"); return; }
 
     /*
      * REFUSED, NOT TRUNCATED. The reply rides a Buffer -- 256 bytes -- so a
@@ -99,8 +99,35 @@ DEFINE_WORK_FUNC(Shell, Attach)
     lsh::attach(path, ctx);
 }
 
+/*
+ * Mcp <fd> -- hand this process's console to a language model.
+ *
+ * The prompt asks for its lines as before, and they come as MCP messages on
+ * standard input (Linux/McpConsole.h). The answers go out on <fd>, and nothing
+ * else does: whoever starts the process gives it a descriptor of its own, since
+ * what the runtime prints while it loads is on standard output before a script
+ * can say a word (scripts/mcp.etcs has the line).
+ *
+ * The model's `run` lines run on this shell. They may name what it was bound,
+ * so the script that calls this decides what is there under a name.
+ */
+DEFINE_WORK_FUNC_TYPED(Shell, Mcp, (int, fd))
+{
+    (void)ctx;
+    const uint64_t rid = self.getRID();
+    const bool     ok  = lsh::speak_mcp(fd, self.Signals().interrupt, [rid](const std::string& lines)
+    {
+        ETCS::Entity* e = ETCS::etcs_resolve_rid_anywhere(&ETCS::getLoader(), rid);
+        if (!e) std::cerr << "the shell these lines ran on is gone.\n";
+        return e && dynamic_cast<Shell*>(e)->RunText(lines, true);
+    });
+    if (!ok) ETCS_LOG("Shell::Mcp", "nothing can be answered on descriptor " << fd << ": the prompt stays as it was.");
+}
+
 ETCS_TAG_BLOCK_HYBRID(Shell,
     (Create, Run, Spawn, Detach, Bind, Halt, Report, Delete,
-     ReadLine, Attach, OpenConsole, CloseConsole),
-    (RunLines))
+     ReadLine, Attach, OpenConsole, CloseConsole, Mcp,
+     Enter, Entered, Hashes, Lead, Front),
+    (RunLines, EnteredScript, Record, Resume, Follow))
 
+ETCS_TAG_BLOCK_BASIC(SecretPrompt, Ask, IsActive, Reset, Delete)

@@ -1,0 +1,108 @@
+#!/usr/bin/env etcs
+#IMPORT ACE_ROOT/modules
+
+# THE FRONT PAGE'S RUNTIME: this tab's copy of the board, drawn, and the
+# server's, over a link to the server the page came from.
+#
+# Only presses cross. `far` is the server's board as this runtime sees it, the
+# same type as `board`: what it streams comes out of the server's, and what is
+# streamed into it goes there.
+
+spawn RenderProvider::Instance gpu
+gpu.Create()
+
+spawn WindowProvider::Window main
+main.Create(960, 620, ETCS live)
+main.spawn(RenderProvider::Surface view)
+view.Create(@gpu)
+view.Clear(0.078, 0.082, 0.059, 1.0)
+
+# The ring, until the last lines hand the view what this page shows. The page
+# draws the same ring as a picture while all of this downloads (loading.gif).
+spawn RenderProvider::Throbber throb
+throb.Create(96)
+throb.SetPosition(432, 262)
+view.Compose(@throb)
+detach RenderProvider/scripts/render_frames.etcs view=view
+
+spawn RenderProvider::CompositeDrawable2D screen
+screen.Create(960, 620)
+
+# The picture: kept, and drawn into only where something changed.
+screen.spawn(RenderProvider::CompositeDrawable2D sheet)
+sheet.Create(960, 620)
+sheet.SetRetain(1)
+sheet.SetOrder(0)
+
+# The cells: their own node, filled from the board's pixel stream.
+screen.spawn(RenderProvider::CompositeDrawable2D grid)
+grid.Create(800, 440)
+grid.SetRetain(1)
+grid.SetPosition(80, 130)
+grid.SetOrder(1)
+
+screen.spawn(RenderProvider::TextLabel here_name)
+here_name.Create(24)
+here_name.SetText(this tab)
+here_name.SetColor(0.91, 0.89, 0.84, 1.0)
+here_name.SetPosition(100, 34)
+here_name.SetOrder(5)
+
+screen.spawn(RenderProvider::TextLabel here_build)
+here_build.Create(16)
+here_build.SetText(WebAssembly)
+here_build.SetColor(0.55, 0.56, 0.49, 1.0)
+here_build.SetPosition(100, 66)
+here_build.SetOrder(5)
+
+screen.spawn(RenderProvider::TextLabel there_name)
+there_name.Create(24)
+there_name.SetText(the server)
+there_name.SetColor(0.91, 0.89, 0.84, 1.0)
+there_name.SetPosition(660, 34)
+there_name.SetOrder(5)
+
+screen.spawn(RenderProvider::TextLabel there_build)
+there_build.Create(16)
+there_build.SetText(not reached yet)
+there_build.SetColor(0.55, 0.56, 0.49, 1.0)
+there_build.SetPosition(660, 66)
+there_build.SetOrder(5)
+
+screen.spawn(RenderProvider::TextLabel count)
+count.Create(16)
+count.SetText(reaching the server)
+count.SetColor(0.55, 0.56, 0.49, 1.0)
+count.SetPosition(80, 580)
+count.SetOrder(5)
+
+screen.spawn(RenderProvider::TextLabel match)
+match.Create(16)
+match.SetText( )
+match.SetColor(0.56, 0.75, 0.48, 1.0)
+match.SetPosition(80, 600)
+match.SetOrder(5)
+
+spawn LiveProvider::LiveBoard board
+board.Create(160, 88)
+board.Guest()
+board.Grid(@grid, 80, 130, 5)
+board.Bind(@sheet)
+board.BindCount(@count)
+board.BindMatch(@match)
+board.BindServer(@there_build)
+
+view.BeforeFrame(@board Frame)
+view.Compose(@screen)
+detach LiveProvider/scripts/live_pointer.etcs window=main board=board
+detach LiveProvider/scripts/live_feed.etcs board=board grid=grid
+
+spawn NetworkProvider::Session session
+spawn NetworkProvider::Peer peer
+session.Reach(@peer meet/board)
+spawn LiveProvider::LiveBoard far
+far.spawn(NetworkProvider::Remote rfar)
+rfar.Bind(board @peer)
+
+detach LiveProvider/scripts/live_follow.etcs far=far board=board
+detach LiveProvider/scripts/live_emit.etcs board=board far=far

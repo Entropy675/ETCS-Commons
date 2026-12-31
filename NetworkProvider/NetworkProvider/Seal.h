@@ -29,7 +29,7 @@ public:
     WIRE_TYPE_IDENTITY(Seal);
     ~Seal() { CloseConcrete(); }
 
-    bool OpenConcrete(const ETCS::Buffer& key)
+    bool OpenConcrete(const ETCS::Buffer& key) override
     {
         std::string_view k(key.buf, key.written);
         while (!k.empty() && k.back() == ' ')  k.remove_suffix(1);
@@ -40,21 +40,21 @@ public:
         open_ = true;
         return true;
     }
-    bool CloseConcrete()
+    bool CloseConcrete() override
     {
         std::lock_guard<std::mutex> lock(mu_);
         etcs_monocypher::crypto_wipe(key_, sizeof key_);
         open_ = false;
         return true;
     }
-    bool IsOpenConcrete() const { std::lock_guard<std::mutex> lock(mu_); return open_; }
+    bool IsOpenConcrete() const override { std::lock_guard<std::mutex> lock(mu_); return open_; }
 
-    bool WrapConcrete(ETCS::MBuffer& io, ETCS::SignalContext)
+    bool WrapConcrete(ETCS::MBuffer& io, ETCS::SignalContext) override
     {
         uint8_t mark[kMark];
         return io.written + kMark <= ETCS::MBuffer::bufsize && of(io, io.written, mark) && io.writeRaw(mark, kMark);
     }
-    bool UnwrapConcrete(ETCS::MBuffer& io, ETCS::SignalContext)
+    bool UnwrapConcrete(ETCS::MBuffer& io, ETCS::SignalContext) override
     {
         uint8_t mark[kMark];
         if (io.written < kMark) return false;
@@ -65,8 +65,8 @@ public:
         io.buf[n]  = '\0';
         return true;
     }
-    void CloseConcrete(ETCS::MBuffer&, ETCS::SignalContext) {}
-    ETCS::WireScope ScopeConcrete() const { return ETCS::WireScope::Socket; }
+    void CloseConcrete(ETCS::MBuffer&, ETCS::SignalContext) override {}
+    ETCS::WireScope ScopeConcrete() const override { return ETCS::WireScope::Socket; }
 
     bool DeleteConcrete() override { return ETCS::DestroyEvent{ "NetworkProvider:Seal", this }(); }
 
