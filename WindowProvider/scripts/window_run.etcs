@@ -1,0 +1,11 @@
+#!/usr/bin/env etcs
+#IMPORT ACE_ROOT/modules
+
+# A window that is up, run until it closes: its input, its resizes and its cross
+# arrive here. DETACHED FIRST by the script that made the window: the thread that
+# reaches a `detach` goes on with the detached script, and a window belongs to the
+# thread that made it.
+
+requires window [Window]
+
+window.Run(1024, 768, 'ETCS')

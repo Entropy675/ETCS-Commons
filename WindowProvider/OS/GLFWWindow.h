@@ -101,7 +101,6 @@ namespace glfw_native {
 #include <cmath>
 #include <atomic>
 #include <thread>
-#include <chrono>
 #include <mutex>
 #include <vector>
 
@@ -184,7 +183,8 @@ private:
  */
 class GLFWWindow :
     public ViewBase<GLFWWindow>, public GateBase<GLFWWindow>,
-    public LifecycleBase<GLFWWindow>,
+    public LifecycleBase<GLFWWindow>, public EnvironmentalBase<GLFWWindow>,
+    public RecordBase<GLFWWindow>,
     public WindowInput
 {
 private:
@@ -203,6 +203,12 @@ private:
 
 public:
     WIRE_TYPE_IDENTITY(GLFWWindow);
+
+    // It has none: where it stands and how big it is are the desktop's to say,
+    // so its rows and lens stay out too, and what is under it says its own
+    // (ontology/Record.h).
+    void ValuesConcrete(ETCS::Values&) {}
+    void FamilyValues(ETCS::Values&) {}
 
     // The ordering every View owes. Windows share no stack, so the relation
     // only has to be a real one: by RID.
@@ -224,8 +230,7 @@ public:
         if (cfg.written) { cfg >> w >> h >> title; }
         if (!w) w = this->Lens().width  ? this->Lens().width  : 100;
         if (!h) h = this->Lens().height ? this->Lens().height : 100;
-        CreateWindow(title.empty() ? "ETCS" : title.c_str(), w, h);
-        return IsActive();
+        return CreateWindow(getContext(), title.empty() ? "ETCS" : title.c_str(), w, h);
     }
 
     // Both phases of CloseWindow, since nobody is pumping on a caller's
@@ -365,8 +370,10 @@ public:
      * from two different threads. `if (m_window) return` is a test and an act
      * with a gap both callers fit into: two glfwCreateWindow calls, one of the
      * two windows immediately unreachable.
+     *
+     * True when the window is up, whoever built it.
      */
-    void CreateWindow(const char* title = "invalid window", uint32_t width = 100, uint32_t height = 100)
+    bool CreateWindow(const ETCS::SignalContext& ctx, const char* title, uint32_t width, uint32_t height)
     {
         /*
          * TWO FLAGS BECAUSE THERE ARE TWO QUESTIONS, and `opening` alone
@@ -382,12 +389,15 @@ public:
          * is the only one building, and the re-check after winning it closes
          * the one ordering another creator could have finished in.
          */
-        if (this->hasTag("active"))
+        if (IsActive())
         {
             ETCS_LOG("CreateWindow", "already open -- no-op.");
-            return;
+            return true;
         }
 
+        // On the window for as long as a create builds it or waits for one. So a
+        // Delete tells both, and goes on once they have left.
+        const ETCS::ScopeTag here(this, "CreateWindow", ctx);
         if (!this->addTag("opening"))
         {
             /*
@@ -400,39 +410,43 @@ public:
              * the caller returns to a SETTLED window.
              *
              * `opening` clears either way -- active, or back to nothing -- so
-             * this ends on both outcomes. Bounded anyway: a create wedged
-             * inside the platform is worth a line in the log rather than a
-             * thread that never comes back.
+             * this ends on both outcomes. Asleep until then on the crossing the
+             * builder makes as it clears it, and a stop or a Delete is one too.
              */
-            const auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds(10);
-            while (this->hasTag("opening"))
+            for (;;)
             {
-                if (std::chrono::steady_clock::now() > deadline)
+                const uint32_t seen = ETCS::Crossings().load(std::memory_order_acquire);
+                if (!this->hasTag("opening")) break;
+                if (here.ctx().isInterrupted() || here.ctx().isTerminated())
                 {
-                    ETCS_LOG("CreateWindow", "another caller has been opening this window "
-                             "for 10s and has not finished -- returning without waiting.");
+                    ETCS_LOG("CreateWindow", "told to stop while another caller was opening it.");
                     break;
                 }
-                std::this_thread::yield();
+                ETCS::WaitCrossing(seen);
             }
-            ETCS_LOG("CreateWindow", "already open -- no-op.");
-            return;
+            return IsActive();
         }
 
         // Won the claim -- but another creator may have finished between the
         // test above and it. Asking again under the claim is the whole of what
         // makes the pair sound.
-        if (this->hasTag("active"))
-        {
-            this->removeTag("opening");
-            ETCS_LOG("CreateWindow", "already open -- no-op.");
-            return;
-        }
+        if (!IsActive()) buildWindow(title, width, height);
 
+        // LAST, so that `opening` going off means everything else already
+        // went on: a waiter released before `active` landed would read the
+        // window as failed. Then the crossing that wakes it.
+        this->removeTag("opening");
+        ETCS::Cross();
+        return IsActive();
+    }
+
+    // CreateWindow's own, under its claim.
+    void buildWindow(const char* title, uint32_t width, uint32_t height)
+    {
         // The library, refcounted. m_holds_glfw is this window's share of it
         // and is what the destructor gives back -- taken here rather than in
         // the constructor because a window that never opened never took one.
-        if (!GLFWPump::acquire()) { this->removeTag("opening"); return; }
+        if (!GLFWPump::acquire()) return;
         m_holds_glfw = true;
 
         /*
@@ -550,11 +564,6 @@ public:
             this->addTag("active");
             ETCS_LOG("Window active! Instance: " << this->getRID() << ".");
         }
-
-        // LAST, so that `opening` going off means everything else already
-        // went on: it is what the loser above is waiting to see, and a waiter
-        // released before `active` landed would read the window as failed.
-        this->removeTag("opening");
     }
 
 
@@ -615,6 +624,7 @@ public:
             ETCS_LOG("closeWindow", "phase 2 went to another caller -- nothing to do.");
             return;
         }
+        ETCS::Cross();   // the input edges sleep, and are over with it
 
         // Publication, not exclusion -- the transition above already settled
         // that this call is the only one here. Readers stop seeing the handle

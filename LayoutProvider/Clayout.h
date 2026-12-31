@@ -86,8 +86,12 @@
  *
  *     fixed <n>     exactly n pixels
  *     grow          share what is left over with the other growers
- *     fit           as small as the contents allow
+ *     fit           as small as the contents allow; with no box inside, the
+ *                   size its own View states (a label's text)
  *     percent <f>   a fraction of the parent
+ *
+ * A box is in its parent's flow, or anchored to one of the parent's nine
+ * points and out of the flow (Anchor). A hidden node's box takes no room.
  */
 struct LayoutSize
 {
@@ -143,7 +147,7 @@ public:
                                         Clay_ErrorHandler{ &Clayout::onClayError, this });
         }
         m_size = LayoutSize{ w, h };
-        this->addTag("active");
+        this->Establish();
         return true;
     }
 
@@ -160,10 +164,22 @@ public:
                 Sizing h_kind, float h_value)
     {
         if (node == 0) return;
-        for (Box& b : m_boxes)
-            if (b.node == node)   // re-declaring a box replaces it
-            { b = Box{ node, parent, w_kind, w_value, h_kind, h_value, b.dir, b.padding, b.gap }; return; }
-        m_boxes.push_back(Box{ node, parent, w_kind, w_value, h_kind, h_value, 1, 0, 0 });
+        Box* b = find(node);   // declared again: the same box, elsewhere or another size
+        if (!b) { m_boxes.emplace_back(); b = &m_boxes.back(); }
+        b->node = node; b->parent = parent;
+        b->w_kind = w_kind; b->w_value = w_value;
+        b->h_kind = h_kind; b->h_value = h_value;
+    }
+
+    // Out of its parent's flow, the box's own point `by` on its parent's point
+    // `at`, moved by (dx, dy). The points are Clay's nine, 0 to 8 (Layout.Anchor
+    // names them); `at` under 0 puts it back in the flow.
+    void Anchor(ETCS::RID node, int at, int by, float dx, float dy)
+    {
+        Box* b = find(node);
+        if (!b || at > 8 || by < 0 || by > 8) return;
+        b->at = at < 0 ? -1 : at; b->by = by;
+        b->dx = dx; b->dy = dy;
     }
 
     // 0 = left to right, 1 = top to bottom. Only meaningful for a box with
@@ -279,13 +295,16 @@ public:
         Clay_SetLayoutDimensions(Clay_Dimensions{ static_cast<float>(m_size.width),
                                                   static_cast<float>(m_size.height) });
         Clay_BeginLayout();
-        for (const Box& b : m_boxes)
+        for (Box& b : m_boxes) b.placed = false;
+        for (Box& b : m_boxes)
             if (b.parent == 0) declare(b);
         Clay_EndLayout(0.0f);
 
         size_t moved = 0;
         for (const Box& b : m_boxes)
         {
+            // Clay still answers for a box that an earlier pass had and this one left out.
+            if (!b.placed) continue;
             Clay_ElementData data = Clay_GetElementData(idFor(b.node));
             if (!data.found) continue;
 
@@ -340,19 +359,24 @@ public:
             ETCS_LOG("Clayout", "  RID:" << b.node << " parent:" << b.parent
                      << "  w=" << kindName(b.w_kind) << "/" << b.w_value
                      << "  h=" << kindName(b.h_kind) << "/" << b.h_value
-                     << "  dir=" << (b.dir ? "column" : "row"));
+                     << "  dir=" << (b.dir ? "column" : "row")
+                     << (b.at < 0 ? std::string() : "  anchor=" + std::to_string(b.at) + "/" + std::to_string(b.by)));
     }
 
 private:
     struct Box
     {
-        ETCS::RID node;
-        ETCS::RID parent;
-        Sizing    w_kind;  float w_value;
-        Sizing    h_kind;  float h_value;
-        int       dir;
-        float     padding;
-        float     gap;
+        ETCS::RID node    = 0;
+        ETCS::RID parent  = 0;
+        Sizing    w_kind  = Sizing::Fit;  float w_value = 0.0f;
+        Sizing    h_kind  = Sizing::Fit;  float h_value = 0.0f;
+        int       dir     = 1;
+        float     padding = 0.0f;
+        float     gap     = 0.0f;
+        int       at      = -1;       // Anchor: the parent's point, -1 in the flow
+        int       by      = 0;        // ...and the box's own
+        float     dx      = 0.0f, dy = 0.0f;
+        bool      placed  = false;    // in the pass under way: shown, and so is what it is in
     };
 
     Box* find(ETCS::RID node)
@@ -392,6 +416,26 @@ private:
     static void callVerb(ETCS::Entity* target, const char* verb, ETCS::Buffer& io)
     {
         target->call(verbOf(target, verb), io);
+    }
+
+    // A Drawable's own flag, read as the ontology states it.
+    static bool hidden(ETCS::RID rid)
+    {
+        ETCS::Entity* node = anywhere(rid);
+        ETCS::LifetimeHold hold(node);
+        void* d = (node && hold) ? node->getInterfacePointer(ETCS::Buffer("Drawable")) : nullptr;
+        return d && static_cast<Drawable_*>(d)->Hidden();
+    }
+
+    // How big a node says it is: its View's lens, as a followed window's is.
+    static LayoutSize ownSize(ETCS::RID rid)
+    {
+        ETCS::Entity* node = anywhere(rid);
+        ETCS::LifetimeHold hold(node);
+        void* view = (node && hold) ? node->getInterfacePointer(ETCS::Buffer("View")) : nullptr;
+        if (!view) return LayoutSize{ 0, 0 };
+        const ViewLens& lens = static_cast<View_*>(view)->Lens();
+        return LayoutSize{ lens.width, lens.height };
     }
 
     static const char* kindName(Sizing s)
@@ -445,12 +489,36 @@ private:
  * part of Clay that needs C++20 (clay/VENDORED.md). Open, configure, recurse,
  * close -- exactly what the macro expands to, minus the designated
  * initializers.
+ *
+ * A HIDDEN NODE IS LEFT OUT, with everything in it, so two that take turns at
+ * one row each have the whole of it. Whoever shows or hides one solves again.
  */
-    void declare(const Box& b)
+    void declare(Box& b)
     {
+        if (hidden(b.node)) return;
+        b.placed = true;
+
         Clay_ElementDeclaration decl{};
         decl.layout.sizing.width   = axis(b.w_kind, b.w_value);
         decl.layout.sizing.height  = axis(b.h_kind, b.h_value);
+        if (b.w_kind == Sizing::Fit || b.h_kind == Sizing::Fit)
+        {
+            bool empty = true;
+            for (const Box& child : m_boxes) if (child.parent == b.node) { empty = false; break; }
+            if (empty)
+            {
+                const LayoutSize own = ownSize(b.node);
+                if (b.w_kind == Sizing::Fit) decl.layout.sizing.width  = axis(Sizing::Fixed, static_cast<float>(own.width));
+                if (b.h_kind == Sizing::Fit) decl.layout.sizing.height = axis(Sizing::Fixed, static_cast<float>(own.height));
+            }
+        }
+        if (b.at >= 0)
+        {
+            decl.floating.attachTo     = CLAY_ATTACH_TO_PARENT;
+            decl.floating.attachPoints = Clay_FloatingAttachPoints{ static_cast<Clay_FloatingAttachPointType>(b.by),
+                                                                    static_cast<Clay_FloatingAttachPointType>(b.at) };
+            decl.floating.offset       = Clay_Vector2{ b.dx, b.dy };
+        }
         decl.layout.layoutDirection = b.dir ? CLAY_TOP_TO_BOTTOM : CLAY_LEFT_TO_RIGHT;
         decl.layout.childGap        = static_cast<uint16_t>(b.gap);
         const uint16_t p = static_cast<uint16_t>(b.padding);
@@ -458,7 +526,7 @@ private:
 
         Clay__OpenElementWithId(idFor(b.node));
         Clay__ConfigureOpenElement(decl);
-        for (const Box& child : m_boxes)
+        for (Box& child : m_boxes)
             if (child.parent == b.node) declare(child);
         Clay__CloseElement();
     }

@@ -240,10 +240,21 @@ public:
     // replaces its bytes: the two are on different threads.
     ::std::mutex& SizeLock() { return m_size_mu; }
 
+    // Whoever holds the picture that is on this raster, for the resize to have
+    // it drawn at the new size. Said and read under SizeLock.
+    struct Painter
+    {
+        virtual ~Painter() = default;
+        virtual void DrawAgain(Pixels_& node) = 0;
+    };
+    void PaintedBy(::std::weak_ptr<Painter> who) { m_painter = ::std::move(who); }
+
 protected:
     ::std::vector<uint8_t> m_pixels;
     uint32_t             m_pw    = 0;
     uint32_t             m_ph    = 0;
+
+    ::std::weak_ptr<Painter> m_painter;
 
 private:
     ::std::mutex m_size_mu;
@@ -835,9 +846,9 @@ public:
     virtual DepthSpan DepthFor(Camera_* camera) = 0;
     virtual float DepthAt(Camera_* camera, int32_t x, int32_t y) = 0;
 
-    // Realise this node and its subtree into the camera. The result is the
-    // camera seen as a flat node.
-    virtual Drawable2D_* Project(Camera_* camera) = 0;
+    // Project this node and its subtree through the camera onto `canvas`, over
+    // what is there. False when nothing could be.
+    virtual bool Project(Camera_* camera, Surface_* canvas) = 0;
 };
 
 template <typename Derived>
@@ -857,14 +868,16 @@ public:
     ETCS_DISPATCH_METHOD(bool,         ContainsLocal3D, (Point3D, p));
     ETCS_DISPATCH_METHOD(DepthSpan,    DepthFor,        (Camera_*, camera));
     ETCS_DISPATCH_METHOD(float,        DepthAt,         (Camera_*, camera), (int32_t, x), (int32_t, y));
-    ETCS_DISPATCH_METHOD(Drawable2D_*, Project,         (Camera_*, camera));
+    ETCS_DISPATCH_METHOD(bool,         Project,         (Camera_*, camera), (Surface_*, canvas));
 };
 
-// ── Camera: a flat node filled by a scene ─────────────────────────────────
+// ── Camera: a view that projects a scene onto a canvas ────────────────────
 //
 // What it is a view OF (the scene), whether it projects through a device,
 // and which device are the ontology's: View::Subject, DeviceProjection and
-// DeviceSource. What is here is how this provider looks: the frustum.
+// DeviceSource. Its lens's extent is that of the canvas it last projected onto.
+// It owns no pixels and has no place in a 2D tree. What is here is how this
+// provider looks: the frustum, and the sky it clears to.
 
 struct ViewFrustum
 {
@@ -887,18 +900,26 @@ public:
     virtual void SetScene(ETCS::RID scene) = 0;
     virtual ETCS::RID GetScene() = 0;
 
-    virtual bool Render() = 0;
+    // Clear `canvas` to the sky and project the scene onto it. False, with the
+    // canvas untouched, when there is nothing to project.
+    virtual bool Render(Surface_* canvas) = 0;
+    // Is what it views still moving?
+    virtual bool Moving() = 0;
+    // Four floats: red, green, blue, alpha.
+    virtual const float* Sky() = 0;
 };
 
 template <typename Derived>
-class CameraBase : public Drawable2DBase<Derived>, public Camera_
+class CameraBase : public ViewBase<Derived>, public Camera_
 {
 public:
     ETCS_DISPATCH_METHOD(void,        SetView,  (ViewFrustum, view));
     ETCS_DISPATCH_METHOD(ViewFrustum, GetView);
     ETCS_DISPATCH_METHOD(void,        SetScene, (ETCS::RID, scene));
     ETCS_DISPATCH_METHOD(ETCS::RID,   GetScene);
-    ETCS_DISPATCH_METHOD(bool,        Render);
+    ETCS_DISPATCH_METHOD(bool,        Render,   (Surface_*, canvas));
+    ETCS_DISPATCH_METHOD(bool,        Moving);
+    ETCS_DISPATCH_METHOD(const float*, Sky);
 };
 
 // ── Glyphs: text ──────────────────────────────────────────────────────────

@@ -73,8 +73,8 @@ DEFINE_WORK_FUNC_TYPED(Device, Create, (ETCS::RID, instance_rid))
     (void)ctx;
     if (!self.Create(instance_rid))
         ETCS_LOG("Device::Create", "RID:" << instance_rid
-                 << " is not a Created RenderProvider::Instance -- whatever owns "
-                    "this keeps working on the host.");
+                 << " has no device now -- whatever owns this works on the host "
+                    "until it has one.");
 }
 
 DEFINE_WORK_FUNC(Device, Delete)
@@ -202,6 +202,20 @@ DEFINE_WORK_FUNC_TYPED(Surface, Compose, (ETCS::RID, root))
              : "bound; the frame edge now re-walks this tree each tick."));
 }
 
+// BeforeFrame <rid> <Action> -- the frame edge says <Action> to <rid>, with the
+// milliseconds since it last did, before each frame it draws (FrameCall.h). Zero
+// for the rid is nobody. One at a time: another takes its place.
+DEFINE_WORK_FUNC(Surface, BeforeFrame)
+{
+    (void)ctx;
+    ETCS::RID   who = 0;
+    std::string action;
+    data >> who;
+    data >> action;
+    self.Before().Bind(who, action);
+    ETCS_LOG("Surface::BeforeFrame", "RID:" << who << " ." << action);
+}
+
 DEFINE_WORK_FUNC(Surface, Present)
 {
     (void)ctx; (void)data;
@@ -242,14 +256,18 @@ DEFINE_WORK_FUNC(Surface, Delete)
 // off a snapshot. See VulkanSurface::PresentConcrete.
 struct RenderFrameTick { uint64_t index; };
 
-// Default pacing, in milliseconds, when the stream config says nothing.
-// ~60Hz, a placeholder for asking the swapchain about its present mode,
-// which is where real pacing belongs.
+// Default pacing on the desktop, in milliseconds, when the stream config says
+// nothing. ~60Hz, a placeholder for letting the swapchain's present set the
+// pace. That needs more than dropping the sleep: a minimized window presents
+// nothing, so nothing would hold the edge back.
 static constexpr uint32_t RENDER_FRAME_INTERVAL_MS = 16;
 
 // ProduceFrames [<interval_ms>] -- the stream's config buffer carries the
-// pacing, and ZERO means unpaced: emit as fast as the edge accepts, and let
-// the consumer's back-pressure set the rate.
+// pacing. NOTHING SAID, IN A BROWSER: one tick for each of the page's frames,
+// at whatever rate its screen has; while the tab is hidden, which is given no
+// frames, the desktop's beat, so what moves on the frame edge goes on. A number
+// is a beat of that many milliseconds anywhere, and ZERO means unpaced: emit as
+// fast as the edge accepts, and let the consumer's back-pressure set the rate.
 //
 // That mode is the honest way to ask "how fast can this pipeline actually
 // go", because the answer is then measured BY the pipeline rather than by a
@@ -260,14 +278,15 @@ static constexpr uint32_t RENDER_FRAME_INTERVAL_MS = 16;
 //
 // Paced stays the default because a normal frame loop should not spin a
 // pool worker at 100% to draw a canvas nobody is editing.
-DEFINE_STREAM_FUNC_PRODUCE(Surface, ProduceFrames)
+DEFINE_STREAM_FUNC_PRODUCE(Surface, ProduceFrames, RenderFrameTick)
 {
     uint32_t interval_ms = RENDER_FRAME_INTERVAL_MS;
+    bool asked = false;
     {
         std::string cfg = data.restAsString();
         if (!cfg.empty())
         {
-            try { interval_ms = static_cast<uint32_t>(std::stoul(cfg)); }
+            try { interval_ms = static_cast<uint32_t>(std::stoul(cfg)); asked = true; }
             catch (const std::exception&)
             {
                 ETCS_LOG("Surface::ProduceFrames", "unreadable interval '" << cfg
@@ -275,9 +294,17 @@ DEFINE_STREAM_FUNC_PRODUCE(Surface, ProduceFrames)
             }
         }
     }
+#if defined(__EMSCRIPTEN__)
+    const bool by_page = !asked;
+    if (by_page) self.WatchPage();
+#else
+    const bool by_page = false;
+    (void)asked;
+#endif
     ETCS_LOG("Surface::ProduceFrames", "clock started at "
-             << (interval_ms == 0 ? std::string("max speed (back-pressure paced)")
-                                   : std::to_string(interval_ms) + "ms"));
+             << (by_page ? std::string("the page's frames")
+                 : interval_ms == 0 ? std::string("max speed (back-pressure paced)")
+                                    : std::to_string(interval_ms) + "ms"));
 
     // Same wait ProduceEvents does: the surface is spawned and Create()d by
     // the script, and detaching the pump before that has finished would
@@ -330,6 +357,30 @@ DEFINE_STREAM_FUNC_PRODUCE(Surface, ProduceFrames)
     {
         if (ctx.isInterrupted() || ctx.isTerminated()) break;
 
+        bool beat = !by_page && interval_ms != 0;
+#if defined(__EMSCRIPTEN__)
+        if (by_page)
+        {
+            // Asleep until the frame comes, or the page is hidden. A stop, a
+            // delete and a reader that left all cross too, so the wait ends
+            // with them.
+            bool over = false;
+            if (!self.PageHidden())
+            {
+                const uint32_t ask = self.AskFrame();
+                while (!over && !self.FrameCame(ask) && !self.PageHidden())
+                {
+                    const uint32_t seen = ETCS::Crossings().load(std::memory_order_acquire);
+                    over = ctx.isInterrupted() || ctx.isTerminated() || !stream.isOpen() || self.Retired();
+                    if (!over && !self.FrameCame(ask) && !self.PageHidden())
+                        ETCS::etcs_wait_word(ETCS::Crossings(), seen, ctx);
+                }
+            }
+            if (over) break;
+            beat = self.PageHidden();
+        }
+#endif
+
         RenderFrameTick tick{ index++ };
         ETCS::Buffer slot;
         slot.writeRaw(&tick, sizeof(tick));
@@ -340,7 +391,7 @@ DEFINE_STREAM_FUNC_PRODUCE(Surface, ProduceFrames)
             stream_alive = false;
             break;
         }
-        if (interval_ms != 0)
+        if (beat)
             std::this_thread::sleep_for(std::chrono::milliseconds(interval_ms));
     }
 
@@ -353,7 +404,7 @@ DEFINE_STREAM_FUNC_PRODUCE(Surface, ProduceFrames)
     ETCS_LOG("Surface::ProduceFrames", "clock stopped after " << index << " ticks.");
 }
 
-DEFINE_STREAM_FUNC_CONSUME(Surface, ConsumeFrames)
+DEFINE_STREAM_FUNC_CONSUME(Surface, ConsumeFrames, RenderFrameTick)
 {
     (void)data;
 
@@ -399,6 +450,7 @@ DEFINE_STREAM_FUNC_CONSUME(Surface, ConsumeFrames)
         // The walk is on THIS thread rather than the producer's for the same
         // reason every other Vulkan call is: Blit uploads into mapped staging
         // memory, and that is frame state.
+        self.Before().Say();
         self.RecomposeBound();
         self.Present();
         ++presented;
@@ -502,6 +554,14 @@ DEFINE_WORK_FUNC(PolygonDrawable2D, ClearPoints)
 {
     (void)ctx; (void)data;
     self.ClearPoints();
+}
+
+// SetOval <x> <y> <w> <h> -- an oval filling that box of the parent's space,
+// with smooth edges. See PolygonDrawable2D::SetOval.
+DEFINE_WORK_FUNC_TYPED(PolygonDrawable2D, SetOval, (int32_t, x), (int32_t, y), (uint32_t, w), (uint32_t, h))
+{
+    (void)ctx;
+    self.SetOval(x, y, w, h);
 }
 
 DEFINE_WORK_FUNC_TYPED(PolygonDrawable2D, SetFill,
@@ -621,6 +681,20 @@ DEFINE_WORK_FUNC_TYPED(CompositeDrawable2D, SetBackground,
 
 // SetRetain <0|1> -- stop clearing to the background on recompose, for a node
 // whose pixels something outside the tree also writes. See SetRetain itself.
+// SetSubject <camera> -- what this node views. With a camera as its subject the
+// node is that camera's canvas: it projects the camera's scene into itself at
+// each recomposition and draws its children over it. 0 views its own children
+// alone again.
+DEFINE_WORK_FUNC_TYPED(CompositeDrawable2D, SetSubject, (ETCS::RID, subject))
+{
+    (void)ctx;
+    if (subject && !render_resolve<Camera_>(subject))
+        ETCS_LOG("CompositeDrawable2D::SetSubject", "RID:" << subject << " does not resolve "
+                 "as a Camera today -- bound anyway, it is resolved per draw.");
+    self.SetSubject(subject);
+    self.MarkObserved(0);   // this canvas too: it has another picture to make
+}
+
 DEFINE_WORK_FUNC_TYPED(CompositeDrawable2D, SetRetain, (int32_t, on))
 {
     (void)ctx;
@@ -737,10 +811,10 @@ struct RenderPixelFrameHead
     uint32_t h;
 };
 
-DEFINE_STREAM_FUNC_CONSUME(CompositeDrawable2D, ConsumePixels)
+DEFINE_STREAM_FUNC_CONSUME(CompositeDrawable2D, ConsumePixels, PXF1, PIC1)
 {
     (void)data; (void)self;
-    StreamedPictures pictures;
+    const auto pictures = std::make_shared<StreamedPictures>();
     std::vector<uint8_t> bytes;
     uint64_t messages = 0;
     ETCS::Buffer slot;
@@ -771,7 +845,7 @@ DEFINE_STREAM_FUNC_CONSUME(CompositeDrawable2D, ConsumePixels)
         {
             slot.readRaw(&picture, sizeof(picture));
             read = picture.magic == RENDER_PICTURE_MAGIC && read_bytes(picture.bytes)
-                && pictures.Take(picture, bytes);
+                && pictures->Take(picture, bytes);
         }
         else if (slot.written == sizeof(frame))
         {
@@ -810,7 +884,7 @@ DEFINE_STREAM_FUNC_CONSUME(CompositeDrawable2D, ConsumePixels)
  */
 static constexpr uint32_t RENDER_PIXEL_FRAME_CHUNK = 240;
 
-DEFINE_STREAM_FUNC_PRODUCE(ImageSurface, ProducePixels)
+DEFINE_STREAM_FUNC_PRODUCE(ImageSurface, ProducePixels, PXF1)
 {
     uint64_t target = self.getRID();
     {
@@ -900,6 +974,19 @@ DEFINE_WORK_FUNC_TYPED(Scene3D, Move, (float, dx), (float, dy), (float, dz))
     (void)ctx;
     self.Move(dx, dy, dz);
 }
+
+// Pose <x> <y> <z> <qx> <qy> <qz> <qw> -- where, and which way it is drawn turned.
+DEFINE_WORK_FUNC_TYPED(Scene3D, Pose, (float, x), (float, y), (float, z), (float, qx), (float, qy), (float, qz), (float, qw))
+{
+    (void)ctx;
+    self.Pose(x, y, z, qx, qy, qz, qw);
+}
+// SetMesh <mesh> -- drawn as that mesh, scaled to this box; 0 is the box again.
+DEFINE_WORK_FUNC_TYPED(Scene3D, SetMesh, (ETCS::RID, mesh))     { (void)ctx; self.SetMesh(mesh); }
+// SetMaterial <material> -- in that material's colour; 0 is its own (SetColor) again.
+DEFINE_WORK_FUNC_TYPED(Scene3D, SetMaterial, (ETCS::RID, material)) { (void)ctx; self.SetMaterial(material); }
+DEFINE_WORK_FUNC_TYPED(Scene3D, SetGlow, (float, strength))     { (void)ctx; self.SetGlow(strength); }
+DEFINE_WORK_FUNC_TYPED(Scene3D, SetSmoke, (float, density))     { (void)ctx; self.SetSmoke(density); }
 
 DEFINE_WORK_FUNC_TYPED(Scene3D, SetColor, (float, r), (float, g), (float, b), (float, a))
 {
@@ -1039,23 +1126,6 @@ DEFINE_WORK_FUNC_TYPED(Scene3D, SetVisible, (int32_t, on))
     self.SetVisible(on != 0);
 }
 
-// Project into a camera on demand -- the same verb the frame path calls, so a
-// script can force one view without a frame edge running at all. Useful in the
-// shell: move the scene, Render, look at it.
-DEFINE_WORK_FUNC_TYPED(Scene3D, Project, (ETCS::RID, camera))
-{
-    (void)ctx;
-    Camera_* cam = render_resolve<Camera_>(camera);
-    if (!cam)
-    {
-        ETCS_LOG("Scene3D::Project", "camera RID:" << camera
-                 << " does not resolve as a Camera.");
-        return;
-    }
-    self.Project(cam);
-    ETCS_LOG("Scene3D::Project", "projections so far: " << self.Projections());
-}
-
 // Depth read-back, per pixel of a camera's frame, in scene units. The family's
 // answer made reachable from a script -- negative means nothing of this scene
 // is visible there (RenderProvider/Contracts.h).
@@ -1113,7 +1183,7 @@ DEFINE_WORK_FUNC_TYPED(Scene3D, DepthAt, (ETCS::RID, camera), (int32_t, x), (int
  * hasData() is not used: there is nothing to do here between two events, so a
  * drain loop built on it would spin. readRaw waits, as in every consumer here.
  */
-DEFINE_STREAM_FUNC_CONSUME(Scene3D, ConsumeInput)
+DEFINE_STREAM_FUNC_CONSUME(Scene3D, ConsumeInput, InputEvent)
 {
     (void)data;
 
@@ -1129,14 +1199,7 @@ DEFINE_STREAM_FUNC_CONSUME(Scene3D, ConsumeInput)
 
         InputEvent ev{};
         slot.readRaw(&ev, sizeof(InputEvent));
-        if (ev.action == INPUT_MOTION || ev.key == 0) continue;
-
-        if (ev.action == INPUT_DOWN) self.KeyDown(ev.key);
-        else                         self.KeyUp(ev.key);
-
-        // One mark per key change, no polling: it restarts a settled pipeline,
-        // and motion sustains its own frames after that.
-        self.WakeObservers();
+        self.Take(ev);
     }
 
     ETCS_LOG("Scene3D::ConsumeInput", "key edge closed.");
@@ -1150,7 +1213,7 @@ DEFINE_STREAM_FUNC_CONSUME(Scene3D, ConsumeInput)
  * function of which keys are held -- so sharing a stream would only let each
  * queue behind the other's bursts.
  */
-DEFINE_STREAM_FUNC_CONSUME(Scene3D, ConsumeLook)
+DEFINE_STREAM_FUNC_CONSUME(Scene3D, ConsumeLook, InputEvent)
 {
     (void)data;
 
@@ -1166,10 +1229,7 @@ DEFINE_STREAM_FUNC_CONSUME(Scene3D, ConsumeLook)
 
         InputEvent ev{};
         slot.readRaw(&ev, sizeof(InputEvent));
-        if (ev.action != INPUT_MOTION) continue;
-
-        self.PointerPosition(ev.x, ev.y);
-        self.WakeObservers();
+        self.Take(ev);
     }
 
     ETCS_LOG("Scene3D::ConsumeLook", "pointer edge closed.");
@@ -1181,43 +1241,287 @@ DEFINE_WORK_FUNC(Scene3D, Delete)
     self.DeleteConcrete();
 }
 
-// ── Camera3D ─────────────────────────────────────────────────────────────
+// ── Mesh ─────────────────────────────────────────────────────────────────
 
-DEFINE_WORK_FUNC_TYPED(Camera3D, Create, (uint32_t, w), (uint32_t, h))
+DEFINE_WORK_FUNC(Mesh, Create)
 {
-    (void)ctx;
-    self.Create(w, h);
+    (void)data; (void)ctx;
+    self.Create();
 }
 
-// Where the VIEW sits in its parent's 2D space -- the camera is a Drawable2D
-// like any other, so this is the same call a compositor takes and means the
-// same thing.
-DEFINE_WORK_FUNC_TYPED(Camera3D, SetPosition, (int32_t, x), (int32_t, y))
+DEFINE_WORK_FUNC(Mesh, Clear)
+{
+    (void)data; (void)ctx;
+    const auto held = self.Hold();
+    self.Clear();
+}
+
+DEFINE_WORK_FUNC(Mesh, Box)
+{
+    (void)data; (void)ctx;
+    const auto held = self.Hold();
+    self.Box();
+}
+
+DEFINE_WORK_FUNC_TYPED(Mesh, Sphere, (uint32_t, segments))
+{
+    (void)ctx;
+    const auto held = self.Hold();
+    self.Sphere(segments);
+}
+DEFINE_WORK_FUNC_TYPED(Mesh, Cylinder, (uint32_t, segments))
+{
+    (void)ctx;
+    const auto held = self.Hold();
+    self.Cylinder(segments);
+}
+DEFINE_WORK_FUNC_TYPED(Mesh, Arrow, (float, shaft_width), (float, head))
+{
+    (void)ctx;
+    const auto held = self.Hold();
+    self.Arrow(shaft_width, head);
+}
+
+DEFINE_WORK_FUNC_TYPED(Mesh, AddVertex, (float, x), (float, y), (float, z),
+                       (float, nx), (float, ny), (float, nz))
+{
+    (void)ctx;
+    const auto held = self.Hold();
+    self.AddVertex(x, y, z, nx, ny, nz);
+}
+
+DEFINE_WORK_FUNC_TYPED(Mesh, AddBox, (float, cx), (float, cy), (float, cz), (float, w), (float, h), (float, d))
+{
+    (void)ctx;
+    const auto held = self.Hold();
+    self.AddBox(cx, cy, cz, w, h, d);
+}
+
+DEFINE_WORK_FUNC_TYPED(Mesh, AddTriangle, (uint32_t, a), (uint32_t, b), (uint32_t, c))
+{
+    (void)ctx;
+    const auto held = self.Hold();
+    if (!self.AddTriangle(a, b, c))
+        ETCS_LOG("Mesh::AddTriangle", "(" << a << "," << b << "," << c << ") names a vertex past "
+                 << self.VertexCount());
+}
+
+// Bend <cx> <cy> <cz> <dx> <dy> <dz> <r> <hold> -- a smooth push for the next CopyBent (Mesh.h).
+DEFINE_WORK_FUNC_TYPED(Mesh, Bend, (float, cx), (float, cy), (float, cz), (float, dx), (float, dy), (float, dz), (float, r), (float, hold))
+{
+    (void)ctx;
+    const auto held = self.Hold();
+    self.Bend(cx, cy, cz, dx, dy, dz, r, hold);
+}
+// Warp <seed> <freq> <amp> <scale> <ts> <tc> -- Perlin's noise in each axis for the next CopyBent (Mesh.h).
+DEFINE_WORK_FUNC_TYPED(Mesh, Warp, (uint32_t, seed), (float, freq), (float, amp), (float, scale), (float, ts), (float, tc))
+{
+    (void)ctx;
+    const auto held = self.Hold();
+    self.Warp(seed, freq, amp, scale, ts, tc);
+}
+// Parts <n> <ends> -- this mesh is runs of n vertices, the first two of each its poles: a bent copy of it
+// bends each part along the curve through its two ends (`ends` of the way to the poles) and its middle (Mesh.h).
+DEFINE_WORK_FUNC_TYPED(Mesh, Parts, (uint32_t, n), (float, ends))
+{
+    (void)ctx;
+    const auto held = self.Hold();
+    self.Parts(n, ends);
+}
+// CopyBent <mesh> -- this mesh made a copy of that one, through the warp and the bends said since the last.
+DEFINE_WORK_FUNC_TYPED(Mesh, CopyBent, (ETCS::RID, src))
+{
+    (void)ctx;
+    ETCS::Entity* e = src ? ETCS::etcs_resolve_rid_anywhere(&ETCS::getLoader(), src) : nullptr;
+    Mesh* m = e && e->getSourceTag() == ETCS::Buffer("Mesh") ? static_cast<Mesh*>(e->getTrueType()) : nullptr;
+    if (!m || m == &self) { ETCS_LOG("Mesh::CopyBent", "RID:" << src << " is not another Mesh."); return; }
+    const auto held = self.Hold(), theirs = m->Hold();
+    self.CopyBent(*m);
+}
+
+DEFINE_WORK_FUNC(Mesh, Delete)
+{
+    (void)data; (void)ctx;
+    self.DeleteConcrete();
+}
+
+/*
+ * ── Throbber ───────────────────────────────────────────────────────────────
+ *
+ * Two lines gets you one: spawn it into a pane and Create it at a size. The
+ * rest are for a caller who wants a different rate, a different accent, or a
+ * different word -- each of them a value the type already holds, so none of
+ * them is a second fact that can disagree with the first.
+ *
+ * NO Start/Stop. SetHidden is the switch, for the reason the type's own header
+ * gives: a drawable already has exactly one answer to "is it showing", and a
+ * running flag beside it would be a second one to keep in step. A throbber
+ * hidden is a throbber not advancing, in one verb.
+ */
+DEFINE_WORK_FUNC_TYPED(Throbber, Create, (uint32_t, size_px))
+{
+    (void)ctx;
+    self.Create(size_px);
+    ETCS_LOG("Throbber::Create", "ring " << self.RingPx() << "px, " << self.Dots()
+             << " dots, " << self.Step() << " deg/frame on RID:" << self.getRID());
+}
+
+DEFINE_WORK_FUNC_TYPED(Throbber, SetSize, (uint32_t, size_px))
+{
+    (void)ctx;
+    self.SetSize(size_px);
+}
+
+/*
+ * SetStep <degrees per FRAME>, not per second: the throbber's speed is the frame
+ * edge's speed, on purpose (Throbber::DrawIntoConcrete). A caller wanting
+ * revolutions a second multiplies by the interval they set on RunFrames.
+ *
+ * Clamped by the setter; the log reports what it settled on rather than what was
+ * asked for, because a clamped value that echoes the request is a value you
+ * cannot debug.
+ */
+DEFINE_WORK_FUNC_TYPED(Throbber, SetStep, (float, degrees_per_frame))
+{
+    (void)ctx;
+    self.SetStep(degrees_per_frame);
+    ETCS_LOG("Throbber::SetStep", self.Step() << " deg/frame on RID:" << self.getRID());
+}
+
+DEFINE_WORK_FUNC_TYPED(Throbber, SetDots, (uint32_t, count))
+{
+    (void)ctx;
+    self.SetDots(count);
+    ETCS_LOG("Throbber::SetDots", self.Dots() << " on RID:" << self.getRID());
+}
+
+// SetColors <head r g b> <tail r g b> -- the two shades the sweep lerps
+// between. Six floats and not two named colours, because a colour is not an
+// entity here and inventing one for this would be the only place it existed.
+DEFINE_WORK_FUNC_TYPED(Throbber, SetColors,
+                       (float, ar), (float, ag), (float, ab),
+                       (float, br), (float, bg), (float, bb))
+{
+    (void)ctx;
+    self.SetColors(ar, ag, ab, br, bg, bb);
+}
+
+DEFINE_WORK_FUNC_TYPED(Throbber, SetTextColor,
+                       (float, r), (float, g), (float, b), (float, a))
+{
+    (void)ctx;
+    self.SetTextColor(r, g, b, a);
+}
+
+// SetText <rest of line> -- "ETCS" by default, and an empty argument puts it
+// back rather than leaving a throbber with no caption at all.
+DEFINE_WORK_FUNC(Throbber, SetText)
+{
+    (void)ctx;
+    self.SetText(data.restAsString());
+}
+
+DEFINE_WORK_FUNC_TYPED(Throbber, SetPosition, (int32_t, x), (int32_t, y))
 {
     (void)ctx;
     self.SetPosition(x, y);
 }
 
-// The family verbs, same pair as CompositeDrawable2D's and here for the same
-// reason -- a 3D view in a resizing panel is the first thing anyone puts in a
-// layout. ResizeTo keeps nothing: the next projection fills the frame anyway.
-DEFINE_WORK_FUNC_TYPED(Camera3D, MoveTo, (int32_t, x), (int32_t, y))
-{
-    (void)ctx;
-    self.MoveTo(Point2D{ x, y });
-}
-
-DEFINE_WORK_FUNC_TYPED(Camera3D, ResizeTo, (uint32_t, w), (uint32_t, h))
-{
-    (void)ctx;
-    if (!self.ResizeTo(WindowSize{ w, h }))
-        ETCS_LOG("Camera3D::ResizeTo", "refused " << w << "x" << h << ".");
-}
-
-DEFINE_WORK_FUNC_TYPED(Camera3D, SetOrder, (int32_t, z))
+DEFINE_WORK_FUNC_TYPED(Throbber, SetOrder, (int32_t, z))
 {
     (void)ctx;
     self.SetOrder(z);
+}
+
+DEFINE_WORK_FUNC_TYPED(Throbber, SetHidden, (int32_t, hidden))
+{
+    (void)ctx;
+    self.SetHidden(hidden != 0);
+}
+
+// Watch <@entity> <flag> -- shown exactly while that entity carries the
+// (lowercase) state tag; see Throbber::Watch. An empty flag unbinds.
+DEFINE_WORK_FUNC_TYPED(Throbber, Watch, (ETCS::RID, entity), (std::string, flag))
+{
+    (void)ctx;
+    if (!self.Watch(entity, flag))
+    {
+        ETCS_LOG("Throbber::Watch", "RID:" << entity << " is not there, or is not Observable -- nothing bound.");
+        return;
+    }
+    ETCS_LOG("Throbber::Watch", (flag.empty() ? "unbound" : "following '" + flag + "' on RID:" + std::to_string(entity))
+                                << " for RID:" << self.getRID());
+}
+
+// CenterOn <@node> -- keep the ring centred on that node as it moves and
+// resizes; see Throbber::CenterOn. 0 unbinds.
+DEFINE_WORK_FUNC_TYPED(Throbber, CenterOn, (ETCS::RID, node))
+{
+    (void)ctx;
+    self.CenterOn(node);
+}
+
+// SetPlate r g b a -- a square behind the ring; alpha 0 (the default) is none.
+DEFINE_WORK_FUNC_TYPED(Throbber, SetPlate, (float, r), (float, g), (float, b), (float, a))
+{
+    (void)ctx;
+    self.SetPlate(r, g, b, a);
+}
+
+DEFINE_WORK_FUNC(Throbber, Delete)
+{
+    (void)data; (void)ctx;
+    self.DeleteConcrete();
+}
+
+// ── Material: what a scene node looks to be made of ──────────────────────
+
+DEFINE_WORK_FUNC_TYPED(Material, Create, (float, r), (float, g), (float, b), (float, a)) { (void)ctx; self.Create(r, g, b, a); }
+DEFINE_WORK_FUNC_TYPED(Material, SetColor, (float, r), (float, g), (float, b), (float, a))
+{
+    (void)ctx;
+    self.SetColor(r, g, b, a);
+    Scene3D::LooksChanged(&self);
+}
+DEFINE_WORK_FUNC(Material, Delete) { (void)data; (void)ctx; self.DeleteConcrete(); }
+
+// ── Menu: a panel of controls, drawn (Menu.h says what a line is) ─────────
+
+DEFINE_WORK_FUNC_TYPED(Menu, Create, (uint32_t, w), (uint32_t, h)) { (void)ctx; self.Create(w, h); }
+DEFINE_WORK_FUNC(Menu, SetLine)
+{
+    (void)ctx;
+    uint32_t n = 0;
+    data >> n;
+    std::string rest = data.restAsString();
+    if (!rest.empty() && rest[0] == ' ') rest.erase(0, 1);
+    self.SetLine(n, rest);
+}
+DEFINE_WORK_FUNC_TYPED(Menu, SetLines, (uint32_t, count)) { (void)ctx; self.SetLines(count); }
+DEFINE_WORK_FUNC(Menu, Focus) { (void)ctx; std::string id; data >> id; self.Focus(id == "-" ? std::string() : id); }
+DEFINE_WORK_FUNC_TYPED(Menu, Hover, (int32_t, x), (int32_t, y)) { (void)ctx; self.Hover(x, y); }
+DEFINE_WORK_FUNC(Menu, Point)
+{
+    (void)ctx;
+    int32_t x = 0, y = 0;
+    data >> x >> y;
+    const std::string hit = self.Point(x, y);
+    data.reset();
+    data.writeString(hit.c_str());
+}
+DEFINE_WORK_FUNC_TYPED(Menu, SetPosition, (int32_t, x), (int32_t, y)) { (void)ctx; self.SetPosition(x, y); }
+DEFINE_WORK_FUNC_TYPED(Menu, MoveTo, (int32_t, x), (int32_t, y)) { (void)ctx; self.MoveTo(Point2D{ x, y }); }
+DEFINE_WORK_FUNC_TYPED(Menu, SetOrder, (int32_t, z)) { (void)ctx; self.SetOrder(z); }
+DEFINE_WORK_FUNC_TYPED(Menu, SetHidden, (int32_t, hidden)) { (void)ctx; self.SetHidden(hidden != 0); }
+DEFINE_WORK_FUNC(Menu, Delete) { (void)data; (void)ctx; self.DeleteConcrete(); }
+
+// ── Camera3D ─────────────────────────────────────────────────────────────
+
+// The extent its lens has until the first projection restates it.
+DEFINE_WORK_FUNC_TYPED(Camera3D, Create, (uint32_t, w), (uint32_t, h))
+{
+    (void)ctx;
+    self.Create(w, h);
 }
 
 DEFINE_WORK_FUNC_TYPED(Camera3D, SetBackground,
@@ -1241,7 +1545,7 @@ DEFINE_WORK_FUNC_TYPED(Camera3D, SetLens, (float, fov_degrees),
     self.SetLens(fov_degrees, near_plane, far_plane);
 }
 
-// Bind what this camera looks at. By RID, and resolved per render, so the
+// Bind what this camera looks at. By RID, and resolved per projection, so the
 // scene may be deleted, replaced, or live in another module entirely.
 DEFINE_WORK_FUNC_TYPED(Camera3D, SetScene, (ETCS::RID, scene))
 {
@@ -1253,12 +1557,12 @@ DEFINE_WORK_FUNC_TYPED(Camera3D, SetScene, (ETCS::RID, scene))
 }
 
 /*
- * Ask this camera to project through a device instead of into its own pixels.
+ * Ask this camera to project through a device instead of onto the host.
  *
  * RARELY NEEDED, because the default is yes: a camera uses a device as soon as
- * one is attached under it (RenderProvider/Contracts.h), so this exists to hold a camera
- * on the HOST deliberately -- comparing the two paths, or keeping one camera on
- * the CPU while another uses the GPU.
+ * one is attached under it (RenderProvider/Contracts.h), so this exists to hold
+ * a camera on the HOST deliberately -- comparing the two paths, or keeping one
+ * camera on the CPU while another uses the GPU.
  *
  * uint32_t, because the script grammar has no bool: 0 is off, anything else on.
  * Same convention Window.CaptureMouse already uses.
@@ -1269,17 +1573,9 @@ DEFINE_WORK_FUNC_TYPED(Camera3D, SetDeviceProjection, (uint32_t, on))
     self.RequestDeviceProjection(on != 0);
 }
 
-DEFINE_WORK_FUNC(Camera3D, Render)
-{
-    (void)data; (void)ctx;
-    if (!self.Render())
-        ETCS_LOG("Camera3D::Render", "no view produced -- no scene bound, a scene "
-                 "that no longer resolves, or a degenerate frustum.");
-}
-
-// Render if stale, then blit once. The same verb, with the same meaning, that
-// PolygonDrawable2D and CompositeDrawable2D answer -- which is what lets a
-// script put a camera anywhere either of those could go.
+// Project once onto a canvas, whatever it is: an image, a surface, a
+// compositor. A compositor that views this camera does it by itself
+// (CompositeDrawable2D.SetSubject).
 DEFINE_WORK_FUNC_TYPED(Camera3D, Draw, (ETCS::RID, target))
 {
     (void)ctx;
@@ -1290,38 +1586,12 @@ DEFINE_WORK_FUNC_TYPED(Camera3D, Draw, (ETCS::RID, target))
                  << " does not resolve as a Surface.");
         return;
     }
-    self.DrawInto(dst);
+    if (!self.Render(dst))
+        ETCS_LOG("Camera3D::Draw", "no view produced -- no scene bound, a scene "
+                 "that no longer resolves, or a degenerate frustum.");
+    // The spans are written without marking: the picture is whole now.
+    etcs_mark_observed(static_cast<ETCS::Entity*>(dst));
     ETCS_LOG("Camera3D::Draw", "renders so far: " << self.Renders());
-}
-
-DEFINE_WORK_FUNC_TYPED(Camera3D, Clear,
-                       (float, r), (float, g), (float, b), (float, a))
-{
-    (void)ctx;
-    self.Clear(r, g, b, a);
-}
-
-DEFINE_WORK_FUNC_TYPED(Camera3D, DrawRect,
-                       (int32_t, x), (int32_t, y), (uint32_t, w), (uint32_t, h),
-                       (float, r), (float, g), (float, b), (float, a))
-{
-    (void)ctx;
-    self.DrawRect(x, y, w, h, r, g, b, a);
-}
-
-DEFINE_WORK_FUNC_TYPED(Camera3D, Blit, (ETCS::RID, source),
-                       (int32_t, x), (int32_t, y), (uint32_t, w), (uint32_t, h),
-                       (float, opacity))
-{
-    (void)ctx;
-    Surface_* src = render_resolve<Surface_>(source);
-    if (!src)
-    {
-        ETCS_LOG("Camera3D::Blit", "source RID:" << source
-                 << " does not resolve as a Surface.");
-        return;
-    }
-    self.Blit(src, x, y, w, h, opacity);
 }
 
 DEFINE_WORK_FUNC(Camera3D, Delete)
@@ -1359,6 +1629,13 @@ DEFINE_WORK_FUNC_TYPED(TextLabel, SetPosition, (int32_t, x), (int32_t, y))
 {
     (void)ctx;
     self.SetPosition(x, y);
+}
+
+// MoveTo -- the family's verb, as the compositor has it: what a Layout asks.
+DEFINE_WORK_FUNC_TYPED(TextLabel, MoveTo, (int32_t, x), (int32_t, y))
+{
+    (void)ctx;
+    self.MoveTo(Point2D{ x, y });
 }
 
 DEFINE_WORK_FUNC_TYPED(TextLabel, SetOrder, (int32_t, z))

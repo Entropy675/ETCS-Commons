@@ -1,0 +1,164 @@
+#!/usr/bin/env etcs
+#IMPORT ACE_ROOT/modules
+
+# THE ACE MARK WITH ITS NAME UNDER IT, for any canvas.
+#
+#     run RenderProvider/scripts/logo.etcs target=<some Drawable>
+#
+# or, at the Root> prompt, the same line without `run`, with a name the running
+# script made (target=scene on the canvas page).
+#
+# One compositor, `ace_logo`, 320 by 352, at 0,0 of the target. A script that
+# wants to move or hide it makes it first (scene.spawn(RenderProvider::
+# CompositeDrawable2D ace_logo)), runs this, then says ace_logo.SetPosition(x, y)
+# or ace_logo.SetHidden(1). Its shapes are drawn into it once, so showing it
+# costs one blit a frame.
+#
+# The shapes are scripts/www/favicon/logo-mark-square.svg at five times its size:
+# a line of the drawing is a quadrilateral here, with whole-pixel corners.
+
+requires target [Drawable]
+
+target.ensure(RenderProvider::CompositeDrawable2D ace_logo)
+ace_logo.Create(320, 352)
+ace_logo.SetOrder(80)
+
+ace_logo.spawn(RenderProvider::PolygonDrawable2D mark1)
+mark1.Create()
+mark1.AddPoint(158, 43)
+mark1.AddPoint(158, 277)
+mark1.AddPoint(162, 277)
+mark1.AddPoint(162, 43)
+mark1.SetFill(0.141, 0.106, 0.369, 1.00)
+mark1.SetOrder(1)
+
+ace_logo.spawn(RenderProvider::PolygonDrawable2D mark2)
+mark2.Create()
+mark2.AddPoint(160, 48)
+mark2.AddPoint(160, 272)
+mark2.AddPoint(162, 272)
+mark2.AddPoint(162, 48)
+mark2.SetFill(0.212, 0.267, 0.604, 1.00)
+mark2.SetOrder(2)
+
+ace_logo.spawn(RenderProvider::PolygonDrawable2D mark3)
+mark3.Create()
+mark3.AddPoint(166, 67)
+mark3.AddPoint(166, 253)
+mark3.AddPoint(168, 253)
+mark3.AddPoint(168, 67)
+mark3.SetFill(0.141, 0.106, 0.369, 0.18)
+mark3.SetOrder(3)
+
+ace_logo.spawn(RenderProvider::PolygonDrawable2D mark4)
+mark4.Create()
+mark4.AddPoint(148, 253)
+mark4.AddPoint(122, 158)
+mark4.AddPoint(119, 159)
+mark4.AddPoint(145, 255)
+mark4.SetFill(0.141, 0.106, 0.369, 1.00)
+mark4.SetOrder(4)
+
+ace_logo.spawn(RenderProvider::PolygonDrawable2D mark5)
+mark5.Create()
+mark5.AddPoint(122, 162)
+mark5.AddPoint(161, 19)
+mark5.AddPoint(158, 18)
+mark5.AddPoint(119, 161)
+mark5.SetFill(0.141, 0.106, 0.369, 1.00)
+mark5.SetOrder(5)
+
+ace_logo.spawn(RenderProvider::PolygonDrawable2D mark6)
+mark6.Create()
+mark6.AddPoint(148, 252)
+mark6.AddPoint(123, 160)
+mark6.AddPoint(121, 160)
+mark6.AddPoint(146, 252)
+mark6.SetFill(0.212, 0.267, 0.604, 1.00)
+mark6.SetOrder(6)
+
+ace_logo.spawn(RenderProvider::PolygonDrawable2D mark7)
+mark7.Create()
+mark7.AddPoint(123, 160)
+mark7.AddPoint(161, 21)
+mark7.AddPoint(159, 20)
+mark7.AddPoint(121, 160)
+mark7.SetFill(0.212, 0.267, 0.604, 1.00)
+mark7.SetOrder(7)
+
+ace_logo.spawn(RenderProvider::PolygonDrawable2D mark8)
+mark8.Create()
+mark8.AddPoint(160, 16)
+mark8.AddPoint(164, 34)
+mark8.AddPoint(148, 30)
+mark8.SetFill(0.141, 0.106, 0.369, 1.00)
+mark8.SetOrder(8)
+
+ace_logo.spawn(RenderProvider::PolygonDrawable2D mark9)
+mark9.Create()
+mark9.AddPoint(158, 16)
+mark9.AddPoint(162, 35)
+mark9.AddPoint(164, 34)
+mark9.AddPoint(160, 16)
+mark9.SetFill(0.212, 0.267, 0.604, 1.00)
+mark9.SetOrder(9)
+
+ace_logo.spawn(RenderProvider::PolygonDrawable2D mark10)
+mark10.Create()
+mark10.AddPoint(172, 67)
+mark10.AddPoint(198, 162)
+mark10.AddPoint(201, 161)
+mark10.AddPoint(175, 65)
+mark10.SetFill(0.141, 0.106, 0.369, 1.00)
+mark10.SetOrder(10)
+
+ace_logo.spawn(RenderProvider::PolygonDrawable2D mark11)
+mark11.Create()
+mark11.AddPoint(198, 158)
+mark11.AddPoint(159, 301)
+mark11.AddPoint(162, 302)
+mark11.AddPoint(201, 159)
+mark11.SetFill(0.141, 0.106, 0.369, 1.00)
+mark11.SetOrder(11)
+
+ace_logo.spawn(RenderProvider::PolygonDrawable2D mark12)
+mark12.Create()
+mark12.AddPoint(174, 68)
+mark12.AddPoint(199, 160)
+mark12.AddPoint(201, 160)
+mark12.AddPoint(176, 67)
+mark12.SetFill(0.212, 0.267, 0.604, 1.00)
+mark12.SetOrder(12)
+
+ace_logo.spawn(RenderProvider::PolygonDrawable2D mark13)
+mark13.Create()
+mark13.AddPoint(199, 160)
+mark13.AddPoint(161, 300)
+mark13.AddPoint(163, 300)
+mark13.AddPoint(201, 160)
+mark13.SetFill(0.212, 0.267, 0.604, 1.00)
+mark13.SetOrder(13)
+
+ace_logo.spawn(RenderProvider::PolygonDrawable2D mark14)
+mark14.Create()
+mark14.AddPoint(160, 304)
+mark14.AddPoint(156, 286)
+mark14.AddPoint(172, 290)
+mark14.SetFill(0.141, 0.106, 0.369, 1.00)
+mark14.SetOrder(14)
+
+ace_logo.spawn(RenderProvider::PolygonDrawable2D mark15)
+mark15.Create()
+mark15.AddPoint(171, 289)
+mark15.AddPoint(159, 303)
+mark15.AddPoint(160, 304)
+mark15.AddPoint(172, 290)
+mark15.SetFill(0.212, 0.267, 0.604, 1.00)
+mark15.SetOrder(15)
+
+ace_logo.spawn(RenderProvider::TextLabel ace_name)
+ace_name.Create(32)
+ace_name.SetText(ACE)
+ace_name.SetColor(1.0, 1.0, 1.0, 1.0)
+ace_name.SetPosition(126, 317)
+ace_name.SetOrder(100)

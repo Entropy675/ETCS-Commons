@@ -42,7 +42,7 @@ DEFINE_WORK_FUNC_TYPED(Layout, Create, (uint32_t, w), (uint32_t, h))
 /*
  * AddBox <node> <parent> <w_kind> <w_value> <h_kind> <h_value>
  *
- * kinds: 0 fit, 1 grow, 2 fixed, 3 percent. Numbers rather than four verbs
+ * kinds: 0 fit (with nothing in it, the node's own size), 1 grow, 2 fixed, 3 percent. Numbers rather than four verbs
  * that differ in one word, and a script says which it means in a comment
  * beside the call -- see scripts/paint_editor.etcs for the shape of that.
  *
@@ -78,12 +78,35 @@ DEFINE_WORK_FUNC_TYPED(Layout, SetGap, (ETCS::RID, node), (float, px))
     self.SetGap(node, px);
 }
 
+/*
+ * Anchor <node> <at> <by> <dx> <dy> -- the box takes no room in its parent and
+ * sits with its own point <by> on its parent's point <at>, moved by (dx, dy).
+ * The points: 0 left top, 1 left middle, 2 left bottom, 3 middle top, 4 the
+ * middle, 5 middle bottom, 6 right top, 7 right middle, 8 right bottom. An <at>
+ * under 0 puts it back in the flow. After its AddBox.
+ */
+DEFINE_WORK_FUNC_TYPED(Layout, Anchor, (ETCS::RID, node), (int32_t, at), (int32_t, by), (float, dx), (float, dy))
+{
+    (void)ctx;
+    self.Anchor(node, at, by, dx, dy);
+}
+
 // Solve once, now -- for the first pass, and for a script that has just
-// changed the declaration. FollowResize does this on every size change.
+// changed the declaration, or hidden or shown a node of it. FollowResize does
+// this on every size change.
 DEFINE_WORK_FUNC(Layout, Solve)
 {
     (void)ctx; (void)data;
     self.Solve();
+}
+
+// ResizeTo <w> <h> -- the root is this size from now on: solve for it. For
+// whoever hears of the size itself; FollowResize is for a layout that asks.
+DEFINE_WORK_FUNC_TYPED(Layout, ResizeTo, (uint32_t, w), (uint32_t, h))
+{
+    (void)ctx;
+    if (!self.ResizeTo(LayoutSize{ w, h }))
+        ETCS_LOG("Layout::ResizeTo", "not solved: a dimension is zero, or there is no box.");
 }
 
 /*

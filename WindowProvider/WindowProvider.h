@@ -79,12 +79,9 @@ DEFINE_WORK_FUNC(Window, CenterOnMonitor)
 
 DEFINE_WORK_FUNC_TYPED(Window, Create, (uint32_t, x), (uint32_t, y), (std::string, word))
 {
-    (void)ctx;
     if (!x || !y) return;
     ETCS_LOG("Create", "Window.Create got size: (" << x << "," << y << ") " << word);
-    self.CreateWindow(word.c_str(), x, y);
-
-    if (!self.IsActive())
+    if (!self.CreateWindow(ctx, word.c_str(), x, y))
     {
         ETCS_LOG("Create", "Window creation failed.");
         ctx.raiseClosureInterrupt();
@@ -96,9 +93,7 @@ DEFINE_WORK_FUNC_TYPED(Window, Run, (uint32_t, x), (uint32_t, y), (std::string, 
     if (!x || !y) { ETCS_LOG("Run", "Invalid window size."); return; }
 
     ETCS_LOG("Run", "Creating window: " << title << " (" << x << "x" << y << ")");
-    self.CreateWindow(title.c_str(), x, y);
-
-    if (!self.IsActive())
+    if (!self.CreateWindow(ctx, title.c_str(), x, y))
     {
         ETCS_LOG("Run", "Window creation failed.");
         ctx.raiseClosureInterrupt();
@@ -107,18 +102,34 @@ DEFINE_WORK_FUNC_TYPED(Window, Run, (uint32_t, x), (uint32_t, y), (std::string, 
 
     ETCS_LOG("Run", "Window active, blocking execution thread."); 
 
-    // Block the script execution thread while the detached stream edge (ProduceEvents)
-    // handles the OS message pump and input events.
+    /*
+     * THE WINDOW'S EVENT PUMP, for as long as the window is up: input, a resize
+     * and the cross all arrive here, and nowhere else. It is the thread that made
+     * the window that has to stand here, since a platform hands a window's events
+     * to its maker and to nobody else (Win32 calls a window hung whose maker
+     * doesn't ask, macOS wants the first thread). A script gets that by detaching
+     * the one with its Run first: the thread that reaches a detach goes on with
+     * the detached script.
+     *
+     * NOTHING HERE WAITS ON A CONSUMER. What a poll brings goes into the rings
+     * (OS/WindowTypes.h), and the two input edges sleep until it does.
+     */
     while (self.IsActive())
     {
         if (ctx.isInterrupted() || ctx.isTerminated()) break;
-        // Cooperative for the same reason the producers' waits are: Run holds the
-        // script thread for the window's whole life, and in the browser that is
-        // the page's thread -- where there is NO way to hold it and still receive
-        // the events that would end the loop. So Run is not usable from a browser
-        // script; boot.etcs spawns and Creates instead, and leaves the navigator
-        // on the main thread. Said out loud once rather than spun on.
-        if (!etcs_cooperative_pause_ms(16))   // ~60fps idle
+
+        self.PollEvents();
+        if (self.ShouldClose())
+        {
+            window_closed(self, ctx, "Run: window close requested");
+            break;
+        }
+        // In the browser this can be the page's thread, where there is NO way to
+        // hold it and still receive the events that would end the loop. So Run is
+        // not usable from a browser script; boot.etcs spawns and Creates instead,
+        // and leaves the navigator on the main thread. Said out loud once rather
+        // than spun on.
+        if (!etcs_cooperative_pause_ms(1))
         {
             ETCS_LOG("Run", "cannot idle on the browser's main thread -- Run holds "
                      "the thread that delivers window events. Returning; drive the "
@@ -132,32 +143,36 @@ DEFINE_WORK_FUNC_TYPED(Window, Run, (uint32_t, x), (uint32_t, y), (std::string, 
 }
 
 /*
- * THIS BODY IS THE WINDOW'S ONLY EVENT PUMP. Window.Run does not poll -- it
- * sleeps on IsActive -- so if this loop stops going round the window stops
- * being serviced entirely: no input, no resize, no close, and on X11 no
- * presentation either, because a client that does not drain its connection
- * stalls its own swapchain.
+ * Until something crosses: what was pressed, a window that opened or closed, a
+ * raise, a stream that ended. False on the browser's own thread, which can't wait.
  *
- * SO NOTHING BETWEEN TWO POLLS MAY WAIT ON A CONSUMER. writeRaw blocks when the
- * reader is behind, so an unbounded drain lets a fast producer keep this loop
- * from ever reaching the next poll. The drain is bounded to what was in the
- * ring at the top of the pass.
- *
+ * `seen` is read before the look it stands for, so what lands in between is not
+ * slept through. In the browser the pause stands in for it, because the page has
+ * no Run and the key edge is what goes round there.
+ */
+static bool until_crossing([[maybe_unused]] uint32_t seen)
+{
+#if defined(__EMSCRIPTEN__)
+    return etcs_cooperative_pause_ms(1);
+#else
+    ETCS::WaitCrossing(seen);
+    return true;
+#endif
+}
+
+/*
  * KEYS ONLY. Pointer traffic has its own ring and its own edge
  * (ProducePointer), so a keystroke never waits behind a burst of positions.
  */
-DEFINE_STREAM_FUNC_PRODUCE(Window, ProduceEvents)
+DEFINE_STREAM_FUNC_PRODUCE(Window, ProduceEvents, InputEvent)
 {
     (void)data;
 
-    // A cooperative pause, not a yield: under emscripten IsActive() can only
-    // become true from a DOM callback, and a yield loop never returns to the
-    // event loop that would deliver it -- so the spin could never end. See
-    // etcs_cooperative_pause_ms (core/ETCS_API.h).
+    uint32_t seen = ETCS::Crossings().load(std::memory_order_acquire);
     while (!self.IsActive())
     {
         if (ctx.isInterrupted() || ctx.isTerminated() || !stream.isOpen()) return;
-        if (!etcs_cooperative_pause_ms(1))
+        if (!until_crossing(seen))
         {
             // Only reachable if this producer was NOT detached: IsActive() flips
             // from a DOM callback, so waiting for it on the thread that delivers
@@ -168,6 +183,7 @@ DEFINE_STREAM_FUNC_PRODUCE(Window, ProduceEvents)
                      "event loop. Not establishing the edge.");
             return;
         }
+        seen = ETCS::Crossings().load(std::memory_order_acquire);
     }
 
     uint8_t id = self.RegisterKeyObserver();
@@ -181,12 +197,16 @@ DEFINE_STREAM_FUNC_PRODUCE(Window, ProduceEvents)
     {
         if (ctx.isInterrupted() || ctx.isTerminated()) break;
 
+#if defined(__EMSCRIPTEN__)
+        // The page delivers its events by itself, and has no Run: what follows a
+        // poll (GLFWWindow::afterPoll) and the close are looked at here.
         self.PollEvents();
         if (self.ShouldClose())
         {
             window_closed(self, ctx, "ProduceEvents: window close requested");
             break;
         }
+#endif
 
         bool emitted = false;
         uint32_t budget = 128;
@@ -198,13 +218,11 @@ DEFINE_STREAM_FUNC_PRODUCE(Window, ProduceEvents)
 
         if (id == INPUT_INVALID_OBSERVER) id = self.RegisterKeyObserver();
 
-        // Sleep, not yield: input is applied once per frame and cannot tell 1ms
-        // from 0, while a yield loop holds a pool worker at 100% for the
-        // window's whole life -- taken straight out of the frame edge.
-        // A failed emit is retried after a pause; on the browser's main thread
-        // there is none to take, and spinning would starve the very loop that
-        // drains the consumer -- so the producer ends instead of burning it.
-        if (!emitted && !etcs_cooperative_pause_ms(1)) return;
+        // On the browser's main thread there is no wait to take, and spinning
+        // would starve the very loop that drains the consumer -- so the producer
+        // ends instead of burning it.
+        if (!emitted && !until_crossing(seen)) return;
+        seen = ETCS::Crossings().load(std::memory_order_acquire);
     }
 
     if (stream.isOpen()) stream.closeWrite();
@@ -212,9 +230,9 @@ DEFINE_STREAM_FUNC_PRODUCE(Window, ProduceEvents)
 }
 
 /*
- * The pointer's own edge. Positions only, and it does NOT pump -- ProduceEvents
- * owns the poll loop, because two threads calling into the platform's event
- * queue is undefined on every backend worth supporting.
+ * The pointer's own edge. Positions only, and it does NOT pump -- Run owns the
+ * poll loop (ProduceEvents in the browser), because two threads calling into the
+ * platform's event queue is undefined on every backend worth supporting.
  *
  * A consumer that wants both channels binds both. That is the cost of not
  * making a keystroke queue behind a thousand positions, and it is the right
@@ -222,18 +240,15 @@ DEFINE_STREAM_FUNC_PRODUCE(Window, ProduceEvents)
  * "at the current position", and an absolute position answers that from the
  * last sample without any ordering guarantee at all.
  */
-DEFINE_STREAM_FUNC_PRODUCE(Window, ProducePointer)
+DEFINE_STREAM_FUNC_PRODUCE(Window, ProducePointer, InputEvent)
 {
     (void)data;
 
-    // A cooperative pause, not a yield: under emscripten IsActive() can only
-    // become true from a DOM callback, and a yield loop never returns to the
-    // event loop that would deliver it -- so the spin could never end. See
-    // etcs_cooperative_pause_ms (core/ETCS_API.h).
+    uint32_t seen = ETCS::Crossings().load(std::memory_order_acquire);
     while (!self.IsActive())
     {
         if (ctx.isInterrupted() || ctx.isTerminated() || !stream.isOpen()) return;
-        if (!etcs_cooperative_pause_ms(1))
+        if (!until_crossing(seen))
         {
             // Only reachable if this producer was NOT detached: IsActive() flips
             // from a DOM callback, so waiting for it on the thread that delivers
@@ -244,6 +259,7 @@ DEFINE_STREAM_FUNC_PRODUCE(Window, ProducePointer)
                      "event loop. Not establishing the edge.");
             return;
         }
+        seen = ETCS::Crossings().load(std::memory_order_acquire);
     }
 
     uint8_t id = self.RegisterPointerObserver();
@@ -266,10 +282,9 @@ DEFINE_STREAM_FUNC_PRODUCE(Window, ProducePointer)
         }
 
         if (id == INPUT_INVALID_OBSERVER) id = self.RegisterPointerObserver();
-        // A failed emit is retried after a pause; on the browser's main thread
-        // there is none to take, and spinning would starve the very loop that
-        // drains the consumer -- so the producer ends instead of burning it.
-        if (!emitted && !etcs_cooperative_pause_ms(1)) return;
+        // See ProduceEvents.
+        if (!emitted && !until_crossing(seen)) return;
+        seen = ETCS::Crossings().load(std::memory_order_acquire);
     }
 
     if (stream.isOpen()) stream.closeWrite();
@@ -279,7 +294,7 @@ DEFINE_STREAM_FUNC_PRODUCE(Window, ProducePointer)
 // Demo consumers. Keys are printed per event because a keyboard is slow enough
 // to read; positions are counted and sampled because a pointer is not, and
 // per-event formatted I/O on that channel makes the reader the bottleneck.
-DEFINE_STREAM_FUNC_CONSUME(Window, ConsumeEvents)
+DEFINE_STREAM_FUNC_CONSUME(Window, ConsumeEvents, InputEvent)
 {
     (void)data; (void)self;
 
@@ -301,7 +316,7 @@ DEFINE_STREAM_FUNC_CONSUME(Window, ConsumeEvents)
     ETCS_LOG("ConsumeEvents", "key edge closed.");
 }
 
-DEFINE_STREAM_FUNC_CONSUME(Window, ConsumePointer)
+DEFINE_STREAM_FUNC_CONSUME(Window, ConsumePointer, InputEvent)
 {
     (void)data; (void)self;
 

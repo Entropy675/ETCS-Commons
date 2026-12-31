@@ -4,7 +4,10 @@
 #include "../../../core_defs.h"
 #include "../../../ontology.h"
 #include "Contracts.h"
+#include "SceneTaker.h"
 
+#include <algorithm>
+#include <cmath>
 #include <cstdint>
 #include <string>
 #include <vector>
@@ -14,10 +17,10 @@
 //
 // TWO FAMILIES, AND THE PAIRING IS THE POINT. Glyphs answers "what would this
 // run occupy" and "put this run there"; Drawable2D answers "I am a node in a
-// tree with a position". A label is both, so a caption over a camera view is a
-// CHILD of the camera and needs no drawing code anywhere -- the same
-// composition a polygon or a nested compositor already gets. Nothing about the
-// camera knows text exists.
+// tree with a position". A label is both, so a caption over a camera's picture
+// is a CHILD of the camera's canvas and needs no drawing code anywhere -- the
+// same composition a polygon or a nested compositor already gets. Nothing about
+// the camera knows text exists.
 //
 // A BUILT-IN 5x8 FONT, and deliberately not a font file. A font file means a
 // path, a loader, a failure mode on a machine that does not have it, and a
@@ -33,7 +36,7 @@
 // blurry is worse than blocky at these sizes.
 //
 // IT DRAWS THROUGH Surface_::DrawRect, one rect per run of lit pixels in a
-// column, never by touching bytes. So it works into a compositor, a camera, an
+// column, never by touching bytes. So it works into a compositor, an
 // offscreen layer, or straight onto the device surface, with no knowledge of
 // which -- and a backend that has no CPU pixels at all still gets its text.
 // ---------------------------------------------------------------------------
@@ -59,7 +62,7 @@ public:
     bool Create(uint32_t size_px)
     {
         SetSize(size_px);
-        this->addTag("active");
+        this->Establish();
         return true;
     }
 
@@ -76,18 +79,25 @@ public:
     static uint32_t ScaleOf(uint32_t size_px)
     { const uint32_t s = size_px / CELL_H; return s ? s : 1; }
 
-    static TextExtent ExtentOf(const char* text, uint32_t size_px)
-    { return extentAt(text, ScaleOf(size_px)); }
+    // `zoom` times as large as at size_px, and so as wide as everything else that
+    // is seen at that zoom.
+    static TextExtent ExtentOf(const char* text, uint32_t size_px, float zoom)
+    {
+        const TextExtent e = extentAt(text, ScaleOf(size_px));
+        const auto up = [zoom](uint32_t n) { return static_cast<uint32_t>(std::ceil(n * zoom)); };
+        return zoom == 1.0f ? e : TextExtent{ up(e.width) + 1, up(e.height) + 1, up(e.baseline) };
+    }
 
     static void DrawRun(Pixels_& dst, const RasterBox& in, const char* text, int32_t x, int32_t y,
-                        uint32_t size_px, float r, float g, float b, float a)
-    { drawRunPixels(&dst, in, text, x, y, ScaleOf(size_px), r, g, b, a); }
+                        uint32_t size_px, float zoom, float r, float g, float b, float a)
+    { drawRunPixels(&dst, in, text, x, y, ScaleOf(size_px) * zoom, r, g, b, a); }
 
     void SetText(const std::string& text) { m_text = text; markDirtyPath(); }
     const std::string& Text() const       { return m_text; }
 
     void SetPosition(int32_t x, int32_t y)
     { m_x = x; m_y = y; markDirtyPath(); MarkObservedBelow(); }
+    bool MoveTo(Point2D p) override { SetPosition(p.x, p.y); return true; }
     void SetOrder(int32_t z)               { m_order = z; Reorder(); markDirtyPath(); }
     void SetColor(float r, float g, float b, float a)
     {
@@ -106,7 +116,8 @@ public:
     void SetPadding(uint32_t px) { m_pad = px; markDirtyPath(); }
 
     /*
- * Report a surface's frame rate instead of a fixed string.
+ * Report what a surface's frames take instead of a fixed string: the markers
+ * in the text (liveText, below) become its numbers.
  *
  * THE ONE DYNAMIC BINDING, and it is here rather than in a script because of
  * WHEN the number is true. A frame counter is text whose content is a
@@ -232,7 +243,7 @@ public:
      * there are no bytes to write.
      */
         etcs_observed_batch run(static_cast<ETCS::Entity*>(dst));
-        Pixels_* dpx = render_as<Pixels_>(dst);
+        Pixels_* dpx = render_host_pixels(dst);
 
         if (m_bg[3] > 0.0f)
         {
@@ -278,12 +289,19 @@ private:
     }
 
     /*
- * What this label actually shows: its own text, or the bound surface's
- * current rate substituted for a "%f" marker in it.
+ * What this label actually shows: its own text, with the bound surface's
+ * numbers for the markers in it. Each is over its last 120 frames
+ * (FrameTimes.h).
  *
- * The marker rather than replacing the whole string, so a caption keeps its
+ *   %f   frames a second
+ *   %d   gpu or cpu: what drew this frame's 3D scene
+ *   %w   work, the mean: milliseconds spent making a frame
+ *   %W   work, the worst of them
+ *   %g   the longest gap between two frames, in milliseconds
+ *
+ * A marker rather than replacing the whole string, so a caption keeps its
  * label -- "FPS %f" reads as "FPS 53.0" and the script still owns the wording.
- * Resolved by TAG, not by casting a family pointer: Fps is a property of this
+ * Resolved by TAG, not by casting a family pointer: they are a property of this
  * module's own surface and not of the Surface family, and reading another
  * module's fields off a family pointer is the mistake the interface-pointer
  * discipline exists to prevent.
@@ -291,24 +309,31 @@ private:
     std::string liveText() const
     {
         if (m_fps_src == 0) return m_text;
-        const std::string marker = "%f";
-        const size_t at = m_text.find(marker);
-        if (at == std::string::npos) return m_text;
+        if (m_text.find('%') == std::string::npos) return m_text;
 
         Surface_* s = render_resolve<Surface_>(m_fps_src);
         if (!s || s->getSourceTag() != ETCS::Buffer("Surface")) return m_text;
+        const FrameTimes& frames = static_cast<Surface*>(s->getTrueType())->Frames();
 
-        const float fps = static_cast<Surface*>(s->getTrueType())->Fps();
-        // One decimal, formatted by hand: this runs every frame and a
-        // stringstream here would allocate three times per draw for a number
-        // with four significant figures in it.
-        const int whole = static_cast<int>(fps);
-        const int tenth = static_cast<int>((fps - static_cast<float>(whole)) * 10.0f + 0.5f);
-        std::string out = m_text.substr(0, at);
-        out += std::to_string(whole);
-        out += '.';
-        out += static_cast<char>('0' + (tenth > 9 ? 9 : (tenth < 0 ? 0 : tenth)));
-        out += m_text.substr(at + marker.size());
+        std::string out;
+        for (size_t i = 0; i < m_text.size(); ++i)
+        {
+            uint32_t tenths = 0;
+            switch (m_text[i] == '%' && i + 1 < m_text.size() ? m_text[i + 1] : '\0')
+            {
+                case 'f': tenths = frames.Fps();       break;
+                case 'w': tenths = frames.Work();      break;
+                case 'W': tenths = frames.WorstWork(); break;
+                case 'g': tenths = frames.WorstGap();  break;
+                case 'd': out += frames.OnGpu() ? "gpu" : "cpu"; ++i; continue;
+                default:  out += m_text[i];            continue;
+            }
+            // By hand: this runs every frame, and a stringstream allocates.
+            out += std::to_string(tenths / 10);
+            out += '.';
+            out += static_cast<char>('0' + tenths % 10);
+            ++i;
+        }
         return out;
     }
 
@@ -335,13 +360,16 @@ private:
  * duplicated ten-line loop that says plainly there are two backends.
  */
     static void drawRunPixels(Pixels_* dst, const RasterBox& in, const char* text,
-                       int32_t x, int32_t y, uint32_t scale, float r, float g, float b, float a)
+                       int32_t x, int32_t y, float cell, float r, float g, float b, float a)
     {
         if (!dst || !text) return;
-        const int32_t s = static_cast<int32_t>(scale);
-        int32_t pen = x;
+        // Where a column or a row of the face begins. Each ends where the next one
+        // begins, so a run at a cell that is not whole has no seams.
+        const auto edge = [cell](uint32_t n) { return static_cast<int32_t>(std::lround(n * cell)); };
+        const auto span = [&edge](uint32_t n, uint32_t many) { return static_cast<uint32_t>(std::max(1, edge(n + many) - edge(n))); };
+        uint32_t pen = 0;
 
-        for (const char* p = text; *p; ++p, pen += static_cast<int32_t>(ADVANCE) * s)
+        for (const char* p = text; *p; ++p, pen += ADVANCE)
         {
             const uint8_t* col = glyph(*p);
             if (!col) continue;
@@ -354,11 +382,7 @@ private:
                     if (!(bits & (1u << row))) { ++row; continue; }
                     uint32_t run = 0;
                     while (row + run < CELL_H && (bits & (1u << (row + run)))) ++run;
-                    render_fill_in(*dst, in, pen + static_cast<int32_t>(c) * s,
-                                   y + static_cast<int32_t>(row) * s,
-                                   static_cast<uint32_t>(s),
-                                   static_cast<uint32_t>(run) * scale,
-                                   r, g, b, a);
+                    render_fill_in(*dst, in, x + edge(pen + c), y + edge(row), span(pen + c, 1), span(row, run), r, g, b, a);
                     row += run;
                 }
             }
@@ -397,7 +421,7 @@ private:
     }
 
     // Where this node's PARENT sits, stopping at the first ancestor that is a
-    // raster. Identical to PolygonDrawable2D's and Camera3D's -- the four
+    // raster. Identical to PolygonDrawable2D's -- the
     // 2D leaves are interchangeable as children, so they must agree on what a
     // position means.
     Point2D parentAbsoluteOrigin()

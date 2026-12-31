@@ -59,6 +59,15 @@ public:
         ci.ppEnabledExtensionNames = extensions.data();
         // No validation layers in V1 -- deliberately deferred, not an oversight.
 
+#if defined(_WIN32)
+        // A Windows with no graphics driver has no Vulkan library at all, and the
+        // module links it delayed: asked for here, where "no" is an answer.
+        if (!LoadLibraryA("vulkan-1.dll"))
+        {
+            ETCS_LOG("VulkanInstance", "no Vulkan on this machine.");
+            return false;
+        }
+#endif
         if (vkCreateInstance(&ci, nullptr, &m_instance) != VK_SUCCESS)
         {
             ETCS_LOG("VulkanInstance", "vkCreateInstance failed.");
@@ -124,9 +133,23 @@ private:
     uint32_t         m_queueFamily    = 0;
     VkCommandPool    m_commandPool    = VK_NULL_HANDLE;
 
-    // First physical device exposing a queue family with both GRAPHICS and
-    // (platform-conditionally checked) presentation support -- V1 doesn't
-    // score/prefer discrete over integrated, it just needs one that works.
+    // What kind of card it is, the best highest: one of its own, one in the
+    // processor, a virtual machine's, anything else, and last a driver that is
+    // the processor itself (llvmpipe, SwiftShader).
+    static int rank(VkPhysicalDeviceType kind)
+    {
+        switch (kind)
+        {
+            case VK_PHYSICAL_DEVICE_TYPE_DISCRETE_GPU:   return 4;
+            case VK_PHYSICAL_DEVICE_TYPE_INTEGRATED_GPU: return 3;
+            case VK_PHYSICAL_DEVICE_TYPE_VIRTUAL_GPU:    return 2;
+            case VK_PHYSICAL_DEVICE_TYPE_CPU:            return 0;
+            default:                                     return 1;
+        }
+    }
+
+    // The best kind that has a GRAPHICS queue family; of two alike, the first
+    // listed. Whether that family can present to a window isn't asked here.
     bool pickPhysicalDevice()
     {
         uint32_t count = 0;
@@ -139,8 +162,15 @@ private:
         std::vector<VkPhysicalDevice> devices(count);
         vkEnumeratePhysicalDevices(m_instance, &count, devices.data());
 
+        int best = -1;
         for (VkPhysicalDevice dev : devices)
         {
+            VkPhysicalDeviceProperties about{};
+            vkGetPhysicalDeviceProperties(dev, &about);
+            const int kind = rank(about.deviceType);
+            ETCS_LOG("VulkanInstance", "found " << about.deviceName << " (rank " << kind << ").");
+            if (kind <= best) continue;
+
             uint32_t qcount = 0;
             vkGetPhysicalDeviceQueueFamilyProperties(dev, &qcount, nullptr);
             std::vector<VkQueueFamilyProperties> props(qcount);
@@ -150,12 +180,14 @@ private:
             {
                 if (props[i].queueFlags & VK_QUEUE_GRAPHICS_BIT)
                 {
+                    best             = kind;
                     m_physicalDevice = dev;
                     m_queueFamily    = i;
-                    return true;
+                    break;
                 }
             }
         }
+        if (best >= 0) return true;
 
         ETCS_LOG("VulkanInstance", "No physical device with a graphics queue family found.");
         return false;

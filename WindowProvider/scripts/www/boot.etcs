@@ -1,9 +1,10 @@
 #!/usr/bin/env etcs
 
-# THE BROWSER'S BOOT SCRIPT: a window on the page's canvas, with its input pump
-# already running by the time anyone can type.
+# A START SCRIPT FOR THE PAGE: a window on the page's canvas, with its input pump
+# already running by the time anyone can type. index.html names boot_paint.etcs;
+# data-run="boot.etcs" there starts this one.
 #
-# Handed to the runtime as argv[1] by index.html, so it runs BEFORE the
+# Handed to the runtime as argv[1], so it runs BEFORE the
 # navigator opens -- script mode and REPL mode are not alternatives in this
 # binary, the script runs and then main falls through to the terminal
 # (drive_main_loop_then_exit, core/CommandExecutor.h). That is the whole reason
@@ -12,8 +13,8 @@
 #
 # NO `#IMPORT ACE_ROOT/modules`, and that is the one line every other script
 # has. In the browser the providers are already bound before main() runs
-# (ETCS::preload_web_modules, loaders/etcs.cc) from the .wasm files the page
-# staged into MEMFS -- so there is no directory to import from and nothing left
+# (ETCS::preload_web_modules, loaders/etcs.cc) from the .wasm files that
+# loaders/WebStart.h fetched for them -- so there is no directory to import from and nothing left
 # for an import to do. The names below resolve out of the catalog those loads
 # already filled.
 

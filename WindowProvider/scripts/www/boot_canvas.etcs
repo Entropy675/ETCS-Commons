@@ -3,7 +3,7 @@
 # AN EMPTY CANVAS, AND THE NAMES TO FILL IT FROM THE SHELL.
 #
 # The counterpart to boot_paint.etcs: that one brings up a whole paint session,
-# this one brings up only the substrate -- a device, a window, a surface, a 2D
+# this one (data-run="boot_canvas.etcs" in index.html) brings up only the substrate -- a device, a window, a surface, a 2D
 # anchor and a frame pump -- and then stops. Everything after that is a script
 # run from the navigator, against the names this one leaves behind:
 #
@@ -12,7 +12,7 @@
 #     run RenderProvider/scripts/scene_reset.etcs  view=view backdrop=<View>
 #
 # which is the same way the OS side drives these scripts, and the reason they
-# are mounted rather than copied (serve_web.etcs): one scene script, read from
+# are mounted rather than copied (window_mounts.etcs): one scene script, read from
 # where RenderProvider keeps it, run on either substrate.
 #
 # No input edges here. Nothing on an empty canvas is waiting to be clicked, and

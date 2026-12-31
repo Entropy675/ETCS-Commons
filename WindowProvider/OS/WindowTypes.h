@@ -144,7 +144,7 @@ struct InputState
  * Head and tails count EVENTS, not slots, so `head - tail` is the true backlog
  * at any distance and empty / readable / lapped cannot be confused. The writer
  * never waits on a reader: one that falls a ring behind finds out on its own
- * read and registers again.
+ * read and registers again. An event is a crossing, and wakes the reader.
  */
 template <uint32_t CAP>
 struct InputRing
@@ -193,6 +193,7 @@ struct InputRing
         const uint32_t h = head.load(::std::memory_order_relaxed);
         slots[h % CAP] = ev;
         head.store(h + 1, ::std::memory_order_release);
+        ETCS::Cross();   // what sleeps on the word is the reader (until_crossing)
     }
 
     InputEvent              slots[CAP] = {};

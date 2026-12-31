@@ -111,6 +111,9 @@ public:
         return vi ? reinterpret_cast<uint64_t>(vi->GetDevice()) : 0;
     }
 
+    // The Instance it names, whether or not that has a device yet.
+    ETCS::RID Names() const { return m_instance; }
+
     // Declared and usable are different answers: an Instance that exists but has
     // not been Created yet has no device, and a camera must not switch to one
     // that cannot draw.

@@ -4,12 +4,16 @@
 #include "../../../core_defs.h"
 #include "../../../ontology.h"
 #include "Contracts.h"
+#include "Material.h"
+#include "Mesh.h"
+#include "SceneTaker.h"
 
 #include <algorithm>
 #include <atomic>
 #include <cmath>
 #include <cstdint>
 #include <limits>
+#include <unordered_map>
 #include <vector>
 
 // ---------------------------------------------------------------------------
@@ -24,11 +28,10 @@
 // subtree with nothing to recompute, and that is the entire mechanism behind
 // WASD moving the whole scene by translating one box.
 //
-// WHAT PROJECTION MEANS HERE. Project fills the camera -- it does not return
-// a picture of the scene, it returns the camera, because the camera IS the
-// image plane (RenderProvider/Contracts.h). Everything this class does with pixels it
-// does through the camera's own Pixels_, reached by family name, so a camera
-// from another module would be filled identically.
+// WHAT PROJECTION MEANS HERE. Project fills the canvas it is given, as seen
+// through the camera (RenderProvider/Contracts.h): the camera says where the eye
+// is and how wide it sees, the canvas is where the picture lands, and the lens's
+// extent is the canvas's.
 //
 // DEPTH IS THIS FAMILY'S, and this is where it is actually paid for. The
 // buffer below resolves occlusion between boxes with NO tree relationship at
@@ -56,15 +59,24 @@
 // RenderProvider.h's ConsumeInput for the edge itself.
 // ---------------------------------------------------------------------------
 class Scene3D : public Drawable3DBase<Scene3D>,
-                public LifecycleBase<Scene3D>
+                public LifecycleBase<Scene3D>, public EnvironmentalBase<Scene3D>
 {
 public:
     WIRE_TYPE_IDENTITY(Scene3D);
 
     // --- Orderable_ (required by Surface, which Drawable refines) ---
-    int32_t m_order = 0;
-    bool operator<(const Scene3D& o) const { return m_order < o.m_order; }
-    int32_t Order() const override { return m_order; }
+    // Its order first, then its mesh, then its material: so nodes alike in both
+    // stand together, among their siblings and in a picture (standing), where a
+    // device draws all of one mesh at one go, each in its own material's colour.
+    struct Standing
+    {
+        int32_t   order = 0;
+        ETCS::RID mesh = 0, material = 0;
+        bool operator<(const Standing& o) const
+        { return order != o.order ? order < o.order : mesh != o.mesh ? mesh < o.mesh : material < o.material; }
+    };
+    bool operator<(const Scene3D& o) const { return m_standing < o.m_standing; }
+    int32_t Order() const override { return m_standing.order; }
 
     Scene3D()  = default;
     ~Scene3D() = default;
@@ -101,10 +113,10 @@ public:
         // bounding sphere, and it is an aggregate from the moment it exists.
         // Only a node with no extent is a leaf here.
         m_ov.radius = fxd(std::sqrt(m_half.x * m_half.x + m_half.y * m_half.y + m_half.z * m_half.z));
-        this->addTag("active");
+        this->Establish();
         /*
  * The symmetric half of ReleaseConcrete's, and needed for the same reason: a
- * node ARRIVING changes what the scene projects, and the addTag above marks
+ * node ARRIVING changes what the scene projects, and Establish above marks
  * only the parent chain -- which a camera is not on.
  *
  * It worked by accident until it didn't. A spawn is normally followed by
@@ -128,6 +140,35 @@ public:
         m_ov.PlaceAt(m_ov.x + fxd(dx), m_ov.y + fxd(dy), m_ov.z + fxd(dz));
         markViewersDirty();
     }
+
+    // Where it stands and which way it is drawn turned, in one word: what a
+    // provider that keeps its own bodies says of one (a unit quaternion, x y z w).
+    // The turn is the picture's: row 3 is where this node LOOKS, and walking
+    // follows that.
+    void Pose(float x, float y, float z, float qx, float qy, float qz, float qw)
+    {
+        const float l = std::sqrt(qx * qx + qy * qy + qz * qz + qw * qw);
+        if (l > 0.0f) m_turn = Turn{ qx / l, qy / l, qz / l, qw / l };
+        SetPosition(x, y, z);
+    }
+    // The mesh it is drawn as (Mesh.h), by RID; 0 is its box again.
+    void SetMesh(ETCS::RID mesh) { if (m_standing.mesh != mesh) { m_standing.mesh = mesh; Reorder(); } markViewersDirty(); }
+    // The material it is made of (Material.h), by RID, whose colour is then its
+    // own; 0 is the colour it was given (SetColor) again.
+    void SetMaterial(ETCS::RID material) { if (m_standing.material != material) { m_standing.material = material; Reorder(); } markViewersDirty(); }
+    // What `under`, kept in a scene, looks like has changed: who looks at that scene is told.
+    static void LooksChanged(ETCS::Entity* under)
+    {
+        for (ETCS::Entity* n = under->getParent(); n; n = n->getParent())
+            if (isOwnLeaf(n)) { static_cast<Scene3D*>(n->getTrueType())->markViewersDirty(); return; }
+    }
+    // GLOW: its colour times `strength` is ADDED to what is behind it, strongest
+    // where the surface faces the eye and nothing where it turns edge-on.
+    // SMOKE: its colour laid OVER what is behind it, by the same falling-off.
+    // Either is hidden by solids and hides none (it writes no depth), so it is
+    // drawn after them, farthest first. A node with both is smoke; 0 is a solid.
+    void SetGlow(float strength)  { m_glow  = strength > 0.0f ? strength : 0.0f; markViewersDirty(); }
+    void SetSmoke(float density)  { m_smoke = density  > 0.0f ? density  : 0.0f; markViewersDirty(); }
 
     // Energy in and energy out, exposed because they are the primitive the
     // input edge drives and the only honest way to script a push.
@@ -164,7 +205,7 @@ public:
         m_color[0] = r; m_color[1] = g; m_color[2] = b; m_color[3] = a;
         markViewersDirty();
     }
-    void SetOrder(int32_t z) { m_order = z; Reorder(); markViewersDirty(); }
+    void SetOrder(int32_t z) { m_standing.order = z; Reorder(); markViewersDirty(); }
 
     // Terminal speed, in scene units per SECOND -- not per tick. The right
     // value is a property of the scene's scale, which the script knows and
@@ -198,6 +239,30 @@ public:
     // One bit per key, indexed by the key code itself. No mapping table and
     // no bounds surprise: a code outside the spectrum is dropped here rather
     // than reaching an array.
+
+    // What either input edge delivers (Environmental): a key's change, or where
+    // the pointer is.
+    bool Take(const InputEvent& ev)
+    {
+        ETCS::Buffer b;
+        b.writeRaw(reinterpret_cast<const char*>(&ev), sizeof ev);
+        return this->Enter(b);
+    }
+
+    bool EnterConcrete(const ETCS::Buffer& input)
+    {
+        InputEvent ev{};
+        if (input.written != sizeof ev) return false;
+        std::memcpy(&ev, input.buf, sizeof ev);
+        if      (ev.action == INPUT_MOTION)                 PointerPosition(ev.x, ev.y);
+        else if (ev.action == INPUT_DOWN && ev.key != 0)    KeyDown(ev.key);
+        else if (ev.action == INPUT_UP   && ev.key != 0)    KeyUp(ev.key);
+        else return false;
+        // One mark per change, no polling: it restarts a settled pipeline, and
+        // motion sustains its own frames after that.
+        WakeObservers();
+        return true;
+    }
 
     void KeyDown(uint16_t key)
     {
@@ -412,7 +477,8 @@ public:
     }
 
     // The motion one tick covers, in the seconds that SetSpeed and SetDamping
-    // are given in: the frame edge's default pace (RENDER_FRAME_INTERVAL_MS).
+    // are given in: a 16 ms beat (RENDER_FRAME_INTERVAL_MS), which the
+    // walk-around page asks its frame edge for by number.
     static constexpr float TICK_SECONDS = 0.016f;
 
     /*
@@ -584,8 +650,9 @@ public:
         View v;
         if (!buildView(camera, v)) return DepthSpan{-1.0f, -1.0f};
 
-        std::vector<Node> nodes;
-        collectSubtree(Point3D{0,0,0}, nodes);
+        Drawn drawn;
+        collectSubtree(Point3D{0,0,0}, drawn);
+        std::vector<Node>& nodes = drawn.nodes;
 
         float lo = 0.0f, hi = 0.0f;
         bool first = true;
@@ -618,6 +685,7 @@ public:
     {
         if (!camera || camera->getRID() != m_depth_cam) return -1.0f;
         if (x < 0 || y < 0) return -1.0f;
+        if (!m_depth_cast) castDepth(camera);
         if (static_cast<uint32_t>(x) >= m_depth_w || static_cast<uint32_t>(y) >= m_depth_h)
             return -1.0f;
         const float d = m_depth[static_cast<size_t>(y) * m_depth_w + x];
@@ -625,122 +693,74 @@ public:
     }
 
     /*
- * THE PROJECTION. Fills the camera's pixels and hands the camera back as
- * the Drawable2D it already is.
+ * THE PROJECTION. Draws this subtree, as the camera sees it, onto the canvas,
+ * over what is there.
  *
- * Order of operations, and each step is load-bearing:
- *   1. read the pose and lens off the camera, build an orthonormal basis
- *   2. size the depth buffer to the camera's own frame -- the camera says
- *      how big its image plane is, which is why nothing here takes a size
- *   3. clear colour and depth together, because a stale depth value with a
- *      fresh colour is how a frame ends up with holes in it
- *   4. rasterise every box in the subtree against ONE depth buffer
- *   5. register the camera as a viewer, so a later move marks it dirty
+ * In order: read the pose and lens off the camera and build an orthonormal
+ * basis; size the depth buffer to the lens's extent; rasterise every node
+ * against that one buffer; register the camera as a viewer, so a later move
+ * tells it.
+ *
+ * WHERE THE SPANS GO is the only thing that differs between the paths. A canvas
+ * whose device draws this frame is said the scene (SceneSink). Otherwise the
+ * spans are rasterised here: into the canvas's bytes, or through its DrawRect
+ * when the camera asks for a device that did not take the scene, and when the
+ * canvas has no bytes.
+ *
+ * DEPTH STAYS HERE EITHER WAY. m_depth is the scene's: DepthAt and DepthFor are
+ * answered off it, so occlusion is resolved on the host and only the runs that
+ * survived are written.
  */
-    Drawable2D_* ProjectConcrete(Camera_* camera) override
+    bool ProjectConcrete(Camera_* camera, Surface_* canvas) override
     {
+        if (!camera || !canvas) return false;
         applyLookTo(camera);
-        if (camera) LookedAtBy(camera->getRID());
+        LookedAtBy(camera->getRID());
 
         View v;
-        if (!buildView(camera, v)) return nullptr;
+        if (!buildView(camera, v)) return false;
 
-        /*
- * WHERE THE SPANS GO, and it is the ONLY thing that differs between a host
- * projection and a device one.
- *
- * Everything above this line and everything below it -- the view, the flatten,
- * the corner transform, the near clip, the perspective divide, the fan, the
- * depth test -- is arithmetic about a scene and a lens, and none of it knows
- * or needs to know whose memory the answer lands in. What varies is one
- * question asked once per surviving run of pixels: write these bytes, or emit
- * this rectangle through the destination.
- *
- * A CAMERA THAT OWNS PIXELS gets the first, unchanged and byte-for-byte.
- * A camera that owns NONE gets the second, and that is not a fallback: it is
- * the same thing PolygonDrawable2D already does one dimension down, in its own
- * words -- "it draws THROUGH the destination surface, using only the three
- * verbs every Surface already owes ... which is what lets the same scene
- * realise onto a window's swapchain, an offscreen CPU layer, or anything a
- * future provider registers under Surface, with no branch here for which one
- * it got". Every Camera_ IS a Surface_, so the camera itself is that
- * destination, and what it does with a DrawRect is its own business:
- * GpuCamera3D records it and replays it onto whatever it is drawn into, so on
- * a VulkanSurface the frame is produced by the device and never exists as host
- * pixels at all.
- *
- * DEPTH STAYS HERE EITHER WAY. m_depth is the scene's, not the camera's --
- * DepthAt and DepthFor are answered off it (Drawable3D.h: the three
- * granularities "are the SAME camera question ... and their answers have to
- * agree"), so resolving occlusion on the host and emitting only the runs that
- * survived is what keeps all three agreeing on both paths.
- */
-        /*
- * THE CAMERA DECIDES, not the presence of a buffer.
- *
- * A camera that owns pixels can still be asked to project through a device --
- * Camera3D keeps its buffer across the toggle rather than freeing it, because
- * the toggle is meant to be flipped while running and a reallocation per flip
- * is exactly what its MoveTo comment is careful about. So "has Pixels" and
- * "wants the host" are different questions, and only the second is this one.
- *
- * DeviceProjection() is the request AND a device still being there
- * (RenderProvider/Contracts.h), derived rather than stored, so a Device deleted
- * mid-flight lands here as a quiet fall back to the buffer the camera never
- * gave up.
- */
+        SceneSink* said = render_as<SceneSink>(canvas);
+        DeviceScene* scene = said ? said->Recording() : nullptr;
+
         Sink sink;
-        if (cameraOnDevice(camera)) sink.dst = cameraSurface(camera);
-        else                            sink.px  = cameraPixels(camera);
-
-        if (!sink.dst && !sink.px)
+        if (!scene)
         {
-            // Neither: a camera on the host path that owns no buffer. Nothing
-            // to write into and nothing to draw through.
-            sink.dst = cameraSurface(camera);
-            if (!sink.dst)
-            {
-                ETCS_LOG("Scene3D", "camera RID:" << camera->getRID()
-                         << " owns no pixels and is not a surface either -- a "
-                            "projection has nowhere to land.");
-                return nullptr;
-            }
+            if (!cameraOnDevice(camera)) sink.px = render_as<Pixels_>(canvas);
+            if (!sink.px) sink.dst = canvas;
         }
 
-        m_depth.assign(static_cast<size_t>(v.w) * v.h, kFar);
-        m_depth_w   = v.w;
-        m_depth_h   = v.h;
-        m_depth_cam = camera->getRID();
+        m_depth_cam  = camera->getRID();
+        m_depth_cast = !scene;
 
-        std::vector<Node> nodes;
-        collectSubtree(Point3D{0,0,0}, nodes);
+        Drawn drawn;
+        collectSubtree(Point3D{0,0,0}, drawn);
+        std::vector<Node>& nodes = drawn.nodes;
         coverSubtree(nodes);
-        for (const Node& n : nodes) rasterBox(sink, v, n);
+        standing(nodes, v);
+        byOrder(nodes, v);
+        if (scene) say(*scene, v, nodes);
+        else       raster(sink, v, nodes);
 
-        // The camera now holds an image of me, so it is an observer of me in
-        // the literal sense -- registered here rather than in a setter, so a
-        // camera that has never rendered is never marked (it has no image to
-        // invalidate). Marking it is what tells its own uploader to re-take.
+        // The camera's picture is of me, so a change here tells it
+        // (markViewersDirty). Registered at a projection, so a camera that has
+        // never projected is never told.
         this->Observe(camera->getRID());
-        etcs_mark_observed(camera);
         ++m_projections;
 
-        // The foreign case, and the reason it is separate: a 3D leaf from
-        // another module has its own geometry this walk cannot read, so it
-        // is asked to project itself. It gets the same camera and therefore
-        // lands in the same pixels, but it brings its own occlusion.
+        // A 3D leaf from another module has geometry this walk cannot read, so
+        // it projects itself onto the same canvas, with its own occlusion.
         for (Drawable3D_* alien : foreignChildren())
-            alien->Project(camera);
+            alien->Project(camera, canvas);
 
-        return cameraPlane(camera);
+        return true;
     }
 
     // ── Surface_ / Resizable_ dispatch ───────────────────────────────────
     //
-    // A scene node has no pixels of its own -- it is geometry, and the only
-    // place it becomes an image is a camera's plane. So the surface verbs
-    // are honest no-ops rather than an emulation: calling Clear on a box has
-    // no meaning that is not already the camera's answer.
+    // A scene node has no pixels of its own -- it is geometry, and it becomes
+    // an image only on a canvas, as some camera sees it. So the surface verbs
+    // are honest no-ops rather than an emulation.
     //
     // It is still a Surface, and that is not a formality: it is what lets a
     // scene sit in the same tree, be ordered by the same relation, and be
@@ -757,13 +777,12 @@ public:
     WindowSize GetSizeConcrete() override { return WindowSize{0, 0}; }
 
     // Asked to draw itself onto a 2D surface with no camera named, a scene
-    // has nothing to say -- which camera's view would it be? The screen sees
-    // a scene by drawing the CAMERA, and the camera is an ordinary
-    // Drawable2D that nests wherever any other one does.
+    // has nothing to say -- which camera's view would it be? A screen shows a
+    // scene by a canvas that views a camera (CompositeDrawable2D.h).
     void DrawIntoConcrete(Surface_*) override
     {
         ETCS_LOG("Scene3D", "DrawInto on RID:" << getRID()
-                 << " -- a scene reaches a 2D surface through a camera; draw the camera.");
+                 << " -- a scene reaches a surface through a camera (Camera3D.Draw).");
     }
 
     // The same answer a camera gives, from the node the motion is actually on
@@ -821,12 +840,54 @@ public:
     uint64_t Projections() const { return m_projections; }
 
 private:
-    // A box flattened out of the tree: absolute centre, half-extent, colour.
+    // A turn, as a unit quaternion. The one as made leaves a point's bytes alone.
+    struct Turn
+    {
+        float x = 0.0f, y = 0.0f, z = 0.0f, w = 1.0f;
+        bool none() const { return x == 0.0f && y == 0.0f && z == 0.0f; }
+        Point3D of(Point3D p) const
+        {
+            if (none()) return p;
+            const float cx = y * p.z - z * p.y, cy = z * p.x - x * p.z, cz = x * p.y - y * p.x;
+            return Point3D{ p.x + 2.0f * (w * cx + y * cz - z * cy),
+                            p.y + 2.0f * (w * cy + z * cx - x * cz),
+                            p.z + 2.0f * (w * cz + x * cy - y * cx) };
+        }
+        Turn then(const Turn& t) const   // `t` first, then this
+        {
+            if (none()) return t;
+            return Turn{ w * t.x + x * t.w + y * t.z - z * t.y, w * t.y - x * t.z + y * t.w + z * t.x,
+                         w * t.z + x * t.y - y * t.x + z * t.w, w * t.w - x * t.x - y * t.y - z * t.z };
+        }
+    };
+
+    // A node flattened out of the tree: absolute centre and turn, half-extent,
+    // colour, and the mesh it is drawn as (null: its box).
     struct Node
     {
         Point3D pos;
         Point3D half;
         float   color[4];
+        Turn    turn;
+        const Mesh* mesh = nullptr;   // held by the Drawn it is in
+        float   glow = 0.0f, smoke = 0.0f;
+        Standing standing;       // its order on top of its parents'
+        bool soft() const { return glow > 0.0f || smoke > 0.0f; }
+    };
+    // What a walk of the tree found: its nodes, and each mesh and material they
+    // share, found once and held until the picture is made.
+    struct Drawn
+    {
+        std::vector<Node> nodes;
+        std::unordered_map<ETCS::RID, ETCS::Held<Mesh>>     meshes;
+        std::unordered_map<ETCS::RID, ETCS::Held<Material>> materials;
+        template <typename T> static T* of(std::unordered_map<ETCS::RID, ETCS::Held<T>>& held, ETCS::RID rid)
+        {
+            if (!rid) return nullptr;
+            const auto [at, fresh] = held.try_emplace(rid);
+            if (fresh) at->second = render_held<T>(rid);
+            return at->second ? &*at->second : nullptr;
+        }
     };
 
     // The camera's pose and lens, resolved once per projection into the form
@@ -842,7 +903,7 @@ private:
 
     /*
  * The raster sink -- see ProjectConcrete for why this is the only thing that
- * varies. Exactly one of the two is set.
+ * varies. One of the two is set, or neither, for the depth alone (castDepth).
  *
  * A RUN, NOT A PIXEL, is what both are asked for. The host path wrote each
  * pixel as it passed the depth test, which is the same bytes either way; the
@@ -859,14 +920,11 @@ private:
         void run(int32_t y, int32_t x0, int32_t x1, const float col[4]) const
         {
             const uint32_t w = static_cast<uint32_t>(x1 - x0 + 1);
-            if (w == 0) return;
+            if (w == 0 || (!dst && !px)) return;
 
             if (dst)
             {
-                // In the camera's OWN space. Where that lands on a destination
-                // is composed at DrawInto time by the camera, exactly as it is
-                // for every other 2D node -- nothing here states an absolute
-                // position, which is the upward half of the 2D contract.
+                // In the canvas's own space, as every draw onto it is.
                 dst->DrawRect(x0, y, w, 1, col[0], col[1], col[2], col[3]);
                 return;
             }
@@ -881,14 +939,107 @@ private:
                                    toByte(col[2]), toByte(col[3]) };
             for (uint32_t i = 0; i < w; ++i, d += 4) std::memcpy(d, c, 4);
         }
+        // One pixel of a GLOW (SetGlow): its colour times `a` ADDED to what is
+        // there. Through a surface with no bytes it is a DrawRect at that alpha.
+        void add(int32_t y, int32_t x, const float col[3], float a) const
+        {
+            if (a <= 0.0f) return;
+            if (dst) { dst->DrawRect(x, y, 1, 1, col[0], col[1], col[2], a > 1.0f ? 1.0f : a); return; }
+            uint8_t* base = px->PixelData();
+            if (!base) return;
+            uint8_t* d = base + static_cast<size_t>(y) * px->PixelStride() + static_cast<size_t>(x) * 4;
+            for (int i = 0; i < 3; ++i)
+            {
+                const float v = static_cast<float>(d[i]) + col[i] * a * 255.0f;
+                d[i] = static_cast<uint8_t>(v >= 255.0f ? 255.0f : v);
+            }
+        }
+        // One pixel of SMOKE (SetSmoke): its colour laid over what is there at `a`.
+        void over(int32_t y, int32_t x, const float col[3], float a) const
+        {
+            if (a <= 0.0f) return;
+            if (a > 1.0f) a = 1.0f;
+            if (dst) { dst->DrawRect(x, y, 1, 1, col[0], col[1], col[2], a); return; }
+            uint8_t* base = px->PixelData();
+            if (!base) return;
+            uint8_t* d = base + static_cast<size_t>(y) * px->PixelStride() + static_cast<size_t>(x) * 4;
+            for (int i = 0; i < 3; ++i)
+                d[i] = static_cast<uint8_t>(static_cast<float>(d[i]) * (1.0f - a) + col[i] * a * 255.0f + 0.5f);
+        }
     };
+
+    void raster(const Sink& sink, const View& v, const std::vector<Node>& nodes)
+    {
+        m_depth.assign(static_cast<size_t>(v.w) * v.h, kFar);
+        m_depth_w = v.w;
+        m_depth_h = v.h;
+        for (const Node& n : nodes)
+            if (n.soft()) softMesh(sink, v, n); else if (n.mesh) rasterMesh(sink, v, n); else rasterBox(sink, v, n);
+    }
+
+    /*
+     * WHERE TWO SURFACES ARE LEVEL, THE HIGHER ORDER IS SEEN (SetOrder; a
+     * child's is on top of its parent's). Depth alone can't choose there: the
+     * two differ by rounding, another way at every pixel and every move of the
+     * eye. So a node is brought toward the eye by kOrderStep of its distance an
+     * order, or put off by it below none. Moved and sized by the same share
+     * about the eye it is the same picture, pixel for pixel, and only its depth
+     * changes -- for whoever draws the nodes, this raster or a device.
+     */
+    static constexpr float kOrderStep = 1.0f / 16384.0f;
+    static void byOrder(std::vector<Node>& nodes, const View& v)
+    {
+        for (Node& n : nodes)
+        {
+            if (!n.standing.order) continue;
+            const float k = 1.0f - kOrderStep * static_cast<float>(std::max(-kOrderMost, std::min(kOrderMost, n.standing.order)));
+            n.pos  = Point3D{ v.eye.x + (n.pos.x - v.eye.x) * k, v.eye.y + (n.pos.y - v.eye.y) * k, v.eye.z + (n.pos.z - v.eye.z) * k };
+            n.half = Point3D{ n.half.x * k, n.half.y * k, n.half.z * k };
+        }
+    }
+    static constexpr int32_t kOrderMost = 32;
+
+    // The same picture, said for a device to draw (SceneTaker.h).
+    static void say(DeviceScene& out, const View& v, const std::vector<Node>& nodes)
+    {
+        const float r = 1.0f / (v.tan_half * v.aspect), u = 1.0f / v.tan_half;
+        SceneView& w = out.view;
+        w.eye[0] = v.eye.x; w.eye[1] = v.eye.y; w.eye[2] = v.eye.z; w.near_p = v.near_p;
+        w.fwd[0] = v.fwd.x; w.fwd[1] = v.fwd.y; w.fwd[2] = v.fwd.z; w.far_p  = v.far_p;
+        w.right[0] = v.right.x * r; w.right[1] = v.right.y * r; w.right[2] = v.right.z * r;
+        w.up[0]    = v.up.x * u;    w.up[1]    = v.up.y * u;    w.up[2]    = v.up.z * u;
+        out.w = v.w; out.h = v.h;
+        out.nodes.clear();
+        out.meshes.clear();
+        for (const Node& n : nodes)
+        {
+            if (n.soft() && !n.mesh) continue;   // as softMesh
+            out.nodes.push_back({ { n.pos.x, n.pos.y, n.pos.z }, n.smoke > 0.0f ? n.smoke : n.glow,
+                                  { n.half.x, n.half.y, n.half.z }, n.smoke > 0.0f ? 2.0f : n.glow > 0.0f ? 1.0f : 0.0f,
+                                  { n.turn.x, n.turn.y, n.turn.z, n.turn.w },
+                                  { n.color[0], n.color[1], n.color[2], n.color[3] } });
+            out.meshes.push_back(n.mesh ? n.standing.mesh : 0);
+        }
+    }
+
+    // A device keeps its depth to itself, so whoever asks for one has the
+    // solids cast here, for the depth alone.
+    void castDepth(Camera_* camera)
+    {
+        View v;
+        if (!buildView(camera, v)) return;
+        Drawn drawn;
+        collectSubtree(Point3D{0,0,0}, drawn);
+        std::vector<Node>& nodes = drawn.nodes;
+        nodes.erase(std::remove_if(nodes.begin(), nodes.end(), [](const Node& n) { return n.soft(); }), nodes.end());
+        byOrder(nodes, v);
+        raster(Sink{}, v, nodes);
+        m_depth_cast = true;
+    }
 
     // ── camera access, always by contract ────────────────────────────────
     //
-    // Camera_ declares the view and the scene and nothing else; its pixels,
-    // its extent and its 2D membership are other contracts' answers. Crossing
-    // between them is a lookup through this provider's own leaf table
-    // (render_as), never a cast written here.
+    // Camera_ says how it looks. Its extent and its device are the View's.
 
     // Does this camera project through a device right now? The preference
     // and the device are the ontology's (View::DeviceProjection).
@@ -906,33 +1057,11 @@ private:
         x = bx.ToFloat(); y = by.ToFloat(); z = bz.ToFloat();
     }
 
-    static Pixels_* cameraPixels(Camera_* c)
-    {
-        if (!c) return nullptr;
-        return render_as<Pixels_>(c);
-    }
-    // Every camera is a Surface (CameraBase composes it through Drawable2D),
-    // but Camera_ does not INHERIT Surface_ -- the lineage is in the base, so
-    // reaching it is a lookup like every other family crossing here.
-    static Surface_* cameraSurface(Camera_* c)
-    {
-        if (!c) return nullptr;
-        return render_as<Surface_>(c);
-    }
-    static Drawable2D_* cameraPlane(Camera_* c)
-    {
-        if (!c) return nullptr;
-        return render_as<Drawable2D_>(c);
-    }
-
     bool buildView(Camera_* camera, View& out) const
     {
         if (!camera) return false;
-        Drawable2D_* plane = cameraPlane(camera);
-        if (!plane) return false;
-
-        const Rect2D frame = plane->Bounds();
-        if (frame.w == 0 || frame.h == 0) return false;
+        const uint32_t frame_w = cameraWidth(camera), frame_h = cameraHeight(camera);
+        if (frame_w == 0 || frame_h == 0) return false;
 
         const ViewFrustum v = camera->GetView();
         if (v.far_plane <= v.near_plane || v.near_plane <= 0.0f) return false;
@@ -959,11 +1088,11 @@ private:
         out.right    = r;
         out.up       = u;
         out.tan_half = std::tan(v.fov_y_radians * 0.5f);
-        out.aspect   = static_cast<float>(frame.w) / static_cast<float>(frame.h);
+        out.aspect   = static_cast<float>(frame_w) / static_cast<float>(frame_h);
         out.near_p   = v.near_plane;
         out.far_p    = v.far_plane;
-        out.w        = frame.w;
-        out.h        = frame.h;
+        out.w        = frame_w;
+        out.h        = frame_h;
         return true;
     }
 
@@ -972,20 +1101,28 @@ private:
     // A child's position is stated relative to its parent's CENTRE, which is
     // the 3D reading of Drawable2D's parent-relative rule, and is why one
     // translation at the root relocates everything below it.
-    void collectSubtree(Point3D origin, std::vector<Node>& out)
+    void collectSubtree(Point3D origin, Drawn& out) { collectSubtree(origin, out, m_as_made, 0); }
+    void collectSubtree(Point3D origin, Drawn& out, const Turn& above, int32_t under)
     {
-        const Point3D here = Pos();
+        const int32_t order = under + m_standing.order;
+        const Point3D here = above.of(Pos());
+        const Turn    turn = above.then(m_turn);
         const Point3D abs{ origin.x + here.x, origin.y + here.y, origin.z + here.z };
         if (m_visible)
         {
             Node n;
             n.pos  = abs;
             n.half = m_half;
-            n.color[0] = m_color[0]; n.color[1] = m_color[1];
-            n.color[2] = m_color[2]; n.color[3] = m_color[3];
-            out.push_back(n);
+            n.standing = m_standing; n.standing.order = order;
+            const Material* of = Drawn::of(out.materials, m_standing.material);
+            const float* c = of ? of->Color() : m_color;
+            n.color[0] = c[0]; n.color[1] = c[1]; n.color[2] = c[2]; n.color[3] = c[3];
+            n.turn = turn;
+            n.mesh = Drawn::of(out.meshes, m_standing.mesh);
+            n.glow = m_glow; n.smoke = m_smoke;
+            out.nodes.push_back(n);
         }
-        for (Scene3D* kid : ownChildren()) kid->collectSubtree(abs, out);
+        for (Scene3D* kid : ownChildren()) kid->collectSubtree(abs, out, turn, order);
     }
 
     // Children of this module's own 3D leaf, which are the ones whose
@@ -995,9 +1132,13 @@ private:
     // the mistake the interface-pointer discipline exists to prevent.
     std::vector<Scene3D*> ownChildren()
     {
+        static const ETCS::Buffer mine("Scene3D");
         std::vector<Scene3D*> out;
-        for (ETCS::Entity* e : drawable3DChildren())
-            if (isOwnLeaf(e)) out.push_back(static_cast<Scene3D*>(e->getTrueType()));
+        std::vector<std::pair<ETCS::Buffer, ETCS::RID>> kids;
+        getOrderedTypedChildren(kids);
+        for (const auto& k : kids)   // a scene keeps its meshes and materials here too
+            if (k.first == mine)
+                if (Scene3D* s = render_as<Scene3D>(getTypedChild(k.first, k.second))) out.push_back(s);
         return out;
     }
     std::vector<Drawable3D_*> foreignChildren()
@@ -1069,13 +1210,11 @@ private:
         root->ObserverRids(cams);
         for (uint64_t cam : cams)
             if (Camera_* c = render_resolve<Camera_>(cam))
-                markPixelPath(c);
+                if (ETCS::IWireObservable* o = etcs_observable_of(c))
+                    o->MarkObserved(root->getRID());
+        // The origin is the SCENE. Said as the camera's own it would skip the
+        // edge the camera asks before it renders again.
     }
-
-    // Mark a camera and every observer above it (ontology/Observable.h). Taken
-    // as Entity because the chain crosses families: a camera's parent is a
-    // compositor, whose parent may be anything at all.
-    static void markPixelPath(ETCS::Entity* node) { etcs_mark_observed(node); }
 
     // ── geometry helpers ─────────────────────────────────────────────────
 
@@ -1094,9 +1233,23 @@ private:
     }
     static Point3D corner(const Node& n, int i)
     {
-        return Point3D{ n.pos.x + ((i & 1) ? n.half.x : -n.half.x),
-                        n.pos.y + ((i & 2) ? n.half.y : -n.half.y),
-                        n.pos.z + ((i & 4) ? n.half.z : -n.half.z) };
+        const Point3D c = n.turn.of(Point3D{ (i & 1) ? n.half.x : -n.half.x,
+                                             (i & 2) ? n.half.y : -n.half.y,
+                                             (i & 4) ? n.half.z : -n.half.z });
+        return Point3D{ n.pos.x + c.x, n.pos.y + c.y, n.pos.z + c.z };
+    }
+    // A point of the unit box, where the node puts it.
+    static Point3D place(const Node& n, const float* p)
+    {
+        const Point3D c = n.turn.of(Point3D{ p[0] * 2.0f * n.half.x, p[1] * 2.0f * n.half.y, p[2] * 2.0f * n.half.z });
+        return Point3D{ n.pos.x + c.x, n.pos.y + c.y, n.pos.z + c.z };
+    }
+    // How lit a surface is by the way it faces. The six ways a box faces are six
+    // constants, and any other is between them by the squares of its parts.
+    static float shadeOf(const Point3D& n)
+    {
+        return n.x * n.x * (n.x < 0.0f ? 0.62f : 0.78f) + n.y * n.y * (n.y < 0.0f ? 0.48f : 1.00f)
+             + n.z * n.z * (n.z < 0.0f ? 0.70f : 0.86f);
     }
 
     // A point in the camera's own frame: x right, y up, z straight ahead.
@@ -1115,6 +1268,26 @@ private:
 
     // Pixel x/y plus the view-space distance that IS the depth.
     struct Vertex { float x, y, z; };
+
+    // 1/z over the screen, of the plane three points of the view lie in.
+    struct Slope
+    {
+        double x = 0.0, y = 0.0, c = 0.0;
+        double at(double px, double py) const { return x * px + y * py + c; }
+        bool of(const View& v, const Point3D& p, const Point3D& q, const Point3D& r)
+        {
+            const double ux = double(q.x) - p.x, uy = double(q.y) - p.y, uz = double(q.z) - p.z;
+            const double wx = double(r.x) - p.x, wy = double(r.y) - p.y, wz = double(r.z) - p.z;
+            const double nx = uy * wz - uz * wy, ny = uz * wx - ux * wz, nz = ux * wy - uy * wx;
+            const double d = nx * p.x + ny * p.y + nz * p.z;   // none: seen along itself
+            if (d == 0.0) return false;
+            const double tall = v.tan_half, wide = tall * v.aspect;
+            x = nx * wide * 2.0 / (d * v.w);
+            y = -ny * tall * 2.0 / (d * v.h);
+            c = (nz - nx * wide + ny * tall) / d;
+            return true;
+        }
+    };
 
     static Vertex toScreen(const View& v, Point3D p)
     {
@@ -1173,8 +1346,8 @@ private:
  * "which surface is in front", and it answers it for faces of DIFFERENT
  * boxes too, which culling never could. The shade per face is what makes a
  * cube read as a solid rather than a silhouette -- flat lighting, one
- * constant per face, because a scene of axis-aligned boxes has exactly six
- * distinct normals and nothing here needs a light to be a thing.
+ * constant per face (shadeOf), because nothing here needs a light to be a
+ * thing.
  */
     void rasterBox(const Sink& sink, const View& v, const Node& n)
     {
@@ -1190,15 +1363,103 @@ private:
             {0, 1, 3, 2},   // -z
             {4, 6, 7, 5},   // +z
         };
-        static const float shade[6] = { 0.62f, 0.78f, 0.48f, 1.00f, 0.70f, 0.86f };
+        static const Point3D out[6] = { {-1,0,0}, {1,0,0}, {0,-1,0}, {0,1,0}, {0,0,-1}, {0,0,1} };
 
         for (int f = 0; f < 6; ++f)
         {
-            const float s = shade[f];
+            const float s = shadeOf(n.turn.of(out[f]));
             const float col[4] = { n.color[0] * s, n.color[1] * s, n.color[2] * s, n.color[3] };
             const int* q = faces[f];
             clipAndFill(sink, v, c[q[0]], c[q[1]], c[q[2]], col);
             clipAndFill(sink, v, c[q[0]], c[q[2]], c[q[3]], col);
+        }
+    }
+
+    // A node's mesh, triangle by triangle, through the clip and fill the box takes.
+    void rasterMesh(const Sink& sink, const View& v, const Node& n)
+    {
+        const auto held = n.mesh->Hold();
+        const std::vector<float>&    vb = n.mesh->Vertices();
+        const std::vector<uint32_t>& ib = n.mesh->Indices();
+        for (size_t t = 0; t + 2 < ib.size(); t += 3)
+        {
+            const float *a = &vb[ib[t] * 6], *b = &vb[ib[t + 1] * 6], *c = &vb[ib[t + 2] * 6];
+            const float s = shadeOf(n.turn.of(Point3D{ a[3], a[4], a[5] }));
+            const float col[4] = { n.color[0] * s, n.color[1] * s, n.color[2] * s, n.color[3] };
+            clipAndFill(sink, v, toView(v, place(n, a)), toView(v, place(n, b)), toView(v, place(n, c)), col);
+        }
+    }
+
+    // Solids as they stand (Standing), then what glows or smokes, farthest from the eye first.
+    static void standing(std::vector<Node>& nodes, const View& v)
+    {
+        const auto first = std::stable_partition(nodes.begin(), nodes.end(), [](const Node& n) { return !n.soft(); });
+        std::stable_sort(nodes.begin(), first, [](const Node& a, const Node& b) { return a.standing < b.standing; });
+        std::stable_sort(first, nodes.end(), [&](const Node& a, const Node& b) { return toView(v, a.pos).z > toView(v, b.pos).z; });
+    }
+    /*
+ * A GLOW OR SMOKE (SetGlow): each vertex's share is the strength times how
+ * squarely its surface faces the eye, to the power 1.5, interpolated across
+ * the triangle wherever it is in front of the solids already drawn. The
+ * normal is taken through the inverse of the extent, so a stretched shape
+ * fades at its true edge. A triangle reaching behind the near plane is left
+ * out: a glow that close is a flash across the whole view.
+ */
+    void softMesh(const Sink& sink, const View& v, const Node& n)
+    {
+        if (!n.mesh) return;
+        const auto held = n.mesh->Hold();
+        const std::vector<float>&    vb = n.mesh->Vertices();
+        const std::vector<uint32_t>& ib = n.mesh->Indices();
+        const float sx = std::max(n.half.x, 1e-6f), sy = std::max(n.half.y, 1e-6f), sz = std::max(n.half.z, 1e-6f);
+        const bool smoke = n.smoke > 0.0f;
+        auto share = [&](const float* p) {
+            const Point3D m = n.turn.of(Point3D{ p[3] / sx, p[4] / sy, p[5] / sz });
+            const float len = std::sqrt(m.x * m.x + m.y * m.y + m.z * m.z);
+            const float f = len > 0.0f ? std::fabs(m.x * v.fwd.x + m.y * v.fwd.y + m.z * v.fwd.z) / len : 0.0f;
+            return (smoke ? n.smoke : n.glow) * f * std::sqrt(f) * n.color[3];
+        };
+        for (size_t t = 0; t + 2 < ib.size(); t += 3)
+        {
+            const float *a = &vb[ib[t] * 6], *b = &vb[ib[t + 1] * 6], *c = &vb[ib[t + 2] * 6];
+            const Point3D pa = toView(v, place(n, a)), pb = toView(v, place(n, b)), pc = toView(v, place(n, c));
+            if (pa.z < v.near_p || pb.z < v.near_p || pc.z < v.near_p || std::min({ pa.z, pb.z, pc.z }) > v.far_p) continue;
+            const float sa = share(a), sb = share(b), sc = share(c);
+            if (sa > 0.0f || sb > 0.0f || sc > 0.0f)
+                softTriangle(sink, v, toScreen(v, pa), toScreen(v, pb), toScreen(v, pc), sa, sb, sc, n.color, smoke);
+        }
+    }
+    void softTriangle(const Sink& sink, const View& v, const Vertex& a, const Vertex& b, const Vertex& c,
+                      float sa, float sb, float sc, const float col[3], bool smoke)
+    {
+        const float area = (b.x - a.x) * (c.y - a.y) - (b.y - a.y) * (c.x - a.x);
+        if (std::fabs(area) < 1e-6f) return;
+        int32_t x0 = std::max<int32_t>(static_cast<int32_t>(std::floor(std::min({a.x, b.x, c.x}))), 0);
+        int32_t y0 = std::max<int32_t>(static_cast<int32_t>(std::floor(std::min({a.y, b.y, c.y}))), 0);
+        int32_t x1 = std::min<int32_t>(static_cast<int32_t>(std::ceil(std::max({a.x, b.x, c.x}))), static_cast<int32_t>(v.w) - 1);
+        int32_t y1 = std::min<int32_t>(static_cast<int32_t>(std::ceil(std::max({a.y, b.y, c.y}))), static_cast<int32_t>(v.h) - 1);
+        if (x1 < x0 || y1 < y0) return;
+        if (!sink.dst && !sink.px->PixelData()) return;
+        const float inv = 1.0f / std::fabs(area);
+        const float iza = 1.0f / a.z, izb = 1.0f / b.z, izc = 1.0f / c.z;
+        for (int32_t y = y0; y <= y1; ++y)
+        {
+            const float py = static_cast<float>(y) + 0.5f;
+            for (int32_t x = x0; x <= x1; ++x)
+            {
+                const float pxf = static_cast<float>(x) + 0.5f;
+                float w0 = (b.x - a.x) * (py - a.y) - (b.y - a.y) * (pxf - a.x);
+                float w1 = (c.x - b.x) * (py - b.y) - (c.y - b.y) * (pxf - b.x);
+                float w2 = (a.x - c.x) * (py - c.y) - (a.y - c.y) * (pxf - c.x);
+                if (area < 0.0f) { w0 = -w0; w1 = -w1; w2 = -w2; }
+                if (w0 < 0.0f || w1 < 0.0f || w2 < 0.0f) continue;
+                const float la = w1 * inv, lb = w2 * inv, lc = w0 * inv;
+                const float inv_z = la * iza + lb * izb + lc * izc;
+                if (!(inv_z > 0.0f)) continue;
+                if (1.0f / inv_z >= m_depth[static_cast<size_t>(y) * v.w + x]) continue;
+                if (smoke) sink.over(y, x, col, la * sa + lb * sb + lc * sc);
+                else       sink.add(y, x, col, la * sa + lb * sb + lc * sc);
+            }
         }
     }
 
@@ -1212,6 +1473,8 @@ private:
         Point3D poly[4];
         const int n = clipNear(tri, v.near_p, poly);
         if (n < 3) return;
+        Slope inv_z;
+        if (!inv_z.of(v, a, b, c)) return;
 
         Vertex s[4];
         for (int i = 0; i < n; ++i)
@@ -1220,24 +1483,25 @@ private:
             s[i] = toScreen(v, poly[i]);
         }
         for (int i = 1; i + 1 < n; ++i)
-            triangle(sink, v, s[0], s[i], s[i + 1], col);
+            triangle(sink, v, s[0], s[i], s[i + 1], inv_z, col);
     }
 
     /*
  * One depth-tested triangle, barycentric over its bounding box.
  *
- * Depth is interpolated as 1/z and inverted per pixel rather than
- * interpolated directly: screen space is a perspective divide away from
- * scene space, so a linear blend of z along an edge is simply the wrong
- * number, and the error is largest exactly where two surfaces are close
- * enough for it to matter.
+ * Depth is 1/z inverted per pixel rather than z blended: screen space is a
+ * perspective divide away from scene space, so z is not linear across it and
+ * 1/z is. It is the triangle's own plane that is asked for it (Slope), not its
+ * corners on the screen: where a floor under the eye is clipped, those stand
+ * hundreds of thousands of pixels off, and what is left of a float there is
+ * more than two surfaces a millimetre apart differ by.
  *
  * Every vertex reaching here is already in front of the near plane
  * (clipAndFill), so there is no sign check left to make and no vertex whose
  * divide can go the wrong way.
  */
     void triangle(const Sink& sink, const View& v,
-                  const Vertex& a, const Vertex& b, const Vertex& c, const float col[4])
+                  const Vertex& a, const Vertex& b, const Vertex& c, const Slope& depth, const float col[4])
     {
         const float area = (b.x - a.x) * (c.y - a.y) - (b.y - a.y) * (c.x - a.x);
         if (std::fabs(area) < 1e-6f) return;
@@ -1252,10 +1516,7 @@ private:
         y1 = std::min<int32_t>(y1, static_cast<int32_t>(v.h) - 1);
         if (x1 < x0 || y1 < y0) return;
 
-        const float inv_area = 1.0f / area;
-        const float iza = 1.0f / a.z, izb = 1.0f / b.z, izc = 1.0f / c.z;
-
-        if (!sink.dst && !sink.px->PixelData()) return;
+        if (sink.px && !sink.px->PixelData()) return;
 
         for (int32_t y = y0; y <= y1; ++y)
         {
@@ -1280,13 +1541,7 @@ private:
                 if (area < 0.0f) { w0 = -w0; w1 = -w1; w2 = -w2; }
                 if (w0 < 0.0f || w1 < 0.0f || w2 < 0.0f) { flush(); continue; }
 
-                // w1 belongs to a, w2 to b, w0 to c -- each weight is the
-                // area of the triangle OPPOSITE its vertex.
-                const float la = w1 * std::fabs(inv_area);
-                const float lb = w2 * std::fabs(inv_area);
-                const float lc = w0 * std::fabs(inv_area);
-
-                const float inv_z = la * iza + lb * izb + lc * izc;
+                const float inv_z = static_cast<float>(depth.at(pxf, py));
                 if (!(inv_z > 0.0f)) { flush(); continue; }
                 const float z = 1.0f / inv_z;
 
@@ -1565,14 +1820,14 @@ private:
 
     static uint32_t cameraWidth(Camera_* c)
     {
-        Drawable2D_* plane = cameraPlane(c);
-        return plane ? plane->Bounds().w : 0u;
+        void* v = c ? c->getInterfacePointer(ETCS::Buffer("View")) : nullptr;
+        return v ? static_cast<View_*>(v)->Lens().width : 0u;
     }
 
     static uint32_t cameraHeight(Camera_* c)
     {
-        Drawable2D_* plane = cameraPlane(c);
-        return plane ? plane->Bounds().h : 0u;
+        void* v = c ? c->getInterfacePointer(ETCS::Buffer("View")) : nullptr;
+        return v ? static_cast<View_*>(v)->Lens().height : 0u;
     }
 
     /*
@@ -1702,6 +1957,10 @@ private:
     Point3D m_half{0.5f, 0.5f, 0.5f};
     float   m_color[4] = {0.8f, 0.8f, 0.85f, 1.0f};
     bool    m_visible  = true;
+    const Turn m_as_made;
+    Turn    m_turn;               // how it is drawn turned, in its parent's space (Pose)
+    Standing m_standing;          // SetOrder; what it is made of (0: m_color) and drawn as (0: its box)
+    float   m_glow     = 0.0f, m_smoke = 0.0f;
     float   m_speed    = 6.0f;    // terminal, scene units per second
     float   m_damping  = 8.0f;    // kinetic -> heat, per second
     float   m_mass     = 1.0f;
@@ -1799,6 +2058,7 @@ private:
     uint32_t               m_depth_w   = 0;
     uint32_t               m_depth_h   = 0;
     ETCS::RID              m_depth_cam = 0;
+    bool                   m_depth_cast = true;   // false: a device drew it (castDepth)
     uint64_t               m_projections = 0;
 };
 

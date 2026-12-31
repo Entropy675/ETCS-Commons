@@ -71,7 +71,7 @@ public:
         lens.width  = w;
         lens.height = h;
         this->SetLens(lens);
-        this->addTag("active");
+        this->Establish();
         return true;
     }
 

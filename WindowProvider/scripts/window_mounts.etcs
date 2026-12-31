@@ -1,0 +1,26 @@
+#!/usr/bin/env etcs
+#IMPORT ACE_ROOT/modules
+
+# The Window page: www/ and every script its start script reaches, each at the
+# name the script is called by. One list, for this module's own server
+# (serve_web.etcs) and for a site that gives the page a path of its own.
+#
+#     run WindowProvider/scripts/window_mounts.etcs tree=tree
+
+requires tree [FileHtmlPage]
+tree.MountTree(. ACE_ROOT/modules/WindowProvider/scripts/www)
+tree.MountFile(window_events.etcs ACE_ROOT/modules/WindowProvider/scripts/window_events.etcs)
+tree.MountFile(window_pointer.etcs ACE_ROOT/modules/WindowProvider/scripts/window_pointer.etcs)
+tree.MountFile(paint_feed.etcs ACE_ROOT/modules/PaintProvider/scripts/paint_feed.etcs)
+tree.MountFile(paint_pointer.etcs ACE_ROOT/modules/PaintProvider/scripts/paint_pointer.etcs)
+tree.MountFile(RenderProvider/scripts/render_frames.etcs ACE_ROOT/modules/RenderProvider/scripts/render_frames.etcs)
+
+# RenderProvider's scene scripts, for a page started with boot_canvas.etcs: one
+# is fetched when it is run at the prompt.
+tree.MountFile(RenderProvider/scripts/scene_bars.etcs ACE_ROOT/modules/RenderProvider/scripts/scene_bars.etcs)
+tree.MountFile(RenderProvider/scripts/scene_emblem.etcs ACE_ROOT/modules/RenderProvider/scripts/scene_emblem.etcs)
+tree.MountFile(RenderProvider/scripts/scene_layer.etcs ACE_ROOT/modules/RenderProvider/scripts/scene_layer.etcs)
+tree.MountFile(RenderProvider/scripts/scene_reset.etcs ACE_ROOT/modules/RenderProvider/scripts/scene_reset.etcs)
+tree.MountFile(RenderProvider/scripts/polygon_add.etcs ACE_ROOT/modules/RenderProvider/scripts/polygon_add.etcs)
+tree.MountFile(RenderProvider/scripts/polygon_draw.etcs ACE_ROOT/modules/RenderProvider/scripts/polygon_draw.etcs)
+tree.MountFile(RenderProvider/scripts/scene3d.etcs ACE_ROOT/modules/RenderProvider/scripts/scene3d.etcs)

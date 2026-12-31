@@ -1,0 +1,46 @@
+/*
+ * A page that is a window: a header, and the canvas the window draws on.
+ * Mounted beside the page as stage.css, with stage_fullscreen.js.
+ */
+:root { --fg:#e8e2d5; --accent:#c9b458; --bg:#14150f; --panel:#1b1c14; --line:#3b3d31; }
+* { box-sizing:border-box; }
+html, body { margin:0; height:100%; background:var(--bg); color:var(--fg); font:14px/1.5 ui-monospace,SFMono-Regular,Menlo,Consolas,monospace; }
+#layout { display:grid; grid-template-rows:auto minmax(0, 1fr); gap:.75rem; height:100%; padding-bottom:.75rem; }
+header { display:flex; flex-wrap:wrap; align-items:center; gap:8px; padding:10px 16px; background:var(--panel); border-bottom:1px solid var(--line); }
+header .brand { margin-right:12px; color:var(--accent); font-weight:bold; letter-spacing:.12em; text-decoration:none; }
+header .brand:hover { text-decoration:underline; }
+header button { padding:1px 10px; color:var(--fg); background:transparent; border:1px solid var(--line); border-radius:4px; font:inherit; font-size:12px; cursor:pointer; }
+header button:hover { border-color:var(--accent); color:var(--accent); }
+header form { display:flex; flex-wrap:wrap; gap:8px; margin-left:auto; }
+header input { padding:1px 8px; color:var(--fg); background:var(--bg); border:1px solid var(--line); border-radius:4px; font:inherit; font-size:12px; }
+
+#stage { position:relative; display:flex; align-items:center; justify-content:center; min-width:0; min-height:0; padding:0 .75rem; }
+
+/*
+ * HOW BIG THE CANVAS IS DRAWN, never how many pixels it has: those are the
+ * window's (Create, ResizeTo). GLFW writes the window's size on the element as
+ * an inline style and rewrites it, which only !important outranks.
+ *
+ * The shape is stated and the box may shrink, so the whole canvas is always in
+ * view at one scale: what is cut off can't be pressed.
+ *
+ * Behind it, the loading ring at its own size (96 of the canvas's 1024), for
+ * the time before anything can draw. The window's first picture covers it.
+ */
+canvas#canvas {
+  display:block; aspect-ratio:1024 / 768; min-height:0; max-width:100%; max-height:100%; width:auto !important; height:auto !important;
+  background:#0a0b08 url(/shell/loading.gif) center / 9.375% auto no-repeat; border:1px solid var(--line); border-radius:6px;
+  box-shadow:-1px -1px 5px rgba(100,0,228,.7), 1px 1px 5px rgba(0,0,255,.7);
+}
+
+/* Nothing is loading while the page waits for its start button. */
+#stage:has(> [data-start]) canvas#canvas { background-image:none; }
+
+/* Expanded, it is as big as the screen holds at that shape, bars beside it.
+   --etcs-vvh is the height the helper leaves a stage laid over the page; the
+   browser's own fullscreen has all of it. */
+#stage:is(:fullscreen, :-webkit-full-screen, .etcs-pseudo-full) { padding:0; }
+#stage:is(:fullscreen, :-webkit-full-screen, .etcs-pseudo-full) canvas#canvas {
+  width:min(100vw, calc(var(--etcs-vvh, 100vh) * 4 / 3)) !important; height:auto !important;
+  max-width:none; max-height:none; border:0; border-radius:0; box-shadow:none;
+}

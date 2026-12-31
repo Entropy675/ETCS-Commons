@@ -1,127 +1,39 @@
-# ETCS in the browser — window + canvas + shell
+# ETCS in the browser: a window on a canvas
 
-`index.html` is the WindowProvider page: it owns the wasm runtime, it owns the
-`<canvas id="canvas">` that a `Window` draws into, and it embeds
-`ShellProvider/scripts/www/index.html` as its terminal so the navigator is still
-there to type at.
+    etcs modules/WindowProvider/scripts/serve_web.etcs
+    then open https://localhost:8443/
 
-## Why the runtime lives HERE and the shell page is the sub-object
+`index.html` is a page with a canvas and one name, the script it starts:
 
-`GLFWWindow::CreateWindow` calls `emscripten_set_canvas_element_size("#canvas", …)`
-(OS/GLFWWindow.h), and that selector resolves in the RUNTIME's own document. So
-the canvas and the runtime cannot be in different frames — put the runtime in the
-iframe and `#canvas` is a selector for an element the runtime's document does not
-contain.
+    <canvas id="canvas"></canvas>
+    <script src="/shell/terminal.js" data-run="boot_paint.etcs"></script>
 
-The terminal has no such constraint: it is text in, text out. So the split runs
-the other way from what you might expect — this page holds the runtime and the
-canvas, and the shell page is embedded purely as the terminal VIEW, bridged over
-`postMessage`. One runtime, one set of modules, one ETCS.
+The runtime does the rest. It fetches that script, every script it runs or
+detaches, and the module of every type those spawn (`loaders/WebStart.h`), then
+starts. The terminal is the corner button every page has
+(`ShellProvider/scripts/www/README.md`).
 
-ONE TEXT PANE, WITH A FLOOR. Boot progress goes into that same terminal, through
-the replay buffer that already existed for runtime output produced during iframe
-load; the header keeps a one-LINE status (current step, red on failure) and
-nothing else.
+| File | What it is |
+|---|---|
+| `index.html` | the page |
+| `stage.css`, `stage_fullscreen.js` | how the canvas is drawn, and the expand button; Paint and the 3D page mount them too |
+| `boot_paint.etcs` | a paint session, the one the page starts |
+| `boot_canvas.etcs` | an empty canvas to run scenes on |
+| `boot.etcs` | a window and its input, nothing drawn |
 
-The terminal is also what the layout protects, because it is the thing you type
-into. At 62rem and wider the page is two columns -- canvas left, terminal right,
-both full height. Below that it stacks, and the terminal takes
-`clamp(15rem, 40%, 28rem)` while the canvas takes what is left and SHRINKS to fit.
-That order is deliberate: the canvas scales freely, since `Create()` sets its
-framebuffer and CSS only decides how big it is drawn, whereas a three-line
-terminal is useless -- and the first version let a 1024x768 canvas claim the
-height and handed the terminal the remainder. Measured: 45 lines at 1440x900, 39
-at 1100x800, 16 stacked at 900x800, 15 on a 420x740 phone, no page scrolling at
-any of them.
+## The canvas and the runtime are in one document
 
-The shell page detects being framed and skips its own boot entirely; served on
-its own it is unchanged and still works standalone. There is no second copy of
-the terminal: it is the same file, in both roles.
+`GLFWWindow::CreateWindow` calls `emscripten_set_canvas_element_size("#canvas", ...)`
+(OS/GLFWWindow.h), and that selector is looked up in the runtime's own document.
+A page that puts one of the two in a frame gives the window no canvas.
 
-## The layout: one exposed directory, everything else mounted by name
+## A script is served at the name it is called by
 
-Run the server FROM THE scripts DIRECTORY -- every path in `serve_web.etcs` is
-relative to it:
-
-    cd modules/WindowProvider/scripts && etcs serve_web.etcs
-
-The served tree is this directory:
-
-    index.html           this page      (a Directory node resolves "/" through it)
-    modules.json         the include list: modules, scripts, boot, glue
-    boot.etcs            handed to the runtime as argv[1]
-    etcs.js  etcs.wasm   build output, copied in
-    *.wasm               every provider named in modules.json
-
-and mounted into that same tree FILE BY FILE by `../serve_web.etcs`, each at the
-exact URL the page fetches it from, without exposing the directory it lives in:
-
-    /window_events.etcs  <- ../window_events.etcs   (the OS-side pump, itself)
-    /window_pointer.etcs <- ../window_pointer.etcs
-    /shell               <- ../../../ShellProvider/scripts/www/index.html
-
-(written from `serve_web.etcs`'s own directory those last three are
-`./window_events.etcs`, `./window_pointer.etcs` and
-`../../ShellProvider/scripts/www/index.html` -- one `..` fewer, because the script
-sits one level above this file.)
-
-WHY MOUNTS AND NOT COPIES. A page can only fetch what the server serves, and the
-runtime can only open what the page staged, so `detach window_events.etcs` in the
-browser needs that exact name to answer over HTTP. The reachable-by-URL set is
-whatever the tree holds, and a file one level up is not in it. The first version
-of this directory therefore held copies of all three -- which makes "the same pump
-script as the OS side" a claim a diff has to keep true rather than a fact.
-`FileHtmlPage.MountFile` takes one url path and one file, so one line per file
-serves the ORIGINAL at the name the page wants, and there is exactly one copy of
-each script in the repo.
-
-MountFile, NOT MountExternal, and the difference decides what those paths can even
-look like. MountExternal forwards to a `StaticHtmlPage`, whose `SetHtmlFromFile`
-canonicalises the path against the CURRENT WORKING DIRECTORY and refuses anything
-that leaves it -- "SECURITY VIOLATION: Path traversal blocked", then an empty page
-that resolves as a miss and 404s with no other sign. So `../..` to ShellProvider's
-page was unreachable from here by construction. It also caps at
-`ETCS_NETWORK_MAX_HEADER_SIZE`, answers `/`, `/index.html`, `/style.css` and
-`/app.js` rather than the one path asked for, and carries no extension to take a
-MIME type from -- `/window_events.etcs` came back as `text/html`, `ListPaths`
-advertised `/shell/app.js` and `/shell/style.css` that 404, and a real `.wasm`
-could not be mounted at all. `MountFile` opens the path as given and builds the
-same File-kind node `LoadFromDisk` builds: unbounded bytes, `Content-Type` from
-the disk name, one url path. MountExternal remains the right call for a page some
-other entity keeps rewriting -- it is the only mount kind that re-reads per
-request.
-
-It also means only this directory is ever exposed. The mounts are explicit and
-enumerable -- `tree.ListPaths()` at the end of the serve script prints the whole
-served surface, and a mount whose file could not be opened logs why and is ABSENT
-from that list rather than listed and empty.
-
-## One page entity, because "first match wins" is not what it sounds like
-
-`serve_web.etcs` gives the server exactly ONE `HtmlPage` child. That is a
-correctness requirement, not tidiness.
-
-`HttpServer::ResolvePath` walks its page children and takes the first that
-matches, and `run_website.etcs` says "whichever is attached first owns it". That
-holds ACROSS tags -- `typed_child_order_` really is attach order. It does NOT hold
-WITHIN one tag: that level is a `RIDList`, whose `entities` is an
-`unordered_map`, so `invoke_collect_rids` hands the siblings back in hash order.
-
-And every `StaticHtmlPage` answers `/` AND `/index.html` unconditionally, whatever
-content it was given (`kIndexPath`/`kHtmlPath`). So two `StaticHtmlPage` children
-of one server is a coin flip the hash re-tosses, and the symptom is the index page
-serving some other page's bytes -- which is exactly what
-`https://localhost:8443/index.html` returning `window_pointer.etcs` was.
-
-There is no separate landing page here because there does not need to be: a
-Directory node resolves `/` through its own `index.html` child, and this file is
-already that child. One page entity, no ordering to depend on. The same hazard is
-still latent in `run_website.etcs`, where `landing` and `chess_web.etcs`'s
-`board_page` are both `StaticHtmlPage` children of the same server.
-
-The consequence to know: the iframe's `src` is `shell`, a mount point, so this
-page expects to be served by `serve_web.etcs` rather than by any static file
-server. That is the trade for not duplicating ShellProvider's page.
+`detach paint_pointer.etcs` in the browser is a request for `paint_pointer.etcs`
+beside the page. `../window_mounts.etcs` serves each script from where its module
+keeps it, one `MountFile` a line, so there is one copy of each and only what is
+listed can be fetched. A site gives the page a path of its own by running the same
+list under a prefix (`scripts/site_apps.etcs`).
 
 ## Threads are fine here -- the constraint is WHEN, not whether
 
@@ -147,11 +59,14 @@ patch this page came with:
   browser's main thread, because the callback that would set it is delivered by
   the event loop the spin refuses to return to.
 
-Build, then copy the outputs into `www/`:
+Build:
 
     ace make loader etcs EMSCRIPTEN=1
     ace make module WindowProvider EMSCRIPTEN=1
     ace make module ShellProvider  EMSCRIPTEN=1
+
+They land in `bin/wasm/`, which `ShellProvider/scripts/shell_mounts.etcs` serves at
+`/wasm/`. Nothing is copied.
 
 No pool-size flag on that first line. `-sPTHREAD_POOL_SIZE=0` is already in the
 generated loader Makefile, and `-DPTHREAD_POOL_SIZE=0` would not set it anyway:
@@ -186,63 +101,23 @@ ETCS is in a module -- `etcs_cooperative_pause_ms`'s call sites are all
 WindowProvider, none are in the loader. With the flag on the loader alone, no
 sleep in the program is instrumented end to end.
 
-`modules.json`'s `"glue"` key names the file the page loads, so whatever the web
-path emits has to match it -- `etcs.js`, as written. An extensionless `etcs` is
-served as `application/octet-stream`, which the browser warns is not a valid
-JavaScript MIME type, and it lands on the same name as the NATIVE `etcs` binary in
-`bin/` -- `copy_loaders` then moves the glue over it. Naming the web output
-`etcs.js` is what keeps those two apart; see the ACE patch that goes with this.
+The web output is `etcs.js`, never a bare `etcs`: that is the native binary's name.
 
-## Why the navigator did not come up on this page: 30 missing GLFW symbols
+## The JavaScript names a module needs
 
-The shell page worked and this one did not, and the difference was never the
-canvas, the bridge, the load order, the thread pool or Asyncify. It was a link
-error that does not fail at link time.
+`WindowProvider.wasm` imports 30 `glfw*` functions. It is built with
+`-sUSE_GLFW=3`, which gives it the headers, but `-sSIDE_MODULE` emits no
+JavaScript, so `library_glfw.js` arrives only if the MAIN link asks for it.
 
-`WindowProvider.wasm` imports 30 `glfw*` functions. `etcs.wasm` exports exactly
-one of them (`glfwGetProcAddress`) and `etcs.js` contains no GLFW at all. The
-module is built with `-sUSE_GLFW=3`, which gives it the GLFW headers so it emits
-those imports -- but `-sSIDE_MODULE` emits no JavaScript, so `library_glfw.js`
-only arrives if the MAIN link asks for it, and it was not asking.
+The loader's Web link carries every JS-library `-s` flag that a module's Web
+profile declares (`ETCS_WEB_JSLIBS`, generated by ace from the module manifests),
+and it exports what the modules in `bin/wasm` import. So the modules are built
+first. A name that nothing defines fails that link, and `ace wasm link` compares
+the names of files that are already built.
 
-WHY THAT WAS SILENT. A `-sMAIN_MODULE` build needs
-`-sERROR_ON_UNDEFINED_SYMBOLS=0`, because a side module legitimately imports what
-it will find at runtime. So a symbol nobody defines is not rejected; emscripten
-hands the module a lazy stub instead (`proxyHandler.get` in the glue):
-
-    stubs[prop] = (...args) => { resolved ||= resolveSymbol(prop);
-                                 return resolved(...args) }
-
-`resolveSymbol` returns undefined and the program dies the first time that import
-is CALLED -- as `TypeError: resolved is not a function`, under
-`doRewind`/`handleSleep`, because the call happens inside `dlopen`'s asyncify
-rewind. Nothing in that stack names the symbol, which is why it read like a
-toolchain problem for several rounds.
-
-And it explains the two pages exactly. A stub that is never called never throws.
-The shell page never enters WindowProvider's code, so its 30 stubs sat unresolved
-and harmless; this page's `boot.etcs` calls `Window.Create` -> `CreateWindow` ->
-`glfwInit`, and dies there. `Window.Create` logs nothing on success and the throw
-is an async rejection, so the last line was "Window.Create got size" with no
-failure line after it. `run_script` never returned, `main` never fell through to
-`drive_main_loop_then_exit`, and there was no prompt.
-
-THE FIX IS IN ACE, not here: the loader's Web link now carries every JS-library
-`-s` flag any module's Web profile declares (`ETCS_WEB_JSLIBS`, generated from the
-module manifests -- `-sUSE_GLFW=3` from WindowProvider). Only the main module has
-glue, so only the main link can carry them, and the loader cannot know which
-modules will `dlopen` in, so it takes all of them.
-
-CHECKING IT WITHOUT A BROWSER. `tools/wasm_link_check.py` does the set difference
-the linker declined to do:
-
-    wasm_link_check.py bin/etcs.wasm bin/WindowProvider.wasm bin/ShellProvider.wasm
-
-It reads the wasm import and export sections directly (no emsdk, no wabt), folds
-in symbols the sibling side modules export and names the glue mentions, and lists
-what is left. On the binaries that produced this bug it prints the 30 `glfw*`
-names and reports ShellProvider as clean. Exit status is 1 when anything is
-missing, so it works as a post-build gate.
+A module that the loader was not linked with, and that needs a name this page
+does not have, is refused by name before it is opened (`web_names_missing`,
+core/DynamicLoader.h).
 
 ## ASYNCIFY is not available to this program, and the REPL lives on a Worker
 
@@ -275,8 +150,8 @@ that used it are arranged differently:
 
 Two consequences to know. `ctx`/`root` are `static` in the emscripten build of
 `main()` (`loaders/etcs.cc`), because main returns while the REPL thread is still
-using them. And `etcs_web_shell_write` uses `MAIN_THREAD_EM_ASM`: a Worker's JS
-scope has no `window`, so output would otherwise land in a Worker console.
+using them. And what is printed is handed to the page's thread to draw
+(`PrintBuf`, loaders/etcs.cc): a Worker has no document.
 
 The navigator also refuses a module it does not already have. The module set is
 fixed at boot, so an unknown name cannot be found, and letting it reach
@@ -285,7 +160,7 @@ emscripten's failure path.
 
 Verified in headless Chromium against a real build: cross-origin isolated, canvas
 1024x768, window created, `key edge open` and `pointer edge open` both reached,
-`Root>` live, a line typed in the embedded terminal round-tripping to the navigator
+`Root>` live, a line typed in the terminal round-tripping to the navigator
 and back, and zero page errors.
 
 ## The canvas: what draws, and the five things that stopped it
@@ -400,25 +275,18 @@ consecutive runs, with zero page errors.
 
 ## Specialising an empty canvas from the navigator
 
-`boot_canvas.etcs` is the other boot: device, window, surface, a 2D anchor and a
-frame pump, and then it stops. Everything after that is a script run from the
-prompt in the terminal -- and the navigator needs no verb for it, because a
-target ending in `.etcs` IS the run (see the script-execution branch of
-`repl_shell_loop_with`):
+`boot_canvas.etcs` (`data-run="boot_canvas.etcs"` in `index.html`) is the other
+start: device, window, surface, a 2D anchor and a frame pump, and then it stops.
+Everything after that is a script run from the prompt -- and the navigator needs no
+verb for it, because a target ending in `.etcs` IS the run (see the script-execution
+branch of `repl_shell_loop_with`):
 
     RenderProvider/scripts/scene_bars.etcs   anchor=scene
     RenderProvider/scripts/polygon_draw.etcs scene=scene view=view
 
 Those are RenderProvider's own scene scripts, mounted from where RenderProvider
-keeps them (`../serve_web.etcs`) and staged into the runtime's filesystem under
-the same paths (`modules.json`), which is also what makes the navigator list them
-next to the modules. One file per scene, read by both substrates.
-
-A NAME IN `modules.json` MAY BE A PATH. The page creates the directories before
-writing (`FS.mkdirTree`), so a script can be staged at the same relative path the
-OS side reads it from -- which is why `boot_paint.etcs`'s
-`detach RenderProvider/scripts/render_frames.etcs view=view` is spelled once for
-both and not twice.
+keeps them (`../window_mounts.etcs`) and fetched when they are run. One file per
+scene, read by both substrates.
 
 Preflight works here too, and is the fastest way to find out what a scene needs:
 

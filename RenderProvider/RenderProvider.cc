@@ -6,7 +6,8 @@
 // on why the clock and the Vulkan work sit on the sides they do).
 // Instance and ImageSurface stay BASIC -- neither has anything continuous
 // to carry.
-ETCS_MODULE_EXPORT_MAIN(RenderProvider, "Instance Device Surface ImageSurface PolygonDrawable2D CompositeDrawable2D Scene3D Camera3D TextLabel")
+ETCS_MODULE_EXPORT_MAIN(RenderProvider, "Instance Device Surface ImageSurface PolygonDrawable2D CompositeDrawable2D Scene3D Camera3D TextLabel Mesh Material Menu Throbber")
+ETCS_WEB_TAKES("kb=5600")
 
 // The Vulkan instance/device/queue/command pool. Spawn one, Create it,
 // hand its RID to every Surface.
@@ -26,7 +27,7 @@ ETCS_TAG_BLOCK_BASIC(Device,
 // GPU queue, and ProduceFrames/ConsumeFrames is that same Present driven by
 // a clock on another thread.
 ETCS_TAG_BLOCK_HYBRID(Surface,
-    (Create, SetTarget, ResizeTo, Clear, DrawRect, Blit, Compose, Present, Delete, RunDemo),
+    (Create, SetTarget, ResizeTo, Clear, DrawRect, Blit, Compose, BeforeFrame, Present, Delete, RunDemo),
     (ProduceFrames, ConsumeFrames))
 
 // An offscreen CPU-backed surface -- a layer. Same drawing verbs, no
@@ -44,7 +45,7 @@ ETCS_TAG_BLOCK_HYBRID(ImageSurface,
 // Draw is the whole subtree in one call, which is what a scene living in the
 // entity tree buys over one living in a script.
 ETCS_TAG_BLOCK_BASIC(PolygonDrawable2D,
-    Create, AddPoint, ClearPoints, SetFill, SetOrder, SetHidden, Draw, Clear, DrawRect, Blit, Delete)
+    Create, AddPoint, ClearPoints, SetOval, SetFill, SetOrder, SetHidden, Draw, Clear, DrawRect, Blit, Delete)
 
 // The merge point: a Drawable2D that owns pixels, so everything nested under
 // it renders into its buffer and reaches the destination as one Blit. Drawing
@@ -55,27 +56,44 @@ ETCS_TAG_BLOCK_BASIC(PolygonDrawable2D,
 // which is how what another provider holds arrives.
 ETCS_TAG_BLOCK_HYBRID(CompositeDrawable2D,
     (Create, SetPosition, SetOrder, SetBackground, SetRetain, SetHidden, MoveTo, ResizeTo,
-     Draw, Clear, DrawRect, Blit, Delete),
+     SetSubject, Draw, Clear, DrawRect, Blit, Delete),
     (ConsumePixels))
 
 // The 3D scene node: a box, self-similar with its children, which projects its
-// whole subtree into a camera against one depth buffer. HYBRID because of the
+// whole subtree onto a canvas, as a camera sees it, against one depth buffer. HYBRID because of the
 // input edge -- ConsumeInput is a stream consumer fed by a window's event
 // producer, which is how w/a/s/d reaches the scene without this module knowing
 // what a window is.
 ETCS_TAG_BLOCK_HYBRID(Scene3D,
     (Create, SetPosition, Move, SetColor, SetOrder, SetSpeed, SetDamping, SetSensitivity,
-     Impulse, Halt, Order, Look, SetEmissivity, SetVisible, Project, DepthAt, Delete),
+     Impulse, Halt, Order, Look, SetEmissivity, SetVisible, DepthAt, Delete,
+     Pose, SetMesh, SetMaterial, SetGlow, SetSmoke),
     (ConsumeInput, ConsumeLook))
 
-// The camera: a Drawable2D that owns pixels, filled by a scene rather than by
-// its children. Everything downstream treats it as an ordinary 2D node, which
-// is what lets a 3D view nest under a compositor, carry UI children, or blit
-// into a window with no case anywhere for "this one is 3D".
+// The shape a scene node is drawn with (Scene3D.SetMesh names one by RID).
+ETCS_TAG_BLOCK_BASIC(Mesh,
+    Create, Clear, Box, Sphere, Cylinder, Arrow, AddVertex, AddTriangle, AddBox,
+    Bend, Warp, Parts, CopyBent, Delete)
+
+// ...and its colour, by a RID likewise (Scene3D.SetMaterial).
+ETCS_TAG_BLOCK_BASIC(Material, Create, SetColor, Delete)
+
+// A panel of controls, drawn: a game's lobby.
+ETCS_TAG_BLOCK_BASIC(Menu,
+    Create, SetLine, SetLines, Focus, Hover, Point, SetPosition, MoveTo, SetOrder, SetHidden, Delete)
+
+// "ETCS" in a ring of dots whose colour goes round: what is on screen while
+// something is taking a while. SetHidden is its switch, and Watch hands the
+// switch to a state flag on another entity (Throbber.h).
+ETCS_TAG_BLOCK_BASIC(Throbber,
+    Create, SetSize, SetStep, SetDots, SetColors, SetTextColor, SetText,
+    SetPosition, SetOrder, SetHidden, Watch, CenterOn, SetPlate, Delete)
+
+// The camera: a view that projects a scene onto a canvas. A compositor whose
+// subject it is (SetSubject) is that canvas, and carries the UI as its children.
 ETCS_TAG_BLOCK_BASIC(Camera3D,
-    Create, SetPosition, SetOrder, SetBackground, MoveTo, ResizeTo,
-    LookAt, SetLens, SetScene, SetDeviceProjection,
-    Render, Draw, Clear, DrawRect, Blit, Delete)
+    Create, SetBackground, LookAt, SetLens, SetScene, SetDeviceProjection,
+    Draw, Delete)
 
 // Text, as a Drawable2D that also claims Glyphs -- so a caption is a CHILD of
 // whatever it labels and needs no drawing code at the call site. Its font is
@@ -83,5 +101,5 @@ ETCS_TAG_BLOCK_BASIC(Camera3D,
 // frame counter), and it draws through Surface_::DrawRect, so it lands on a
 // compositor, a camera, an offscreen layer or the device surface identically.
 ETCS_TAG_BLOCK_BASIC(TextLabel,
-    Create, SetText, SetSize, SetPosition, SetOrder, SetColor, SetBackground,
+    Create, SetText, SetSize, SetPosition, MoveTo, SetOrder, SetColor, SetBackground,
     SetPadding, SetHidden, BindFps, Measure, Rasterize, Draw, Delete)

@@ -4,6 +4,7 @@
 #include "../../../core_defs.h"
 #include "../../../ontology.h"
 #include "Contracts.h"
+#include "SceneTaker.h"
 
 #include <algorithm>
 #include <atomic>
@@ -12,6 +13,7 @@
 #include <cstring>
 #include <memory>
 #include <mutex>
+#include <thread>
 #include <vector>
 
 // ---------------------------------------------------------------------------
@@ -39,6 +41,12 @@
 // points in the compositor's space, and the compositor's buffer IS that
 // space, so the offset between them is zero. Whatever the compositor is
 // nested inside is the compositor's problem, resolved once, when IT is blitted.
+//
+// WHEN ITS VIEW SUBJECT IS A CAMERA this node is the camera's canvas: each
+// recomposition clears to the camera's sky, projects the camera's scene into
+// this buffer, and draws the children over it. The camera has no pixels and no
+// place in the tree; the canvas has both. The camera tells its canvases when
+// it or its scene changes (Camera3D.h), and is asked whether its scene moves.
 //
 // THE DIRTY EDGE IS Observable_'s, and it is per observer. This node has two
 // distinct observers and they used to share one read-and-clear bool:
@@ -75,7 +83,9 @@
 class CompositeDrawable2D : public Drawable2DBase<CompositeDrawable2D>,
                             public Pixels_,
                             public ClippableBase<CompositeDrawable2D>,
-                            public LifecycleBase<CompositeDrawable2D>
+                            public LifecycleBase<CompositeDrawable2D>,
+                            public FlatSink,
+                            public SceneSink
 {
 public:
     WIRE_TYPE_IDENTITY(CompositeDrawable2D);
@@ -102,7 +112,7 @@ public:
         // Watch my own subtree: the recompose gate in DrawInto is this
         // subscription being read. See the header comment.
         this->ObserveSelf();
-        this->addTag("active");
+        this->Establish();
         return true;
     }
 
@@ -145,6 +155,9 @@ public:
      * reason. The layout keeps writing whenever it likes and nothing it
      * writes takes effect in the middle of somebody reading.
      *
+     * WHAT IS SAID OF IT DOES NOT WAIT. Its View and its bounds are the new ones
+     * from here on (BoundsConcrete), and only the bytes follow later.
+     *
      * A LAYOUT PASS ALSO LANDS ATOMICALLY as a side effect, which is a
      * smaller bug fixed for free: Solve calls MoveTo and then ResizeTo, and
      * a frame that fell between them drew the node at its new size in its
@@ -161,6 +174,7 @@ public:
             m_pending_x = p.x;
             m_pending_y = p.y;
         }
+        stateGeometry();
         etcs_mark_observed(this);
         MarkObservedBelow();     // the frame my children sit in moved
         return true;
@@ -175,6 +189,7 @@ public:
             m_pending_w = s.width;
             m_pending_h = s.height;
         }
+        stateGeometry();
         etcs_mark_observed(this);
         return true;
     }
@@ -209,16 +224,23 @@ public:
 
     // ── Drawable2D_ dispatch ─────────────────────────────────────────────
 
-    Rect2D BoundsConcrete() override { return Rect2D{ m_x, m_y, m_w, m_h }; }
+    // Where it was last told to be, staged or not: a press or a layout that
+    // comes before the next composition is answered with the place it will find.
+    Rect2D BoundsConcrete() override
+    {
+        std::lock_guard<std::mutex> g(m_pending_mtx);
+        return m_pending ? Rect2D{ m_pending_x, m_pending_y, m_pending_w, m_pending_h } : Rect2D{ m_x, m_y, m_w, m_h };
+    }
 
     // Rectangular, and see the header comment for why that is the honest
     // answer rather than a simplification: the shape of a buffer is the
     // buffer.
     bool ContainsLocalConcrete(int32_t x, int32_t y) override
     {
+        const Rect2D b = BoundsConcrete();
         return x >= 0 && y >= 0
-            && x < static_cast<int32_t>(m_w)
-            && y < static_cast<int32_t>(m_h);
+            && x < static_cast<int32_t>(b.w)
+            && y < static_cast<int32_t>(b.h);
     }
 
     // ── Surface_ dispatch: these RASTERISE, they do not retain ───────────
@@ -231,6 +253,7 @@ public:
 
     void ClearConcrete(float r, float g, float b, float a) override
     {
+        if (FlatScene* flat = Saying()) { flat->Clear(); sayRect(*flat, m_in, r, g, b, a); return; }
         ClearTo(r, g, b, a);
     }
 
@@ -241,6 +264,12 @@ public:
         CurrentClip(cx, cy, cw, ch);
         clipToRegion(x, y, w, h, cx, cy, cw, ch);
         if (w == 0 || h == 0) return;
+        if (FlatScene* flat = Saying())
+        {
+            const int64_t ax = m_in.x0 + x, ay = m_in.y0 + y;
+            sayRect(*flat, m_in.with(RasterBox{ ax, ay, ax + w, ay + h }), r, g, b, a);
+            return;
+        }
         FillRect(x, y, w, h, r, g, b, a);
     }
 
@@ -260,7 +289,23 @@ public:
             return;
         }
         (void)w; (void)h;   // 1:1, as everywhere else on this side -- Pixels_::Composite
+        if (FlatScene* flat = Saying())
+        {
+            const int32_t ax = static_cast<int32_t>(m_in.x0) + x, ay = static_cast<int32_t>(m_in.y0) + y;
+            if (CompositeDrawable2D* node = render_as<CompositeDrawable2D>(source))
+                node->sayFrame(*flat, ax, ay, opacity, m_in);
+            else
+                flat->Picture(source->getRID(), px->PixelData(), px->PixelWidth(), px->PixelHeight(), 0,
+                              ax, ay, opacity, m_in);
+            return;
+        }
         Composite(*px, x, y, opacity);
+    }
+
+    // ── FlatSink ─────────────────────────────────────────────────────────
+    FlatScene* Saying() override
+    {
+        return m_sayer.load(std::memory_order_acquire) == std::this_thread::get_id() ? m_saying : nullptr;
     }
 
     // ── Clippable_ dispatch ──────────────────────────────────────────────
@@ -274,6 +319,33 @@ public:
     void DrawIntoConcrete(Surface_* dst) override
     {
         if (!dst) return;
+
+        /*
+         * WHAT THIS NODE VIEWS. With a camera as its subject this is the
+         * camera's canvas: each recomposition is the sky, the scene, then the
+         * children over them. Watching the camera is what has it tell this node
+         * when the picture is old (Camera3D.h).
+         */
+        ETCS::Held<Camera_> camera = viewed();
+        if (camera)
+            if (ETCS::IWireObservable* o = etcs_observable_of(&*camera)) o->Observe(getRID());
+
+        /*
+         * THE VIEW PROJECTS ON THE DEVICE, when it reaches one and `dst` is a
+         * canvas that draws flat frames. Nothing is composed here: the children
+         * are said onto that canvas, and a child that owns pixels is one picture
+         * in it.
+         */
+        if (!camera)
+            if (SceneTaker* to = render_as<SceneTaker>(dst))
+                if (Device* dev = DeviceProjectionRequested() ? render_as<Device>(DeviceSource()) : nullptr)
+                    if (FlatScene* flat = to->TakesFlat(dev->Names())) { say(*flat); return; }
+
+        // The camera's scene drawn by its device, when `dst` takes one: this
+        // raster is then what lies over it.
+        SceneTaker* taker = camera ? sceneTaker(dst, *camera) : nullptr;
+        const bool was_taken = m_taken;
+        m_taken = taker != nullptr;
 
         /*
  * THE ONE BRANCH THIS WHOLE FILE EXISTS FOR.
@@ -292,13 +364,26 @@ public:
         // Drawn_::Animating). Asking costs one virtual call per child on a
         // settled tree and is what lets a moving one schedule its own next
         // frame.
-        if (TakeObserved(getRID()) || anyChildAnimating())
+        // After a frame on the device this raster has none of what changed there.
+        const bool behind = m_said;
+        m_said = false;
+        // A camera is asked for a new picture when this canvas has a new size,
+        // which is applied by the recompose (applyPendingGeometry).
+        if (TakeObserved(getRID()) || (camera && (camera->Moving() || staged())) || anyChildAnimating()
+            || behind || m_taken != was_taken)
         {
             // No self-clear afterwards: recompose's own writes mark with
             // origin=this, so my own edge is skipped at the source. A child that
             // changes DURING the recompose still marks me, and is no longer
             // swallowed by a clear that could not tell the two apart.
-            recompose();
+            recompose(camera ? &*camera : nullptr);
+        }
+
+        if (taker)
+        {
+            const Point2D at = parentAbsoluteOrigin();
+            if (m_scene) taker->TakeScene(m_scene, *this, at.x + m_x, at.y + m_y);
+            return;
         }
 
         /*
@@ -334,7 +419,7 @@ public:
  * family verb and reads the live raster -- the old behaviour, and the only one
  * available there.
  */
-        if (Pixels_* dpx = render_as<Pixels_>(dst))
+        if (Pixels_* dpx = render_host_pixels(dst))
         {
             // Taken under the lock and drawn after it: writing and marking `dst`
             // publishes `dst`, which takes its own lock, and `dst` may be this
@@ -411,7 +496,11 @@ public:
 
     // ── Resizable_ / Lifecycle_ ──────────────────────────────────────────
 
-    WindowSize GetSizeConcrete() override { return WindowSize{ m_w, m_h }; }
+    WindowSize GetSizeConcrete() override
+    {
+        const Rect2D b = BoundsConcrete();
+        return WindowSize{ b.w, b.h };
+    }
 
     bool DeleteConcrete() override
     {
@@ -429,9 +518,48 @@ public:
     // A compositor animates when anything under it does -- so an outer
     // compositor asking this one gets the whole subtree's answer, and the
     // recursion terminates at leaves that inherit the family's default of no.
-    bool Animating() override { return anyChildAnimating(); }
+    // A scene in motion changes with nothing to mark, so the camera is asked.
+    bool Animating() override
+    {
+        if (anyChildAnimating()) return true;
+        ETCS::Held<Camera_> camera = viewed();
+        return camera && camera->Moving();
+    }
+
+    // Where the camera's scene is said, while its device draws this canvas.
+    DeviceScene* Recording() override
+    {
+        if (!m_taken) return nullptr;
+        // A new one while the surface still holds the last.
+        if (!m_scene || m_scene.use_count() > 1) m_scene = std::make_shared<DeviceScene>();
+        std::copy(m_sky, m_sky + 4, m_scene->view.clear);
+        return m_scene.get();
+    }
 
 private:
+    // The camera this node views, when its View subject is one.
+    ETCS::Held<Camera_> viewed()
+    {
+        const ETCS::RID s = this->Subject();
+        return s == this->getRID() ? ETCS::Held<Camera_>() : render_held<Camera_>(s);
+    }
+
+    /*
+     * A DEVICE IN THREE STEPS, all asked now: the camera's preference, a Device
+     * child of it that is open, and a surface that draws scenes with it
+     * (SceneTaker.h). A sky that lets the back through is drawn on the host,
+     * since what is behind it is there.
+     */
+    SceneTaker* sceneTaker(Surface_* dst, Camera_& camera)
+    {
+        void* p = camera.getInterfacePointer(ETCS::Buffer("View"));
+        View_* view = static_cast<View_*>(p);
+        if (!view || camera.Sky()[3] < 1.0f || !view->DeviceProjectionRequested()) return nullptr;
+        SceneTaker* to = render_as<SceneTaker>(dst);
+        Device* dev = to ? render_as<Device>(view->DeviceSource()) : nullptr;
+        return dev && to->TakesScene(dev->Names()) ? to : nullptr;
+    }
+
     /*
  * Rebuild the buffer from the subtree: reset, clip to our own extent, draw
  * every Drawable child into OURSELVES, unclip.
@@ -460,6 +588,12 @@ private:
         m_pending   = true;
         m_pending_x = m_x;  m_pending_y = m_y;
         m_pending_w = m_w;  m_pending_h = m_h;
+    }
+
+    bool staged()
+    {
+        std::lock_guard<std::mutex> g(m_pending_mtx);
+        return m_pending;
     }
 
     /*
@@ -494,7 +628,18 @@ private:
         if (nw == m_w && nh == m_h) { stateGeometry(); return; }
 
         // Pixels off a stream are written on another thread (SizeLock).
-        std::lock_guard<std::mutex> sized(SizeLock());
+        std::shared_ptr<Painter> painter;
+        {
+            std::lock_guard<std::mutex> sized(SizeLock());
+            resizeRaster(nw, nh);
+            painter = m_painter.lock();
+        }
+        stateGeometry();
+        if (painter) painter->DrawAgain(*this);
+    }
+
+    void resizeRaster(uint32_t nw, uint32_t nh)
+    {
         std::vector<uint8_t> old;
         const uint32_t ow = m_w;
         // Sized from the BUFFER, not from m_w: they agree today and a copy
@@ -508,7 +653,6 @@ private:
         m_w = nw;
         m_h = nh;
         Allocate(m_w, m_h);
-        stateGeometry();
 
         if (!old.empty())
         {
@@ -567,7 +711,7 @@ private:
         m_log_window_n  = 0;
     }
 
-    void recompose()
+    void recompose(Camera_* camera)
     {
         // ONE CHANGE, NOT ONE PER CHILD. Every child's draw below writes these
         // pixels through Pixels_ and each of those marks; batched, the walk to the
@@ -578,7 +722,15 @@ private:
         ++m_recompositions;
         logRecompose();
         // See SetRetain: a canvas's buffer is the picture, not a derived image.
-        if (!m_retain) ClearTo(m_bg[0], m_bg[1], m_bg[2], m_bg[3]);
+        // With a camera the frame begins as its picture; with none, or none it
+        // can give, as this node's background.
+        bool projected = false;
+        if (camera)
+        {
+            std::copy(camera->Sky(), camera->Sky() + 4, m_sky);
+            projected = camera->Render(this);
+        }
+        if (!projected && !m_retain) ClearTo(m_bg[0], m_bg[1], m_bg[2], m_bg[3]);
 
         PushClip(0, 0, m_w, m_h);
 
@@ -675,6 +827,7 @@ private:
     {
         std::vector<uint8_t> pixels;
         uint32_t             w = 0, h = 0;
+        uint64_t             version = 0;   // which publication
     };
     void publish()
     {
@@ -695,7 +848,51 @@ private:
         std::memcpy(m_front->pixels.data(), src, n);
         m_front->w = m_w;
         m_front->h = m_h;
+        m_front->version = ++m_publications;
     }
+
+    // ── on the device (SceneTaker.h) ─────────────────────────────────────
+
+    // What the compose walk would leave here, said onto the canvas. A retained
+    // node's own picture lies under the children, as it does in its raster.
+    void say(FlatScene& flat)
+    {
+        applyPendingGeometry();     // what a recompose does first
+        const Point2D base = parentAbsoluteOrigin();
+        const int32_t x = base.x + m_x, y = base.y + m_y;
+        m_in = RasterBox{ x, y, static_cast<int64_t>(x) + m_w, static_cast<int64_t>(y) + m_h };
+        if (m_retain) sayFrame(flat, x, y, 1.0f, m_in);
+        else          sayRect(flat, m_in, m_bg[0], m_bg[1], m_bg[2], m_bg[3]);
+        m_saying = &flat;
+        m_sayer.store(std::this_thread::get_id(), std::memory_order_release);
+        drawChildren(this);
+        m_sayer.store(std::thread::id(), std::memory_order_release);
+        m_saying = nullptr;
+        m_said = true;
+    }
+
+    // The published frame, as one picture at (x, y).
+    void sayFrame(FlatScene& flat, int32_t x, int32_t y, float opacity, const RasterBox& in)
+    {
+        std::shared_ptr<const Frame> frame;
+        {
+            std::lock_guard<std::mutex> g(m_front_mtx);
+            if (!m_front || m_front->pixels.empty()) publishLocked();   // first sight of this node
+            frame = m_front;
+        }
+        if (!frame->pixels.empty())
+            flat.Picture(getRID(), frame->pixels.data(), frame->w, frame->h, frame->version, x, y, opacity, in);
+    }
+
+    static void sayRect(FlatScene& flat, const RasterBox& box, float r, float g, float b, float a)
+    { flat.Rect(box, toByte(r), toByte(g), toByte(b), toByte(a)); }
+
+    // Set for the length of say(), on its thread: where the verbs go.
+    FlatScene*                   m_saying = nullptr;
+    std::atomic<std::thread::id> m_sayer{};
+    RasterBox                    m_in{};            // this node, on the canvas
+    bool                         m_said = false;    // the last draw was on the device
+    uint64_t                     m_publications = 0;
 
     std::shared_ptr<Frame> m_front;
     std::mutex             m_front_mtx;
@@ -710,6 +907,10 @@ private:
     uint32_t   m_pending_w = 0, m_pending_h = 0;
     float    m_bg[4] = {0.0f, 0.0f, 0.0f, 0.0f};
     uint64_t m_recompositions = 0;
+    // The camera's sky, and whether its device draws the scene: and the scene.
+    float                        m_sky[4] = {0.0f, 0.0f, 0.0f, 0.0f};
+    bool                         m_taken = false;
+    std::shared_ptr<DeviceScene> m_scene;
     // The log's window, not the counter's -- see logRecompose. Touched only from
     // recompose, which is single-threaded by construction.
     uint64_t m_log_window_ms = 0;

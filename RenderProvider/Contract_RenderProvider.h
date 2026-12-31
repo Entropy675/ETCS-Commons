@@ -28,13 +28,12 @@
 #include "RenderProvider/PolygonDrawable2D.h"
 #include "RenderProvider/CompositeDrawable2D.h"
 
-// The 3D pair, and CPU-only for the same reason ImageSurface is: the
-// projection is arithmetic and a depth test, with no device object anywhere in
-// it. Scene3D fills a camera's Pixels_ and Camera3D owns those pixels, so the
-// result reaches the GPU by the route every other CPU-side surface already
-// takes -- one Blit into a VulkanSurface. A device-side renderer would be a
-// second concrete Drawable3D under OS/, selected here; it would not change a
-// line of either header, which is the point of the seam being Project.
+// The 3D pair, the same on every platform: the projection is arithmetic and a
+// depth test. Scene3D fills a camera's Pixels_, and those reach the GPU by the
+// route every other CPU-side surface takes, one Blit into the surface. Where
+// that surface draws scenes on its device, Scene3D says the scene instead, and
+// the surface under OS/ draws it (SceneTaker.h).
+#include "RenderProvider/Mesh.h"
 #include "RenderProvider/Scene3D.h"
 #include "RenderProvider/Camera3D.h"
 
@@ -43,6 +42,8 @@
 // the frame loop, not of the Surface family, so the type has to be complete
 // here rather than reachable by family name.
 #include "RenderProvider/TextLabel.h"
+#include "RenderProvider/Menu.h"
+#include "RenderProvider/Throbber.h"
 #include "RenderProvider/Pictures.h"
 
 /*
@@ -56,7 +57,8 @@
  */
 #define RENDERPROVIDER_LEAVES(X) \
     X(Instance) X(Device) X(Surface) X(ImageSurface) X(PolygonDrawable2D) \
-    X(CompositeDrawable2D) X(Scene3D) X(Camera3D) X(TextLabel)
+    X(CompositeDrawable2D) X(Scene3D) X(Camera3D) X(TextLabel) \
+    X(Mesh) X(Material) X(Menu) X(Throbber)
 
 template <typename I, typename Leaf>
 inline I* render_leaf_as(ETCS::Entity* e)

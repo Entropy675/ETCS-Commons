@@ -3,13 +3,15 @@
 
 #include "../../../ontology.h"
 #include "../RenderProvider/Contracts.h"
+#include "../RenderProvider/FrameCall.h"
+#include "../RenderProvider/FrameTimes.h"
 #include "CanvasInstance.h"
 
 #include <algorithm>
 #include <array>
-#include <chrono>
 #include <mutex>
 #include <cstring>
+#include <memory>
 #include <string>
 #include <vector>
 
@@ -41,8 +43,8 @@
  *     flash a cleared or half-composited frame. Foreign modules never name
  *     this type; they mark when a logical frame is finished.
  *
- *   - Blit accepts any Pixels_ source, so a PaintProvider layer or a Camera3D's
- *     projection composites onto the window with the same call it uses to
+ *   - Blit accepts any Pixels_ source, so a PaintProvider layer or a camera's
+ *     canvas composites onto the window with the same call it uses to
  *     composite onto another layer.
  *
  *   - Present is the only browser-specific code in the file: the front buffer
@@ -54,23 +56,34 @@
  * ImageData, so presenting is one putImageData over the buffer -- no conversion,
  * no repack, no intermediate copy on the C++ side.
  *
- * WHAT IT DOES NOT DO. There is no device here, so a Renderable source cannot be
- * composited (it has no host bytes to read) and nothing is accelerated. A
- * device-backed browser surface is a second concrete type beside this one,
- * selected by the same typedef in Contract_RenderProvider.h; it would claim
- * RenderableBase instead and change nothing above it.
+ * A FLAT VIEW CAN BE THE GPU'S TOO (SceneTaker). A root compositor that reaches
+ * a device says its children here as pictures and rectangles, and the device
+ * draws the whole canvas from them: this raster then holds only the clear.
+ *
+ * A 3D SCENE CAN BE THE GPU'S (SceneTaker). A camera that reaches a device
+ * hands over its scene and what its children drew. The children's picture goes
+ * into this raster like any other, and it is clear where the scene shows; the
+ * page draws the scene, which the device made in a canvas of its own (WebGpu.h),
+ * and the raster over it. So everything flat is this raster
+ * either way, and the element on the page holds the whole picture. The raster's
+ * bytes are not the whole picture then: a reader of them finds the scene's
+ * place clear.
+ *
+ * WHAT IT DOES NOT DO. A Renderable source cannot be composited: it has no host
+ * bytes to read.
  */
 class CanvasSurface : public SurfaceBase<CanvasSurface>,
                        public Pixels_,
                        public PresentableBase<CanvasSurface>,
                        public LifecycleBase<CanvasSurface>,
-                       public ObservableBase<CanvasSurface>
+                       public ObservableBase<CanvasSurface>,
+                       public SceneTaker
 {
 public:
     WIRE_TYPE_IDENTITY(CanvasSurface);
 
     CanvasSurface()  = default;
-    ~CanvasSurface() = default;
+    ~CanvasSurface() { dropScenes(); }
 
     /*
      * The parent link IS the binding between a surface and the window it draws
@@ -118,7 +131,7 @@ public:
         }
         Allocate(size.width, size.height);
         this->FollowResize(parent);
-        this->addTag("active");
+        this->Establish();
         ETCS_LOG("CanvasSurface", "ready (RID:" << getRID() << ") " << size.width
                  << "x" << size.height << " -- presenting to #" << m_target
                  << (TargetExists() ? "." : " (NO SUCH ELEMENT on the page yet)."));
@@ -157,6 +170,7 @@ public:
         {
             std::lock_guard<std::mutex> lock(m_rasterMutex);
             m_target = element_id;
+            m_walk   = true;
         }
         ETCS_LOG("CanvasSurface", "target -> #" << m_target
                  << (TargetExists() ? "" : " (NO SUCH ELEMENT on the page)"));
@@ -194,6 +208,8 @@ public:
         Allocate(sz.width, sz.height);
         m_front.clear();
         m_front_w = m_front_h = 0;
+        m_walk   = true;
+        m_walked = false;
         return true;
     }
 
@@ -210,6 +226,9 @@ public:
     {
         std::lock_guard<std::mutex> lock(m_rasterMutex);
         m_clearColor = { r, g, b, a };
+        m_scene.reset();
+        m_flatTaken = false;
+        m_frames.DrawnOnGpu(false);
         uint8_t* data = PixelData();
         if (!data) return;
         const uint8_t px[4] = {
@@ -329,6 +348,54 @@ public:
         }
     }
 
+    // ── SceneTaker ───────────────────────────────────────────────────────────
+
+    // One scene a frame. A second camera draws on the host, over this one.
+    bool TakesScene(ETCS::RID instance) override
+    {
+        if (m_scene) return false;
+        const ETCS::Held<CanvasInstance> gpu = render_held<CanvasInstance>(instance);
+        const int32_t number = gpu ? gpu->DeviceNumber() : 0;
+        if (number <= 0) return false;
+        m_sceneGpu    = instance;
+        m_sceneNumber = number;
+        m_frames.DrawnOnGpu(true);
+        return true;
+    }
+
+    void TakeScene(std::shared_ptr<const DeviceScene> scene, const Pixels_& over, int32_t x, int32_t y) override
+    {
+        std::lock_guard<std::mutex> lock(m_rasterMutex);
+        // It BECOMES what is there: the scene is opaque, so nothing under the
+        // camera shows.
+        const RasterBox at = RasterBox{ 0, 0, PixelWidth(), PixelHeight() }
+            .with(RasterBox{ x, y, static_cast<int64_t>(x) + over.PixelWidth(), static_cast<int64_t>(y) + over.PixelHeight() });
+        for (int64_t row = at.y0; row < at.y1 && !at.empty(); ++row)
+            std::memcpy(PixelData() + static_cast<size_t>(row) * PixelStride() + static_cast<size_t>(at.x0) * 4,
+                        over.PixelData() + static_cast<size_t>(row - y) * over.PixelStride() + static_cast<size_t>(at.x0 - x) * 4,
+                        static_cast<size_t>(at.x1 - at.x0) * 4);
+        m_scene  = std::move(scene);
+        m_sceneX = x;
+        m_sceneY = y;
+    }
+
+    // One flat frame, and only onto an opaque clear: the device's canvas lays
+    // over nothing.
+    FlatScene* TakesFlat(ETCS::RID instance) override
+    {
+        if (m_flatTaken || m_scene || m_clearColor[3] < 1.0f) return nullptr;
+        const ETCS::Held<CanvasInstance> gpu = render_held<CanvasInstance>(instance);
+        const int32_t number = gpu ? gpu->DeviceNumber() : 0;
+        if (number <= 0) return nullptr;
+        if (number != m_sceneNumber || instance != m_sceneGpu) m_flat.Forget();
+        m_sceneGpu    = instance;
+        m_sceneNumber = number;
+        m_flatTaken        = true;
+        m_frames.DrawnOnGpu(true);
+        m_flat.Begin(PixelWidth(), PixelHeight());
+        return &m_flat;
+    }
+
     // ── Presentable_ dispatch ────────────────────────────────────────────────
     /*
      * Snapshot back -> front under the lock, then putImageData the front with
@@ -341,36 +408,64 @@ public:
         if (Retired()) return;
 
         PollResize();
+        m_frames.Start();
 
         uint32_t w = 0, h = 0;
         std::string target;
+        std::shared_ptr<const DeviceScene> scene;
+        std::array<float, 4> behind;
+        int32_t scene_x = 0, scene_y = 0;
+        bool flat = false;
         {
             std::lock_guard<std::mutex> lock(m_rasterMutex);
             const uint8_t* data = PixelData();
             w = PixelWidth();
             h = PixelHeight();
             if (!data || w == 0 || h == 0) return;
-            /*
-             * ONE COPY, INTO THE FRONT BUFFER, and it is the front buffer that
-             * ships. There were three before: back -> m_front, m_front -> a
-             * local snapshot, and the local -> the page. At 1024x768 that is
-             * 3 MB copied twice more than the boundary requires, every frame,
-             * on a worker -- and nothing ever read m_front, so the middle
-             * buffer the comment above describes was not a front buffer at all,
-             * only a write nobody consumed.
-             *
-             * m_front is still the thing handed over, which is what makes the
-             * remaining copy load-bearing rather than incidental: the lock is
-             * released before the proxy call, so the page must be reading
-             * something the drawers cannot move under it.
-             */
-            m_front.resize(static_cast<size_t>(w) * h * 4);
-            std::memcpy(m_front.data(), data, m_front.size());
-            m_front_w = w;
-            m_front_h = h;
-            target = m_target;
+            // Under a bound root a frame is a walk of it, and without a walk
+            // since the last one the canvas shows this picture already.
+            if (m_composeRoot != 0 && !m_walked) return;
+            m_walked = false;
+            if (m_flatTaken) { target = m_target; behind = m_clearColor; flat = true; }
+            else
+            {
+                /*
+                 * ONE COPY, INTO THE FRONT BUFFER, and it is the front buffer that
+                 * ships. There were three before: back -> m_front, m_front -> a
+                 * local snapshot, and the local -> the page. At 1024x768 that is
+                 * 3 MB copied twice more than the boundary requires, every frame,
+                 * on a worker -- and nothing ever read m_front, so the middle
+                 * buffer the comment above describes was not a front buffer at all,
+                 * only a write nobody consumed.
+                 *
+                 * m_front is still the thing handed over, which is what makes the
+                 * remaining copy load-bearing rather than incidental: the lock is
+                 * released before the proxy call, so the page must be reading
+                 * something the drawers cannot move under it.
+                 */
+                m_front.resize(static_cast<size_t>(w) * h * 4);
+                std::memcpy(m_front.data(), data, m_front.size());
+                m_front_w = w;
+                m_front_h = h;
+                target  = m_target;
+                scene   = m_scene;
+                behind  = m_clearColor;
+                scene_x = m_sceneX;
+                scene_y = m_sceneY;
+            }
         }
+        if (flat) { presentFlat(target, behind); return; }
         if (m_front.empty()) return;
+        const int32_t* gpu = nullptr;
+        if (scene)
+        {
+            // Held to the end: the page finds the device by this one's address.
+            const ETCS::Held<CanvasInstance> instance = render_held<CanvasInstance>(m_sceneGpu);
+            if (instance) gpu = m_scenes.Pack(*scene, behind.data(), instance->Handle(), m_sceneNumber, surfaceId());
+            m_sceneHandle = instance ? instance->Handle() : 0;
+        }
+        m_frames.Stop();
+        if (scene && !gpu) { walkAgain(); return; }
 
 #if defined(__EMSCRIPTEN__)
         /*
@@ -381,7 +476,13 @@ public:
          * stringify a fragment of the code. Commas inside a call's parentheses
          * (putImageData, subarray) are fine.
          */
-        MAIN_THREAD_EM_ASM({
+        // The page's own share, timed there: this thread's wait for the page to
+        // take the call is no work of the frame's (FrameTimes.h). Below 0: the
+        // device went, and the canvas keeps the picture it has.
+        const double took = MAIN_THREAD_EM_ASM_DOUBLE({
+            var began = performance.now();
+            var scene = $4 ? Module.etcsGpu.draw($4) : null;
+            if ($4 && !scene) return -1;
             var w = $1;
             var h = $2;
             var id = UTF8ToString($3);
@@ -391,19 +492,41 @@ public:
             // bug a second canvas exists to avoid. A missing element draws
             // nothing; Create already said so in the log.
             var canvas = document.getElementById(id);
-            if (!canvas) return;
+            if (!canvas) return 0;
             // The framebuffer is authoritative: a canvas whose backing store is a
             // different size would scale the bytes instead of showing them.
             if (canvas.width !== w)  canvas.width  = w;
             if (canvas.height !== h) canvas.height = h;
             var ctx = canvas.getContext('2d');
-            if (!ctx) return;   // a WebGL context was taken on this canvas
+            if (!ctx) return 0;   // a WebGL context was taken on this canvas
             var img = ctx.createImageData(w, h);
             img.data.set(HEAPU8.subarray($0, $0 + w * h * 4));
-            ctx.putImageData(img, 0, 0);
-        }, m_front.data(), w, h, target.c_str());
+            // Under a scene the raster is drawn, from a canvas of its own, and
+            // not put on this one: a phone's card leaves a tile it drew the same
+            // last frame alone, and the bytes put there since would stay.
+            if (scene) {
+                var over = canvas.etcsOver;
+                if (!over || over.width !== w || over.height !== h) over = canvas.etcsOver = new OffscreenCanvas(w, h);
+                over.getContext('2d').putImageData(img, 0, 0);
+                ctx.globalCompositeOperation = 'copy';
+                ctx.drawImage(scene, $5, $6);
+                ctx.globalCompositeOperation = 'source-over';
+                ctx.drawImage(over, 0, 0);
+            } else ctx.putImageData(img, 0, 0);
+            // A browser may drop a canvas's picture and say so once it can be
+            // drawn again. A still tree sends no new frame, so this one goes back,
+            // and a scene is asked for again: its own canvas keeps no picture.
+            var gpu = $7;
+            canvas.oncontextrestored = function() {
+                ctx.putImageData(img, 0, 0);
+                if (gpu) Module.etcsGpu.again(gpu);
+            };
+            return performance.now() - began;
+        }, m_front.data(), w, h, target.c_str(), gpu, scene_x, scene_y, gpu ? m_sceneHandle : 0);
+        if (took < 0.0) { walkAgain(); return; }
+        m_frames.Add(took);
 #endif
-        notePresent();
+        m_frames.Presented();
     }
 
     // ── Resizable_ dispatch ──────────────────────────────────────────────────
@@ -415,29 +538,45 @@ public:
 
     // ── the compose root ─────────────────────────────────────────────────────
     //
-    // Bind a Drawable root and every frame starts with Clear and re-walks it;
-    // bind zero and whatever a script drew is retained. Exclusive by
-    // construction rather than by a flag, because a bound root clears first.
+    // Bind a Drawable root and a frame is Clear and a walk of it, taken when
+    // something under the root changed or it animates. Otherwise the canvas
+    // keeps the last one, and the tick costs the question. Bind zero and
+    // whatever a script drew is retained. Exclusive by construction rather than
+    // by a flag, because a bound root clears first.
 
     void SetComposeRoot(ETCS::RID root)
     {
         std::lock_guard<std::mutex> lock(m_rasterMutex);
         m_composeRoot = root;
+        m_walk        = true;
     }
     ETCS::RID ComposeRoot() const { return m_composeRoot; }
 
     bool RecomposeBound()
     {
         if (Retired()) return false;
+        // Nobody can see it. What changed stays marked, for the walk when shown.
+        if (PageHidden()) return false;
+
+        PollResize();
 
         ETCS::RID root_rid;
         std::array<float, 4> clear;
+        bool walk;
         {
             std::lock_guard<std::mutex> lock(m_rasterMutex);
             root_rid = m_composeRoot;
             clear    = m_clearColor;
+            walk     = m_walk;
+            m_walk   = false;
         }
         if (root_rid == 0) return false;
+        // The canvas holds a picture of the device's, and that one is gone.
+        if (m_sceneGpu)
+        {
+            const ETCS::Held<CanvasInstance> gpu = render_held<CanvasInstance>(m_sceneGpu);
+            if (!gpu || gpu->DeviceNumber() != m_sceneNumber) { m_sceneGpu = 0; walk = true; }
+        }
 
         ETCS::Held<Drawn_> root = render_held<Drawn_>(root_rid);
         if (!root)
@@ -448,15 +587,29 @@ public:
             return false;
         }
 
+        // An edge of the frame's own: the walk takes the one under this
+        // surface's RID, and a change that lands during the walk has to be
+        // here for the next tick. A root that is not Observable is walked.
+        ETCS::IWireObservable* seen = etcs_observable_of(static_cast<ETCS::Entity*>(root.get()));
+        if (walk && seen) m_frameEdge = seen->Observe(getRID() ^ kFrame);
+        const bool changed = !seen || seen->TakeObserved(m_frameEdge);
+        if (!walk && !changed && !root->Animating()) return false;
+
+        m_frames.Start();
         ClearConcrete(clear[0], clear[1], clear[2], clear[3]);
         root->DrawInto(this);
+        m_frames.Stop();
+        std::lock_guard<std::mutex> lock(m_rasterMutex);
+        m_walked = true;
         return true;
     }
 
-    // The rate this surface is sustaining, sampled at Present because that is
-    // the instant a frame reached the screen. Exponential rather than a window:
-    // the only consumer is a human reading a number (TextLabel::BindFps).
-    float Fps() const { return m_fps; }
+    // What this surface's last frames took. A tick that walked nothing is no
+    // frame and isn't in it.
+    const FrameTimes& Frames() const { return m_frames; }
+
+    // Whom the frame edge tells before it draws (FrameCall.h).
+    FrameCall& Before() { return m_before; }
 
     // ── Lifecycle_ ───────────────────────────────────────────────────────────
     //
@@ -468,6 +621,7 @@ public:
         ETCS_LOG("CanvasSurface", "release: unbinding the compose root and marking the "
                  "surface dead (RID:" << getRID() << ").");
         SetComposeRoot(0);
+        dropScenes();
         m_dead = true;
     }
 
@@ -479,6 +633,63 @@ public:
     bool Retired() const { return m_dead || Released(); }
 
     bool IsActive() const { return !Retired() && PixelWidth() != 0; }
+
+    // ── the page's frames ────────────────────────────────────────────────────
+    //
+    // For the frame edge (RenderProvider.h, ProduceFrames). One ask is one
+    // requestAnimationFrame, so the page runs nothing for an edge that is not
+    // waiting. Each ask has a number, and its frame leaves the number in a word
+    // and crosses, which is what a sleeping body wakes on (SignalContext.h). The
+    // word only goes forward: a frame answers every ask made before it and none
+    // made after. The frame's time isn't used: a browser can give two frames the
+    // same one. A hidden tab is given no frames: the page says when it is hidden
+    // (WatchPage), and the edge beats on its own until shown.
+    bool PageHidden() const { return pageHidden().load(std::memory_order_acquire) != 0; }
+
+    // Once for the module: the page's visibility, now and at every change.
+    static void WatchPage()
+    {
+        static std::atomic<bool> watched{false};
+        if (watched.exchange(true)) return;
+#if defined(__EMSCRIPTEN__)
+        MAIN_THREAD_ASYNC_EM_ASM({
+            var hidden = $0 >>> 2;
+            var crossings = $1 >>> 2;
+            var say = function() {
+                Atomics.store(HEAP32, hidden, document.hidden ? 1 : 0);
+                Atomics.add(HEAP32, crossings, 1);
+                Atomics.notify(HEAP32, crossings);
+            };
+            document.addEventListener('visibilitychange', say);
+            say();
+        }, static_cast<int>(reinterpret_cast<uintptr_t>(&pageHidden())),
+           static_cast<int>(reinterpret_cast<uintptr_t>(&ETCS::Crossings())));
+#endif
+    }
+
+    uint32_t AskFrame()
+    {
+        const uint32_t ask = frameAsks().fetch_add(1, std::memory_order_relaxed) + 1;
+#if defined(__EMSCRIPTEN__)
+        MAIN_THREAD_ASYNC_EM_ASM({
+            var at = $0 >>> 2;
+            var crossings = $1 >>> 2;
+            var ask = $2 | 0;
+            requestAnimationFrame(function() {
+                if (((ask - Atomics.load(HEAP32, at)) | 0) > 0) Atomics.store(HEAP32, at, ask);
+                Atomics.add(HEAP32, crossings, 1);
+                Atomics.notify(HEAP32, crossings);
+            });
+        }, static_cast<int>(reinterpret_cast<uintptr_t>(&pageFrame())),
+           static_cast<int>(reinterpret_cast<uintptr_t>(&ETCS::Crossings())),
+           static_cast<int>(ask));
+#endif
+        return ask;
+    }
+    bool FrameCame(uint32_t ask) const
+    {
+        return static_cast<int32_t>(pageFrame().load(std::memory_order_acquire) - ask) >= 0;
+    }
 
     // ── Lifecycle_ ───────────────────────────────────────────────────────────
 
@@ -511,6 +722,79 @@ public:
     }
 
 private:
+    // One for the module's life: an ask still waiting when its surface goes
+    // writes into nothing that was freed.
+    static std::atomic<uint32_t>& frameAsks()
+    {
+        static std::atomic<uint32_t> asks{0};
+        return asks;
+    }
+    static std::atomic<uint32_t>& pageFrame()
+    {
+        static std::atomic<uint32_t> at{0};
+        return at;
+    }
+    static std::atomic<uint32_t>& pageHidden()
+    {
+        static std::atomic<uint32_t> hidden{0};
+        return hidden;
+    }
+
+    void walkAgain()
+    {
+        std::lock_guard<std::mutex> lock(m_rasterMutex);
+        m_walk = true;
+    }
+
+    int32_t surfaceId() const { return static_cast<int32_t>(reinterpret_cast<uintptr_t>(this)); }
+
+    // The flat frame, drawn by the device and put on the canvas whole. No byte
+    // of this raster goes to the page.
+    void presentFlat(const std::string& target, const std::array<float, 4>& behind)
+    {
+        m_flat.Sweep([](uint64_t rid) { return render_any_entity(static_cast<ETCS::RID>(rid)) != nullptr; });
+        const int32_t* frame = nullptr;
+        // Held to the end: the page finds the device by this one's address.
+        const ETCS::Held<CanvasInstance> instance = render_held<CanvasInstance>(m_sceneGpu);
+        if (instance) frame = m_scenes.PackFlat(m_flat, behind.data(), instance->Handle(), m_sceneNumber, surfaceId());
+        m_sceneHandle = instance ? instance->Handle() : 0;
+        m_frames.Stop();
+        if (!frame) { walkAgain(); return; }
+
+#if defined(__EMSCRIPTEN__)
+        const double took = MAIN_THREAD_EM_ASM_DOUBLE({
+            var began = performance.now();
+            var drawn = Module.etcsGpu.flat($0);
+            if (!drawn) return -1;
+            var canvas = document.getElementById(UTF8ToString($1));
+            if (!canvas) return 0;
+            if (canvas.width !== $2) canvas.width = $2;
+            if (canvas.height !== $3) canvas.height = $3;
+            var ctx = canvas.getContext('2d');
+            if (!ctx) return 0;
+            ctx.globalCompositeOperation = 'copy';
+            ctx.drawImage(drawn, 0, 0);
+            ctx.globalCompositeOperation = 'source-over';
+            // A canvas the browser dropped is drawn again from a new frame.
+            var gpu = $4;
+            canvas.oncontextrestored = function() { Module.etcsGpu.again(gpu); };
+            return performance.now() - began;
+        }, frame, target.c_str(), m_flat.width(), m_flat.height(), m_sceneHandle);
+        if (took < 0.0) { m_flat.Forget(); walkAgain(); return; }
+        m_frames.Add(took);
+#endif
+        m_flat.Sent();
+        m_frames.Presented();
+    }
+
+    // What this surface kept on the device goes with it.
+    void dropScenes()
+    {
+        if (!m_sceneHandle) return;
+        MAIN_THREAD_EM_ASM({ Module.etcsGpu.drop($0, $1); }, m_sceneHandle, surfaceId());
+        m_sceneHandle = 0;
+    }
+
     // Reallocate to the window's size at a frame boundary. Allocate is
     // idempotent for an unchanged size, so this is a comparison in the common
     // case; a real change loses the frame in progress, which is what a resize is.
@@ -530,6 +814,8 @@ private:
         Allocate(want.width, want.height);
         m_front.clear();
         m_front_w = m_front_h = 0;
+        m_walk   = true;
+        m_walked = false;
     }
 
     /*
@@ -547,23 +833,6 @@ private:
 #else
         return false;
 #endif
-    }
-
-    void notePresent()
-    {
-        using clock = ::std::chrono::steady_clock;
-        const double now = ::std::chrono::duration<double>(
-            clock::now().time_since_epoch()).count();
-        if (m_lastPresent > 0.0)
-        {
-            const double dt = now - m_lastPresent;
-            if (dt > 0.0)
-            {
-                const float inst = static_cast<float>(1.0 / dt);
-                m_fps = (m_fps <= 0.0f) ? inst : (m_fps * 0.9f + inst * 0.1f);
-            }
-        }
-        m_lastPresent = now;
     }
 
     CanvasInstance* m_instance        = nullptr;
@@ -588,14 +857,33 @@ private:
     std::array<float, 4>  m_clearColor { 0.0f, 0.0f, 0.0f, 1.0f };
     ETCS::RID             m_composeRoot = 0;
 
+    // The next tick walks the root whatever its edge says: it is a new one, or
+    // the raster or the canvas is. And a walk that Present has not shown yet.
+    bool                  m_walk   = true;
+    bool                  m_walked = false;
+    ETCS::ObserverEdge    m_frameEdge;
+    static constexpr uint64_t kFrame = 0x4652414D45000000ull;   // "FRAME"
+
+    // This frame's scene, when the device draws it, and which device: the
+    // Instance, its number for it, and what the page knows that Instance by.
+    std::shared_ptr<const DeviceScene> m_scene;
+    int32_t      m_sceneX = 0, m_sceneY = 0;
+    // A flat view's frame instead, and what the device holds of its pictures.
+    FlatScene    m_flat;
+    bool         m_flatTaken = false;
+    ETCS::RID    m_sceneGpu    = 0;
+    int32_t      m_sceneNumber = 0;
+    int32_t      m_sceneHandle = 0;
+    WebGpuScenes m_scenes;
+
     // Front buffer -- last snapshot Present published. Draws never touch it.
     std::vector<uint8_t>  m_front;
     uint32_t              m_front_w = 0;
     uint32_t              m_front_h = 0;
 
-    bool   m_dead        = false;
-    float  m_fps         = 0.0f;
-    double m_lastPresent = 0.0;
+    bool       m_dead = false;
+    FrameTimes m_frames;
+    FrameCall  m_before;
 };
 
 #endif // RENDERPROVIDER_CANVASSURFACE_H__

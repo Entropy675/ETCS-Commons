@@ -1,0 +1,81 @@
+#!/usr/bin/env etcs
+#IMPORT ACE_ROOT/modules
+
+# ALERT TEXT ON THE CANVAS, for any canvas: a red-edged dark card, a title and
+# two lines.
+#
+#     run RenderProvider/scripts/alert.etcs target=<some Drawable>
+#
+# or, at the Root> prompt, the same line without `run`, with a name the running
+# script made (target=scene on the canvas page).
+#
+# A script can't be handed words (a binding is name=name), so a script that
+# wants its own makes the card and its lines first, under these names, says them,
+# and then runs this, which finds them and gives them their place and colours:
+#
+#     scene.spawn(RenderProvider::CompositeDrawable2D alert_card)
+#     alert_card.spawn(RenderProvider::TextLabel alert_title)
+#     alert_card.spawn(RenderProvider::TextLabel alert_text)
+#     alert_card.spawn(RenderProvider::TextLabel alert_more)
+#     alert_title.SetText(Upload refused)
+#     alert_text.SetText(The page store is full.)
+#     run RenderProvider/scripts/alert.etcs target=scene
+#
+# The card is 640 by 132, at 16,16 of the target and above everything in it. A
+# line holds 50 characters and doesn't wrap. alert_card.SetHidden(1) takes it
+# away; alert_card.SetPosition(x, y) after the run moves it.
+
+requires target [Drawable]
+
+target.ensure(RenderProvider::CompositeDrawable2D alert_card)
+alert_card.Create(640, 132)
+alert_card.SetPosition(16, 16)
+alert_card.SetOrder(1000001)
+alert_card.SetBackground(0.110, 0.039, 0.031, 0.93)
+
+alert_card.spawn(RenderProvider::PolygonDrawable2D alert_top)
+alert_top.Create()
+alert_top.AddPoint(0, 0)
+alert_top.AddPoint(640, 0)
+alert_top.AddPoint(640, 3)
+alert_top.AddPoint(0, 3)
+alert_top.SetFill(0.878, 0.478, 0.388, 1.0)
+
+alert_card.spawn(RenderProvider::PolygonDrawable2D alert_bottom)
+alert_bottom.Create()
+alert_bottom.AddPoint(0, 129)
+alert_bottom.AddPoint(640, 129)
+alert_bottom.AddPoint(640, 132)
+alert_bottom.AddPoint(0, 132)
+alert_bottom.SetFill(0.878, 0.478, 0.388, 1.0)
+
+alert_card.spawn(RenderProvider::PolygonDrawable2D alert_left)
+alert_left.Create()
+alert_left.AddPoint(0, 0)
+alert_left.AddPoint(3, 0)
+alert_left.AddPoint(3, 132)
+alert_left.AddPoint(0, 132)
+alert_left.SetFill(0.878, 0.478, 0.388, 1.0)
+
+alert_card.spawn(RenderProvider::PolygonDrawable2D alert_right)
+alert_right.Create()
+alert_right.AddPoint(637, 0)
+alert_right.AddPoint(640, 0)
+alert_right.AddPoint(640, 132)
+alert_right.AddPoint(637, 132)
+alert_right.SetFill(0.878, 0.478, 0.388, 1.0)
+
+alert_card.ensure(RenderProvider::TextLabel alert_title)
+alert_title.Create(24)
+alert_title.SetColor(1.0, 0.541, 0.439, 1.0)
+alert_title.SetPosition(20, 20)
+
+alert_card.ensure(RenderProvider::TextLabel alert_text)
+alert_text.Create(16)
+alert_text.SetColor(0.941, 0.890, 0.780, 1.0)
+alert_text.SetPosition(20, 62)
+
+alert_card.ensure(RenderProvider::TextLabel alert_more)
+alert_more.Create(16)
+alert_more.SetColor(0.941, 0.890, 0.780, 1.0)
+alert_more.SetPosition(20, 92)

@@ -13,6 +13,7 @@
 #include <cstring>
 #include <map>
 #include <memory>
+#include <mutex>
 #include <string>
 #include <utility>
 #include <vector>
@@ -64,7 +65,7 @@ enum class RenderDraw : uint32_t
     Thumb   = 4,   // the image fitted into x, y, w, h over a checker
     Outline = 5,   // the edge of a mask that sits at at_x, at_y of a picture
                    // whose origin is x, y and whose scale is `zoom`
-    Text    = 6,   // rgba, `size` pixels high, top left at x, y
+    Text    = 6,   // rgba, `size` pixels high, `zoom` times that, top left at x, y
 };
 
 struct RenderPictureDraw
@@ -83,18 +84,30 @@ struct RenderPictureDraw
 };
 
 // What one stream has brought: the images, and what each node shows of them.
-// It lives as long as the edge. A sender starts every edge from nothing.
-class StreamedPictures
+// It lives as long as the edge. A sender starts every edge from nothing. The
+// edge's thread takes what comes; a node that has another size is drawn again on
+// the thread that composes it.
+class StreamedPictures : public Pixels_::Painter, public std::enable_shared_from_this<StreamedPictures>
 {
 public:
+    void DrawAgain(Pixels_& node) override
+    {
+        std::lock_guard<std::mutex> g(m_mu);
+        const auto it = m_pictures.find(node.getRID());
+        if (it == m_pictures.end()) return;
+        drawOnto(node, it->second);
+        it->second.stale.clear();
+    }
+
     // One message. False when the bytes are not what the head says.
     bool Take(const RenderPictureHead& head, const std::vector<uint8_t>& bytes)
     {
+        std::lock_guard<std::mutex> g(m_mu);
         switch (static_cast<RenderPictureKind>(head.kind))
         {
         case RenderPictureKind::Image:   return takeImage(head, bytes);
         case RenderPictureKind::Picture: return takePicture(head, bytes);
-        case RenderPictureKind::Drop:    m_images.erase(ImageId(head.id, head.part)); return true;
+        case RenderPictureKind::Drop:    dropImage(ImageId(head.id, head.part)); return true;
         case RenderPictureKind::Show:    show(); return true;
         }
         return false;
@@ -157,6 +170,14 @@ private:
         return true;
     }
 
+    // Where it still shows is stale: a picture that no longer has it comes after,
+    // and by then nobody knows how large it was.
+    void dropImage(const ImageId& id)
+    {
+        staleUses(id, nullptr);
+        m_images.erase(id);
+    }
+
     bool takePicture(const RenderPictureHead& head, const std::vector<uint8_t>& bytes)
     {
         const uint64_t at = static_cast<uint64_t>(head.draws) * sizeof(RenderPictureDraw);
@@ -204,7 +225,7 @@ private:
             return RasterBox{ d.x, d.y, static_cast<int64_t>(d.x) + d.w, static_cast<int64_t>(d.y) + d.h };
         case RenderDraw::Text:
         {
-            const TextExtent e = TextLabel::ExtentOf(text.c_str(), d.size);
+            const TextExtent e = TextLabel::ExtentOf(text.c_str(), d.size, scaleOf(d));
             return RasterBox{ d.x, d.y, static_cast<int64_t>(d.x) + e.width, static_cast<int64_t>(d.y) + e.height };
         }
         case RenderDraw::Image:
@@ -267,6 +288,7 @@ private:
     void drawOnto(Pixels_& node, Picture& p)
     {
         std::lock_guard<std::mutex> sized(node.SizeLock());
+        node.PaintedBy(weak_from_this());
         const RasterBox all{ 0, 0, node.PixelWidth(), node.PixelHeight() };
         if (all.empty()) return;
         if (p.w != node.PixelWidth() || p.h != node.PixelHeight())
@@ -306,7 +328,7 @@ private:
         if (kind == RenderDraw::Rect)
         { render_fill_in(node, in, d.x, d.y, d.w, d.h, r, g, b, a); return; }
         if (kind == RenderDraw::Text)
-        { TextLabel::DrawRun(node, in, draw.text.c_str(), d.x, d.y, d.size, r, g, b, a); return; }
+        { TextLabel::DrawRun(node, in, draw.text.c_str(), d.x, d.y, d.size, scaleOf(d), r, g, b, a); return; }
 
         auto it = m_images.find(ImageId(d.image, d.part));
         const Image* image = (it == m_images.end()) ? nullptr : &it->second;
@@ -411,6 +433,7 @@ private:
         }
     }
 
+    std::mutex                  m_mu;           // both of these
     std::map<ImageId, Image>    m_images;
     std::map<uint64_t, Picture> m_pictures;
 };

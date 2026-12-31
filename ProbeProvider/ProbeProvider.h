@@ -46,7 +46,7 @@ DEFINE_WORK_FUNC(PixelProbe, Delete)
 
 // A frame is one head slot, then `bytes` of RGBA8 in order, in as many slots
 // as that takes. A head that does not read as one ends the edge.
-DEFINE_STREAM_FUNC_CONSUME(PixelProbe, ConsumePixels)
+DEFINE_STREAM_FUNC_CONSUME(PixelProbe, ConsumePixels, PXF1)
 {
     (void)data;
     std::vector<uint8_t> bytes;

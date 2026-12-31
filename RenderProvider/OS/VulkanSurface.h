@@ -3,6 +3,8 @@
 
 #include "../../../ontology.h"
 #include "../RenderProvider/Contracts.h"
+#include "../RenderProvider/FrameCall.h"
+#include "../RenderProvider/FrameTimes.h"
 #include "VulkanInstance.h"
 #include "VulkanPlatform.h"
 
@@ -11,7 +13,6 @@
 #include <cstdint>
 #include <cstring>
 #include <fstream>
-#include <chrono>
 #include <iostream>
 #include <mutex>
 #include <thread>
@@ -56,6 +57,7 @@ class VulkanSurface : public SurfaceBase<VulkanSurface>,
                        // the arena asks it to stop, on the context the body
                        // was handed (ScopeTag, core/Bundles.h).
                        public ObservableBase<VulkanSurface>,
+                       public RecordBase<VulkanSurface>,
                        /*
                         * The other half of the raster split (ontology/
                         * Raster.h). This surface's pixels are the swapchain's
@@ -77,6 +79,10 @@ class VulkanSurface : public SurfaceBase<VulkanSurface>,
 public:
     WIRE_TYPE_IDENTITY(VulkanSurface);
 
+    // The script says what it clears to and what it shows, and its pixels are
+    // made from that every frame: no value of its own (ontology/Record.h).
+    void ValuesConcrete(ETCS::Values&) {}
+
     VulkanSurface()  = default;
     ~VulkanSurface() { teardown(); }
 
@@ -86,12 +92,12 @@ public:
     bool Create(VulkanInstance* instance, const std::string& shader_dir)
     {
         if (m_swapchain) return true; // idempotent, same convention as Window::CreateWindowConcrete
-        m_instance = instance;
-        if (!m_instance)
+        if (!instance || !instance->GetInstance())
         {
-            ETCS_LOG("VulkanSurface", "Create called with no VulkanInstance.");
+            ETCS_LOG("VulkanSurface", "Create called with no live VulkanInstance.");
             return false;
         }
+        m_instance = instance;
 
         ETCS::Entity* parent = this->getParent();
         if (!parent)
@@ -262,20 +268,12 @@ public:
     }
     ETCS::RID ComposeRoot() const { return m_composeRoot; }
 
-    /*
- * The frame rate this surface is actually sustaining, as a rolling average.
- *
- * Sampled at PRESENT, which is the only instant that means anything: it is
- * the point the frame reached the screen, so the interval between two of them
- * is a frame, with acquire, record, submit and the walk all inside it. A rate
- * computed anywhere else is a rate for part of the pipeline.
- *
- * Exponential rather than a window, because a window needs a buffer and a
- * decision about how long it is, and the only consumer is a human reading a
- * number off the screen. The smoothing constant is what stops it flickering
- * between two integers while saying nothing about the actual variance.
- */
-    float Fps() const { return m_fps; }
+    // What this surface's last frames took. The device's own time isn't in it:
+    // a device that is behind shows as a longer gap.
+    const FrameTimes& Frames() const { return m_frames; }
+
+    // Whom the frame edge tells before it draws (FrameCall.h).
+    FrameCall& Before() { return m_before; }
 
     // Re-walk the bound root into a fresh composition. Returns false when
     // nothing is bound -- the retained path -- or when the root has stopped
@@ -388,8 +386,10 @@ public:
         // Clear first, and through the ordinary call: it is the composition
         // boundary (see ClearConcrete), so starting the frame with it is what
         // makes this a new picture rather than an append to the last one.
+        m_frames.Start();
         ClearConcrete(clear[0], clear[1], clear[2], clear[3]);
         root->DrawInto(this);
+        m_frames.Stop();
         return true;
     }
 
@@ -558,6 +558,7 @@ public:
  */
         if (PollResize() && m_swapchain == VK_NULL_HANDLE) return;
 
+        m_frames.Start();
         FrameSnapshot frame;
         {
             std::lock_guard<std::mutex> lock(m_stateMutex);
@@ -568,6 +569,7 @@ public:
             }
             takeSnapshotLocked(frame);
         }
+        m_frames.Stop();
 
         VkFence frameFence = m_inFlight[m_currentFrame];
         vkWaitForFences(m_instance->GetDevice(), 1, &frameFence, VK_TRUE, UINT64_MAX);
@@ -619,6 +621,7 @@ public:
             return;
         }
 
+        m_frames.Start();
         vkResetFences(m_instance->GetDevice(), 1, &frameFence);
 
         VkCommandBuffer cmd = m_commandBuffers[m_currentFrame];
@@ -636,6 +639,7 @@ public:
         submit.signalSemaphoreCount = 1;
         submit.pSignalSemaphores    = &m_renderFinished[m_currentFrame];
         vkQueueSubmit(m_instance->GetQueue(), 1, &submit, frameFence);
+        m_frames.Stop();
 
         VkPresentInfoKHR present{};
         present.sType              = VK_STRUCTURE_TYPE_PRESENT_INFO_KHR;
@@ -649,7 +653,7 @@ public:
             recreateSwapchain({ m_extent.width, m_extent.height });
 
         m_currentFrame = (m_currentFrame + 1) % SURFACE_FRAMES_IN_FLIGHT;
-        notePresent();
+        m_frames.Presented();
     }
 
     // --- Resizable_ dispatch (ResizableBase, composed into SurfaceBase) ---
@@ -797,29 +801,9 @@ private:
     bool                      m_composed   = false;
     // Zero means the retained model. See SetComposeRoot.
     ETCS::RID                 m_composeRoot = 0;
-    float                     m_fps = 0.0f;
-    bool                      m_fpsPrimed = false;
-    std::chrono::steady_clock::time_point m_lastPresent{};
-
-    // Called at the end of every present. Not under the state lock: it is
-    // touched by the frame thread only, and a reader getting a stale float is
-    // reading a frame rate.
-    void notePresent()
-    {
-        const auto now = std::chrono::steady_clock::now();
-        if (m_fpsPrimed)
-        {
-            const float dt = std::chrono::duration<float>(now - m_lastPresent).count();
-            if (dt > 0.0f)
-            {
-                const float inst = 1.0f / dt;
-                m_fps = (m_fps <= 0.0f) ? inst : (m_fps * 0.9f + inst * 0.1f);
-            }
-        }
-        m_lastPresent = now;
-        m_fpsPrimed = true;
-    }
-
+    // The frame thread writes it.
+    FrameTimes                m_frames;
+    FrameCall                 m_before;
 
     // --- setup helpers ---
 
@@ -915,7 +899,9 @@ private:
  * dladdr gives this .so's own path at runtime; the candidates below are that
  * directory and the two layouts this repo actually uses, with the caller's
  * argument kept as a first-choice override for a deployment that puts them
- * somewhere else entirely.
+ * somewhere else entirely. A module loaded from its sealed copy (core/Trust.h)
+ * has no directory -- dladdr names a descriptor, /proc/self/fd/ -- so the ACE
+ * root is asked too, the one a script's imports go by.
  *
  * Loud either way: the chosen directory is logged, and a total miss lists
  * every path tried rather than leaving the reader to guess which cwd it
@@ -967,6 +953,7 @@ private:
                  requested,                                        // the caller's override
                  so_dir + "shaders",                               // beside the .so
                  so_dir + "../modules/RenderProvider/shaders",     // bin/ -> repo layout
+                 ETCS::get_ace_root() + "/modules/RenderProvider/shaders", // the tree it runs in, or was built in
                  std::string("modules/RenderProvider/shaders"),    // cwd = ETCS root
                  std::string("../modules/RenderProvider/shaders")  // cwd = bin/
              })
